@@ -1,11 +1,9 @@
-export { Keymaster } from './keymaster.js';
+export { CHECKOUT_ROUTE, Keymaster, checkoutTool } from './keymaster.js';
 export type {
   KeymasterOptions,
   CheckoutParams,
   CheckoutOutcome,
   EphemeralLease,
-  GatedDispatchParams,
-  GatedDispatchOutcome,
   ApprovalConsumer,
   AgentInfo,
   RunInfo,

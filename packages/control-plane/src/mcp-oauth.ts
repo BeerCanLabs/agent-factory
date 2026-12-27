@@ -18,6 +18,9 @@ import {
   type AccessTokenHints,
   type Principal,
   type Role,
+  AddressLimit,
+  PendingTable,
+  clientAddress,
 } from '@beercanlabs/factory-auth';
 import { consentCovers, mapOAuthScopeToKeyScopes, normalizeRequestedScopes, scopeViews } from './oauth-scopes.js';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
@@ -252,10 +255,11 @@ export class McpOAuthStore {
   private deviceByUser = new Map<string, string>();
 
   // In-memory short-lived state with lazy eviction
-  private pendingRequests = new Map<string, PendingOAuthRequest>();
-  private pendingCodes = new Map<string, PendingAuthCode>();
-  private dcrRateLimits = new Map<string, number[]>();
-  private deviceAuthRateLimits = new Map<string, number[]>();
+  private pendingRequests = new PendingTable<PendingOAuthRequest>();
+  private pendingCodes = new PendingTable<PendingAuthCode>();
+  // A2 (GAP-523): 20 a minute from one client, 120 from everyone together. Each one writes the stored document.
+  private dcrLimit = new AddressLimit({ windowMs: 60_000, perAddress: 20, total: 120 });
+  private deviceAuthLimit = new AddressLimit({ windowMs: 60_000, perAddress: 20, total: 120 });
 
   private readonly now: () => Date;
 
@@ -431,7 +435,8 @@ export class McpOAuthStore {
           for (const c of userMap.keys()) consentedClientIds.add(c);
         }
         for (const [id] of this.clientsById.entries()) {
-          if (!consentedClientIds.has(id)) {
+          // A client someone is connecting right now stays, or their sign-in would fail half way.
+          if (!consentedClientIds.has(id) && !this.pendingRequests.some((p) => p.clientId === id) && !this.pendingCodes.some((c) => c.clientId === id)) {
             this.clientsById.delete(id);
             if (this.clientsById.size < 950) break;
           }
@@ -620,33 +625,12 @@ export class McpOAuthStore {
   }
 
   checkDcrRateLimit(ip: string): boolean {
-    return this.allowRate(this.dcrRateLimits, ip);
+    return this.dcrLimit.allow(ip);
   }
 
-  /** Same window as dynamic client registration: 20 requests per minute per IP. */
+  /** Same limits as dynamic client registration. */
   checkDeviceAuthRateLimit(ip: string): boolean {
-    return this.allowRate(this.deviceAuthRateLimits, ip);
-  }
-
-  private allowRate(bucket: Map<string, number[]>, ip: string): boolean {
-    const now = Date.now();
-    const windowStart = now - 60000;
-    if (bucket.size > 1000) {
-      for (const [key, times] of bucket.entries()) {
-        const active = times.filter((t) => t > windowStart);
-        if (active.length === 0) bucket.delete(key);
-        else bucket.set(key, active);
-      }
-    }
-    let timestamps = (bucket.get(ip) ?? []).filter((t) => t > windowStart);
-    if (timestamps.length === 0) bucket.delete(ip);
-    if (timestamps.length >= 20) {
-      bucket.set(ip, timestamps);
-      return false;
-    }
-    timestamps = [...timestamps, now];
-    bucket.set(ip, timestamps);
-    return true;
+    return this.deviceAuthLimit.allow(ip);
   }
 
   getConsent(principalId: string, clientId: string): McpOAuthConsentRecord | undefined {
@@ -700,13 +684,11 @@ export class McpOAuthStore {
     });
   }
 
-  storePendingRequest(req: Omit<PendingOAuthRequest, 'expiresAt'>): string {
+  /** `client`: who holds the entry, for the table's bound: a signed-in person, else the address asking. */
+  storePendingRequest(req: Omit<PendingOAuthRequest, 'expiresAt'>, client = 'unknown'): string {
     const now = Date.now();
-    for (const [k, p] of this.pendingRequests.entries()) {
-      if (p.expiresAt <= now) this.pendingRequests.delete(k);
-    }
     const nonce = b64url(randomBytes(24));
-    this.pendingRequests.set(nonce, { ...req, expiresAt: now + 10 * 60 * 1000 });
+    this.pendingRequests.set(nonce, { ...req, expiresAt: now + 10 * 60 * 1000 }, client);
     return nonce;
   }
 
@@ -720,11 +702,8 @@ export class McpOAuthStore {
 
   storeAuthCode(codeData: Omit<PendingAuthCode, 'code' | 'expiresAt'>): string {
     const now = Date.now();
-    for (const [k, c] of this.pendingCodes.entries()) {
-      if (c.expiresAt <= now) this.pendingCodes.delete(k);
-    }
     const code = 'mcpa_' + b64url(randomBytes(24));
-    this.pendingCodes.set(code, { ...codeData, code, expiresAt: now + 60 * 1000 });
+    this.pendingCodes.set(code, { ...codeData, code, expiresAt: now + 60 * 1000 }, codeData.principalId);
     return code;
   }
 
@@ -857,12 +836,8 @@ export class McpOAuthStore {
 
   /** Pending codes and authorize requests are memory-only. Drop them once the client row is gone. */
   private dropEphemeral(clientId: string): void {
-    for (const [nonce, pending] of this.pendingRequests) {
-      if (pending.clientId === clientId) this.pendingRequests.delete(nonce);
-    }
-    for (const [code, pending] of this.pendingCodes) {
-      if (pending.clientId === clientId) this.pendingCodes.delete(code);
-    }
+    this.pendingRequests.deleteWhere((p) => p.clientId === clientId);
+    this.pendingCodes.deleteWhere((c) => c.clientId === clientId);
   }
 
   /** Caller holds the write lock. Marks matching families revoked and returns their anchor key ids. */
@@ -1134,9 +1109,7 @@ export async function handleMcpOAuthRoutes(
 
   // 2. Client Registration (DCR)
   if ((path === '/api/v1/auth/register' || path === '/register') && req.method === 'POST') {
-    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1')
-      .split(',')[0]
-      .trim();
+    const ip = clientAddress(req);
     if (!store.checkDcrRateLimit(ip)) {
       return json(res, 429, { error: 'rate_limit_exceeded', message: 'Too many registration requests from this IP' }), true;
     }
@@ -1381,6 +1354,10 @@ async function handleAuthorizeGet(
   // Resolve client (DCR or CIMD)
   let client = store.getClient(clientId);
   if (!client && clientId.startsWith('https://')) {
+    // A new app known by its web address is a registration too, and counts as one.
+    if (!store.checkDcrRateLimit(clientAddress(req))) {
+      return failOrJson(req, res, 429, { error: 'rate_limit_exceeded', message: 'Too many registration requests from this IP' }, { heading: 'Please try again', message: 'Too many apps are connecting at once.', nextStep: 'Wait a minute and try again.', links: [retryLink(req)] });
+    }
     try {
       client = await store.fetchCimd(clientId, state.oauthFetch ?? fetch);
     } catch (err: any) {
@@ -1465,7 +1442,7 @@ async function handleAuthorizeGet(
       state: clientState,
       scope,
       resource,
-    });
+    }, clientAddress(req));
     res.writeHead(302, { location: `/login?oauth_req=${encodeURIComponent(nonce)}`, 'cache-control': 'no-store' });
     res.end();
     return true;
@@ -1553,7 +1530,7 @@ async function handleAuthorizeGet(
     resource,
     csrfToken,
     principalId,
-  });
+  }, principalId);
 
   const html = consentPageHtml({
     clientName: client.clientName,
@@ -1936,12 +1913,6 @@ export async function issueSessionBrowserAccessToken(
   return { access_token: minted.accessToken, expires_in: minted.expiresIn };
 }
 
-function requesterIp(req: http.IncomingMessage): string {
-  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1')
-    .split(',')[0]!
-    .trim();
-}
-
 async function handleDeviceAuthorizationPost(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -1949,7 +1920,7 @@ async function handleDeviceAuthorizationPost(
 ): Promise<boolean> {
   const store = state.mcpOAuthStore!;
   res.setHeader('cache-control', 'no-store');
-  if (!store.checkDeviceAuthRateLimit(requesterIp(req))) {
+  if (!store.checkDeviceAuthRateLimit(clientAddress(req))) {
     return json(res, 429, { error: 'rate_limit_exceeded', error_description: 'Too many device authorization requests from this IP' }), true;
   }
   const { fields, resources } = await readOAuthBody(req);

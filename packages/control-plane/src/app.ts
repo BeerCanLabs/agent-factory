@@ -9,7 +9,7 @@ import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
 import { installOutboundProxy } from './outbound-proxy.js';
 import { handleAuthMigration } from './auth-migration.js';
-import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
+import { apiKeyFromAuthorization, trustedProxyCountFromEnv } from '@beercanlabs/factory-auth';
 import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
 import { HOUSE_STAFF_FIXED_REASON, houseStaffMayCallRunOperation, houseStaffActorId, houseStaffPrivileges, isHouseStaff } from './house-staff.js';
 import {
@@ -26,10 +26,11 @@ import {
 } from './auth-method.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { timingSafeEqual, randomUUID, createHash, createHmac } from 'node:crypto';
-import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer } from './updates.js';
+import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer, resolveReleaseCommit } from './updates.js';
+import { installOfferedUpdate } from './updates-install.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import { redactSecrets, payloadHash, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
 import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
@@ -195,7 +196,7 @@ import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
 import { verifyResourceRequest } from './resource-verifier.js';
 import type { LegacyCredentialUse } from './legacy-credential-use.js';
 export { McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
-import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
+import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, UNNAMED_DELIVERY_KEEP_MS, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { handleSystems, type SystemsStore } from './systems.js';
 import { handleConnectors } from './connectors.js';
 import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
@@ -207,7 +208,8 @@ import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetO
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
-import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
+import { heldApprovalView, isAnotherPerson, listedRun, mayListRunError, openedRun, openRunContent, shownRun, type StoredRun } from './run-view.js';
+import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
 /**
  * §6.12 A1: Platform secret used to verify inbound GitHub release webhooks at `POST /api/v1/hooks/github`.
@@ -216,7 +218,7 @@ import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel
 export const FACTORY_GITHUB_WEBHOOK_SECRET = 'FACTORY_GITHUB_WEBHOOK_SECRET';
 
 /** AM2: a console turn the agent may answer through `POST /runs/:id/reply`. */
-export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number; /** GAP-415: the agent the person sent the turn to, when a hand-off routed it to the holder. */ frontDoorAgentId?: string };
+export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** GAP-520: the retry keys of replies already delivered. */ replyKeys?: string[]; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number; /** GAP-415: the agent the person sent the turn to, when a hand-off routed it to the holder. */ frontDoorAgentId?: string };
 /** AM2: a reply to a console turn, readable only by the person who asked. */
 export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string; frontDoorAgentId?: string };
 
@@ -458,6 +460,8 @@ export type FactoryState = {
   nonManagerSharedRuns?: Set<string>;
   /** Short-lived cache of bound secret values, so pre-flight and redaction do not hit the vault on every wake. */
   secretCache?: Map<string, { value: string; at: number }>;
+  /** How release checks reach GitHub (tests); the global fetch when unset. */
+  releaseFetch?: typeof fetch;
   /** Provider keys only the gatekeeper-egress holds (injected at egress, S1). Pre-flight treats them as satisfied and never reads them. */
   gatekeeperEgressHeldSecrets?: Set<string>;
   /** E4-S3: reserved prefix of runtime-added system secrets; a secret under it is held. */
@@ -1073,13 +1077,16 @@ export function wireSubscriptionRuntime(state: FactoryState): void {
   bindModelStoreConnectionResolver(state);
 }
 
+/** A price as a caller sends it: a cache rate that is absent keeps the stored one, and `null` removes it (GAP-520). */
+export type ModelPriceInput = { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number | null; cacheWritePerMTok?: number | null };
+
 /**
  * Parse token pricing accepting both `{ inputPerMTok, outputPerMTok }` and `{ inputPer1M, outputPer1M }` with finite `>= 0`
  * values (supporting explicit `$0` factory entries per M5(1), (8)).
  */
 export function parseModelPriceInput(
   raw: unknown,
-): { ok: true; price: { inputPerMTok: number; outputPerMTok: number } } | { ok: false; error: string } {
+): { ok: true; price: ModelPriceInput } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'price must be an object with numeric inputPerMTok/outputPerMTok (or inputPer1M/outputPer1M) >= 0' };
   }
@@ -1091,7 +1098,20 @@ export function parseModelPriceInput(
   if (typeof inp !== 'number' || !Number.isFinite(inp) || inp < 0 || typeof out !== 'number' || !Number.isFinite(out) || out < 0) {
     return { ok: false, error: 'price inputPerMTok and outputPerMTok must be finite numbers >= 0' };
   }
-  return { ok: true, price: { inputPerMTok: inp, outputPerMTok: out } };
+  const price: ModelPriceInput = { inputPerMTok: inp, outputPerMTok: out };
+  for (const [key, raws] of [
+    ['cacheReadPerMTok', obj.cacheReadPerMTok ?? obj.cacheReadPer1M ?? obj.cacheReadPerMillion],
+    ['cacheWritePerMTok', obj.cacheWritePerMTok ?? obj.cacheWritePer1M ?? obj.cacheWritePerMillion],
+  ] as const) {
+    if (raws === undefined || raws === null) {
+      if (obj[key] === null) price[key] = null;
+      continue;
+    }
+    const rate = typeof raws === 'string' && raws.trim() ? Number(raws) : raws;
+    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) return { ok: false, error: `price ${key} must be a finite number >= 0` };
+    price[key] = rate;
+  }
+  return { ok: true, price };
 }
 
 /**
@@ -2516,6 +2536,13 @@ async function handOff(
   const liveCandidate = activeRun(state, agent.id);
   let currentRun = liveCandidate && !isBackgroundRun(liveCandidate.trigger) ? liveCandidate : handoffTargets[0];
   if (currentRun) {
+    // GAP-521: once a second person speaks in a run, it is no longer one person's to read. Decided before the caller changes.
+    const sender = opts.requestedBy
+      ? ({ kind: 'identity' as const, provider: opts.requestedBy.provider, id: opts.requestedBy.id })
+      : ({ kind: 'principal' as const, actor: opts.caller?.actor ?? actor });
+    if (!(currentRun as StoredRun).sharedByPeople && isAnotherPerson(state, currentRun, sender)) {
+      currentRun = state.runs.update(currentRun.runId, { sharedByPeople: true } as Partial<StoredRun>);
+    }
     if (currentRun.input === undefined) currentRun.input = payload;
     // A verified speaker change on a warm run: this turn's caller is authoritative for
     // the run record too, so later access and tools do not keep the previous speaker.
@@ -3515,7 +3542,7 @@ export function admitSubscriptionCatalogModel(
     templateId: string;
     scope: 'factory' | 'personal';
     ownerPrincipalId?: string;
-    price?: { inputPerMTok: number; outputPerMTok: number };
+    price?: Price;
     actor: string;
     onBehalfOf?: string;
   },
@@ -3558,14 +3585,14 @@ export function admitSubscriptionCatalogModel(
 export function admitModel(state: FactoryState, input: AdmitInput, actor: string): { ok: true; model: StoredModel } | { ok: false; status: number; error: string; message?: string } {
   if (!state.modelStore) return { ok: false, status: 500, error: 'model_store_not_configured' };
   if (!input.name || !input.id) return { ok: false, status: 400, error: 'invalid_request', message: 'name and id are required' };
-  let normalizedPrice: { inputPerMTok: number; outputPerMTok: number } | undefined;
-  const rawPriceInput = input.price ?? ((input as any).inputPerMTok !== undefined && (input as any).outputPerMTok !== undefined ? { inputPerMTok: parseFloat(String((input as any).inputPerMTok)), outputPerMTok: parseFloat(String((input as any).outputPerMTok)) } : undefined);
+  let normalizedPrice: Price | undefined;
+  const rawPriceInput = input.price ?? ((input as any).inputPerMTok !== undefined && (input as any).outputPerMTok !== undefined ? { inputPerMTok: parseFloat(String((input as any).inputPerMTok)), outputPerMTok: parseFloat(String((input as any).outputPerMTok)), cacheReadPerMTok: (input as any).cacheReadPerMTok, cacheWritePerMTok: (input as any).cacheWritePerMTok } : undefined);
   if (rawPriceInput !== undefined) {
     const parsedPrice = parseModelPriceInput(rawPriceInput);
     if (!parsedPrice.ok) {
       return { ok: false, status: 400, error: 'invalid_price', message: parsedPrice.error };
     }
-    normalizedPrice = parsedPrice.price;
+    normalizedPrice = storedPrice(parsedPrice.price);
   }
   if (input.serviceTier !== undefined) {
     if (!isServiceTier(input.serviceTier)) {
@@ -3717,6 +3744,7 @@ export function visibleApprovals(state: FactoryState, reader: Principal, all: Ap
   return all.map((raw) => {
     // CF4: the code ties a channel reply to an approval; it is the ingress's, never listed.
     const a: Approval = raw.ask ? { ...raw, ask: { ...raw.ask, code: '' } } : raw;
+    if (a.kind === 'held') return heldApprovalView(state, reader, a) as Approval;
     if (a.kind !== 'change' || mayApproveChange(state, reader, a.agentId)) return a;
     // M6(1): a model access request is also the Factory Admins' to read (they decide it).
     if (isModelAccessChange(a) && canManageModels(state, reader)) return a;
@@ -3967,15 +3995,54 @@ export function bearerOf(req: http.IncomingMessage): string | undefined {
 }
 
 /** Authenticate a run token for exactly this run while it is still live. */
+const EVENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const eventKey = (writer: string, eventId: string) => `${writer}\n${eventId}`;
+
+/** Ledger actions that change a stored credential or a person's grant (K1, K3, K5). */
+const CREDENTIAL_CHANGES = new Set([
+  'CREDENTIAL_SET', 'CREDENTIAL_ROTATED', 'DISCORD_BOT_SET', 'GITHUB_APP_CREATED', 'GITHUB_APP_LINKED', 'GITHUB_APP_ORGS_CHOSEN',
+  'CONNECTION_GRANTED', 'CONNECTION_IMPORTED', 'CONNECTION_PURGED', 'CONNECTION_MARKED_NEEDS_RECONSENT', 'SUBSCRIPTION_CONNECTED', 'SUBSCRIPTION_DISCONNECTED',
+]);
+
+/**
+ * GAP-520: what the control plane looks up in its own ledger on a busy path: the event ids already stored, and the
+ * position of the last credential change. Read from the ledger, so both survive a restart; each call reads only new rows.
+ */
+type LedgerIndex = { seq: number; events: Map<string, { agentId: string; type: string; runId?: string; costUsd?: number }>; credentialGeneration: number };
+const ledgerIndexes = new WeakMap<LedgerStore, LedgerIndex>();
+function ledgerIndexOf(state: FactoryState): LedgerIndex {
+  let index = ledgerIndexes.get(state.ledger);
+  if (!index) ledgerIndexes.set(state.ledger, (index = { seq: 0, events: new Map(), credentialGeneration: 0 }));
+  const head = state.ledger.head().seq;
+  if (head === index.seq) return index;
+  const since = (state.ledger as { since?: (seq: number) => ChainedEvent[] }).since;
+  const rows = since ? since.call(state.ledger, index.seq) : state.ledger.query().slice(index.seq);
+  for (const row of rows) {
+    if (row.eventId && row.actor) index.events.set(eventKey(row.actor, row.eventId), { agentId: row.agentId, type: row.type, runId: row.runId, costUsd: row.costUsd });
+    if (row.action && CREDENTIAL_CHANGES.has(row.action)) index.credentialGeneration = row.seq;
+  }
+  index.seq = head;
+  return index;
+}
+
+/** The `Idempotency-Key` header: undefined when absent, null when malformed. */
+function idempotencyKeyOf(req: http.IncomingMessage): string | null | undefined {
+  const raw = req.headers['idempotency-key'];
+  if (raw === undefined) return undefined;
+  return typeof raw === 'string' && EVENT_ID.test(raw) ? raw : null;
+}
+
 export async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
   const isResultPost = (req.url?.includes('/result') || false) && req.method === 'POST';
+  const retryKey = isResultPost ? idempotencyKeyOf(req) : undefined;
   const verdict = await verifyRun({
     tokens: state.runTokens,
     token: bearerOf(req),
     runId,
     runOf: (id) => state.runs.get(id),
     ended: (r) => isTerminal(r.state),
-    endedOk: (r) => isResultPost && r.state === 'TIMED_OUT', // a timed-out run may still post its result
+    // A timed-out run may still post its result, and a result sent again with its own key is acknowledged (GAP-520).
+    endedOk: (r) => isResultPost && (r.state === 'TIMED_OUT' || (typeof retryKey === 'string' && (r as StoredRun).resultKey === retryKey)),
   });
   if (verdict.kind !== 'ok') {
     json(res, 401, { error: 'invalid_run_token' });
@@ -4006,6 +4073,8 @@ import { getOpenApiDocument, getMcpSchemaCatalog, matchRoute } from './route-reg
 export function createFactoryServer(state: FactoryState): http.Server {
   // Opt-in outbound HTTPS proxy (FACTORY_OUTBOUND_HTTPS_PROXY). Unset: nothing happens. Malformed: start-up fails here.
   installOutboundProxy();
+  // A2: a malformed FACTORY_TRUSTED_PROXY_COUNT stops start-up here, not a request later.
+  trustedProxyCountFromEnv();
   // GAP-412: an already-admitted Chuck is missing from stored handoff and setup grants after an upgrade.
   syncAdmittedFinleyOnStart(state);
   // GAP-416: an already-admitted Chuck can still hold a shipped soul that never tells him to read budgets, approvers, and roles.
@@ -4407,7 +4476,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         byState: runCounts,
       },
       ledger: {
-        totalRows: state.ledger.query().length,
+        totalRows: state.ledger.size,
         wormConfigured: Boolean(state.ledgerSink),
       },
       spendUsd: {
@@ -4466,8 +4535,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   }
 
   if (path === '/api/v1/triage' && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'triage.read'))) return;
-    const incidents = incidentsFromRuns(state.runs.list({}));
+    const reader = await requirePrivilege(req, res, state, 'triage.read');
+    if (!reader) return;
+    // An error's text is the agent's own words, so it follows the run it came from (GAP-521).
+    const incidents = state.runs.list({}).flatMap((r) =>
+      incidentsFromRuns([r]).map((i) => (mayListRunError(state, reader, r) ? i : { ...i, message: 'Run terminated with failure state', contentHidden: true })),
+    );
     json(res, 200, incidents);
     return;
   }
@@ -4521,8 +4594,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         if (matched) {
           const sem = parseSemVer(release.tag_name);
           const offeredVersion = sem ? `${sem.major}.${sem.minor}.${sem.patch}` : release.tag_name.replace(/^v/, '');
+          // An announcement that arrives late, or again, never replaces a newer offer.
+          if (matched.offeredVersion && isNewerVersion(matched.offeredVersion, offeredVersion)) {
+            json(res, 200, { ok: true, ignored: true, reason: 'a newer release is already offered' });
+            return;
+          }
+          const releaseCommit = await resolveReleaseCommit(repoUrl, String(release.tag_name), process.env.FACTORY_AGENT_SOURCE_TOKEN, state.releaseFetch);
           matched.offeredVersion = offeredVersion;
-          matched.offeredCommit = release.target_commitish;
+          // L3: an offer names one exact commit. When it cannot be read now, installing reads it again.
+          if (releaseCommit) matched.offeredCommit = releaseCommit;
+          else delete matched.offeredCommit;
           matched.releaseNotes = release.body ?? '';
           matched.publishedAt = release.published_at ?? new Date().toISOString();
           matched.updateAvailable = isNewerVersion(offeredVersion, matched.installedVersion ?? '0.1.0');
@@ -4713,11 +4794,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // One run per delivery per agent: a redelivery (GitHub's retry, or a person's "Redeliver") starts nothing new. GitHub
     // signs the body, not the delivery id, so an app delivery is also deduplicated on the body's sha256.
     const deliveries = webhookDeliveries(state);
-    const keys = [...(delivery ? [delivery] : []), ...(viaApp ? [createHash('sha256').update(rawBytes).digest('hex')] : [])];
+    // A1 (GAP-526): so is every other signed delivery, under a key of its own secret. A delivery that never named itself
+    // is one its sender may repeat on purpose, so it counts for minutes only. A hook that sends the plain shared secret
+    // proves nothing about the body, so its body is not compared.
+    const bodySha = createHash('sha256').update(rawBytes).digest('hex');
+    const keys = [...(delivery ? [delivery] : []), ...(viaApp ? [bodySha] : hmacSignature ? [`hook-${bodySha.slice(0, 48)}`] : [])];
+    const keepMs = delivery ? undefined : UNNAMED_DELIVERY_KEEP_MS;
     const claimed: string[] = [];
     let prior: ReturnType<DeliveryLog['claim']>;
     for (const key of keys) {
-      const seen = deliveries.claim(agent.id, key);
+      const seen = deliveries.claim(agent.id, key, keepMs);
       if (seen) prior ??= seen;
       else claimed.push(key);
     }
@@ -4946,7 +5032,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (runSelf[2] === 'reply') {
       // AM2: a run answers a console turn. The reply goes only to the person who asked, and it carries the AP3 footnote.
       const body = (await readJson(req)) as { turnId?: unknown; content?: unknown };
+      const replyKey = idempotencyKeyOf(req);
+      if (replyKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
       const turn = typeof body.turnId === 'string' ? state.consoleTurns?.get(body.turnId) : undefined;
+      if (replyKey && turn && turn.agentId === run.agentId && turn.replyKeys?.includes(`${run.runId}\n${replyKey}`)) return json(res, 200, { ok: true, delivered: 'console' });
       if (!turn || turn.agentId !== run.agentId || Date.now() - turn.at > CONSOLE_TURN_TTL_MS || (turn.replies ?? 0) >= CONSOLE_REPLIES_PER_TURN) {
         json(res, 404, { error: 'unknown_turn' });
         return;
@@ -4960,6 +5049,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // The turn stays (marked answered) once it has its last answer, so the console cause check still sees it; a further reply is refused above.
       turn.replies = (turn.replies ?? 0) + 1;
       turn.answeredAt = Date.now();
+      if (replyKey) (turn.replyKeys ??= []).push(`${run.runId}\n${replyKey}`);
       // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
       const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}), ...(turn.frontDoorAgentId ? { frontDoorAgentId: turn.frontDoorAgentId } : {}) };
@@ -5049,6 +5139,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const body = await readJson(req);
+    const resultKey = idempotencyKeyOf(req);
+    if (resultKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
+    // Read again after the body: a copy of this request may have ended the run meanwhile.
+    const now = state.runs.get(run.runId) as StoredRun | undefined;
+    if (resultKey && now?.resultKey === resultKey && isTerminal(now.state)) return json(res, 200, shownRun(now));
     if (body.status !== 'succeeded' && body.status !== 'failed') {
       json(res, 400, { error: 'status must be succeeded or failed' });
       return;
@@ -5089,13 +5184,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         }
       }
     }
+    if (resultKey) state.runs.update(run.runId, { resultKey } as Partial<StoredRun>);
     const done = await finishRun(state, run.runId, body.status === 'succeeded' ? 'DONE' : 'FAILED', {
       actor: `run:${run.agentId}`,
       result: output,
       ...(typeof body.error === 'string' ? { error: redactSecrets(body.error, state.secretValues) } : {}),
     });
     await settleRun(state, done);
-    json(res, 200, done);
+    json(res, 200, shownRun(done));
     return;
   }
 
@@ -5306,7 +5402,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     if (agent.createdFrom === 'configuration') return json(res, 409, { error: 'configuration_agent', message: 'an agent created from a configuration runs the pinned runtime, which the factory moves, not a repository release' });
-    const update = await checkAgentUpdate(agent, process.env.FACTORY_AGENT_SOURCE_TOKEN);
+    const update = await checkAgentUpdate(agent, process.env.FACTORY_AGENT_SOURCE_TOKEN, state.releaseFetch);
     Object.assign(agent, update);
     registryOf(state).save(agent);
     json(res, 200, update);
@@ -5324,60 +5420,45 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     if (agent.createdFrom === 'configuration') return json(res, 409, { error: 'configuration_agent', message: 'an agent created from a configuration runs the pinned runtime, which the factory moves, not a repository release' });
-    const body = await readJson(req);
-    const mode = (body.mode === 'restart_now' ? 'restart_now' : 'drain') as 'drain' | 'restart_now';
-    const targetCommit = (body.commit as string | undefined) ?? agent.offeredCommit ?? agent.commit;
-    const targetVersion = (body.version as string | undefined) ?? agent.offeredVersion;
-    if (!targetCommit) {
-      json(res, 400, { error: 'no_commit_available', message: 'No target commit available to install' });
-      return;
-    }
-    if (agent.state === 'WORKING' && mode === 'drain') {
-      agent.stagedCommit = targetCommit;
-      agent.stagedVersion = targetVersion;
-      agent.pendingDrain = true;
-      registryOf(state).save(agent);
-      json(res, 200, { ok: true, status: 'staged_drain', agentId, commit: targetCommit, version: targetVersion });
-      return;
-    }
-    agent.commit = targetCommit;
-    agent.deployedCommit = targetCommit;
-    if (targetVersion) agent.installedVersion = targetVersion;
-    agent.updateAvailable = false;
-    delete agent.pendingDrain;
-    delete agent.stagedCommit;
-    delete agent.stagedVersion;
-    registryOf(state).save(agent);
-    json(res, 200, { ok: true, status: 'applied', agentId, commit: targetCommit, version: targetVersion });
+    const out = await installOfferedUpdate(state, agent, await readJson(req), principal.actor);
+    json(res, out.status, out.body);
     return;
   }
 
+  // AM5 (GAP-521): the read privilege shows that a run happened; what was said in it follows `run-view.ts`.
   if (path === '/api/v1/runs' && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const reader = await requirePrivilege(req, res, state, 'runs.read');
+    if (!reader) return;
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const runs = state.runs.list({ agentId: url.searchParams.get('agent'), active: url.searchParams.get('active') === 'true' });
     const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, parseInt(url.searchParams.get('limit')!, 10) || 50)) : undefined;
     const offset = url.searchParams.has('offset') ? Math.max(0, parseInt(url.searchParams.get('offset')!, 10) || 0) : 0;
     const paged = limit !== undefined ? runs.slice(offset, offset + limit) : runs;
-    json(res, 200, paged);
+    json(res, 200, paged.map((r) => listedRun(state, reader, r)));
     return;
   }
 
   const runGet = path.match(/^\/api\/v1\/runs\/([^/]+)$/);
   if (runGet && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const reader = await requirePrivilege(req, res, state, 'runs.read');
+    if (!reader) return;
     const run = state.runs.get(runGet[1]);
-    json(res, run ? 200 : 404, run ?? { error: 'not_found' });
+    json(res, run ? 200 : 404, run ? openedRun(state, reader, run) : { error: 'not_found' });
     return;
   }
 
   const runLogs = path.match(/^\/api\/v1\/runs\/([^/]+)\/logs$/);
   if (runLogs && req.method === 'GET') {
     // Same runs.read gate as get_run, before the lookup, so an unsigned caller gets 401.
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const viewer = await requirePrivilege(req, res, state, 'runs.read');
+    if (!viewer) return;
     const run = state.runs.get(runLogs[1]);
     if (!run) {
       json(res, 404, { error: 'not_found' });
+      return;
+    }
+    if (!openRunContent(state, viewer, run)) {
+      json(res, 403, { error: 'run_content_private', message: "Only the person who asked, the agent's owners and admins can read this run's log." });
       return;
     }
     if (!run.taskHandle) {
@@ -5431,7 +5512,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'not_found' });
       return;
     }
-    json(res, 200, await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor }));
+    json(res, 200, listedRun(state, principal, await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor })));
     return;
   }
 
@@ -5850,6 +5931,20 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const actor = isGatekeeperEgress && run && event.actor === `run:${run.agentId}` ? event.actor : principal.actor;
+    // GAP-520: a row sent again by its writer is acknowledged and changes nothing. Nothing is awaited between this check
+    // and the append, so two copies arriving together are one row.
+    if (event.eventId !== undefined) {
+      if (typeof event.eventId !== 'string' || !EVENT_ID.test(event.eventId)) {
+        json(res, 400, { error: 'invalid_event_id' });
+        return;
+      }
+      const earlier = ledgerIndexOf(state).events.get(eventKey(actor, event.eventId));
+      if (earlier) {
+        const same = earlier.agentId === event.agentId && earlier.type === event.type && earlier.runId === event.runId && (!isGatekeeperEgress || earlier.costUsd === event.costUsd);
+        json(res, same ? 200 : 409, same ? { ok: true, duplicate: true } : { error: 'event_id_conflict', message: 'this event id was used for a different row' });
+        return;
+      }
+    }
     // E1.5 (#296) & #345: parent and trigger attribution come from the run record; a writer's own parent/trigger fields are dropped.
     const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, ...fields } = event;
     const stored = state.ledger.append({
@@ -6263,11 +6358,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           return;
         }
       }
-      let parsedPrice: { inputPerMTok: number; outputPerMTok: number } | undefined;
+      let parsedPrice: Price | undefined;
       if (existing.scope === 'personal') {
         if (input.price !== undefined) {
           const p = parseModelPriceInput(input.price);
-          if (!p.ok || !isZeroPrice(p.price)) {
+          if (!p.ok || !isZeroPrice(storedPrice(p.price))) {
             json(res, 403, {
               error: 'personal_model_price_immutable',
               message: 'Personal BYOM subscription catalog entries have a fixed immutable $0 price',
@@ -6282,7 +6377,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           json(res, 400, { error: 'invalid_price', message: p.error });
           return;
         }
-        parsedPrice = p.price;
+        parsedPrice = storedPrice(p.price);
       }
       try {
         const stored = admitSubscriptionCatalogModel(state, {
@@ -6636,6 +6731,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
     const skillModels = isBuiltin ? {} : skillModelsForAgent(state, run.agentId);
+    // GAP-520 (E11, K3): the actions the agent's adopted skills declare, and a number that rises when any credential changes.
+    const runGrants = {
+      grantedActions: skillHolds.map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
+      credentialGeneration: ledgerIndexOf(state).credentialGeneration,
+    };
 
     if (run.trigger === 'smoke') {
       const inputObj = (run.input && typeof run.input === 'object') ? (run.input as Record<string, unknown>) : {};
@@ -6680,6 +6780,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         canManageModels: false,
         ...(skillHolds.length ? { skillHolds } : {}),
         ...(Object.keys(skillModels).length ? { skillModels } : {}),
+        ...runGrants,
       });
       return;
     }
@@ -6717,6 +6818,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       modelAccess: restrictedAccessFor(state, run.agentId),
       ...(skillHolds.length ? { skillHolds } : {}),
       ...(Object.keys(skillModels).length ? { skillModels } : {}),
+      ...runGrants,
     });
     return;
   }
@@ -6866,15 +6968,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  const kmCheckout = path === '/api/v1/keymaster/checkout' || path === '/api/v1/gatekeeper-egress/keymaster/checkout';
-  if (kmCheckout && req.method === 'POST') {
-    const isGatekeeperEgressPath = path.startsWith('/api/v1/gatekeeper-egress/');
-    let actor: string | undefined;
-    if (isGatekeeperEgressPath) {
-      const principal = await requirePrivilege(req, res, state, 'egress.keymaster.checkout');
-      if (!principal) return;
-      actor = principal.actor;
-    }
+  // S1 (GAP-522): only the gatekeeper-egress obtains a gated secret, to inject it. No agent-facing route returns one.
+  if (path === '/api/v1/gatekeeper-egress/keymaster/checkout' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'egress.keymaster.checkout');
+    if (!principal) return;
     const b = (await readJson(req)) as Record<string, unknown>;
     const runId = typeof b.runId === 'string' ? b.runId : undefined;
     const approvalId = typeof b.approvalId === 'string' ? b.approvalId : undefined;
@@ -6887,12 +6984,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
 
-    if (!isGatekeeperEgressPath) {
-      const run = await authenticateRun(req, res, state, runId);
-      if (!run) return;
-      actor = `run:${run.agentId}`;
-    }
-
     const km = getKeymaster(state);
     const outcome = await km.checkout({
       runId,
@@ -6900,7 +6991,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       gatedSecret,
       turnId,
       proofHash,
-      actor,
+      actor: principal.actor,
     });
     json(res, outcome.status, outcome.ok ? outcome.lease : { error: outcome.error, details: outcome.details });
     return;

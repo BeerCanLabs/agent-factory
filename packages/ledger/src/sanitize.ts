@@ -20,6 +20,10 @@ export type LedgerEvent = {
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
+  /** The parts of a call's usage that are priced apart: tokens read from and written to the prompt cache, and tokens spent thinking. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  thinkingTokens?: number;
   mcpMethod?: string;
   mcpName?: string;
   action?: string;
@@ -105,9 +109,15 @@ export type LedgerEvent = {
   /** GAP-431 / GAP-442: a GitHub App start that named its permissions explicitly, and whether it granted `administration`. Flags only, never the permission map. */
   permissions?: 'explicit';
   administration?: boolean;
+  /** GAP-520: the writer's own id for this event, so a row sent again is recognised. An identifier, never text. */
+  eventId?: string;
+  /** GAP-520: when the event happened, by the writer's clock (ISO 8601). `timestamp` stays the time the row arrived. */
+  occurredAt?: string;
 };
 
 const ALLOWED = new Set<keyof LedgerEvent>([
+  'eventId',
+  'occurredAt',
   'via',
   'permissions',
   'administration',
@@ -160,6 +170,9 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'model',
   'inputTokens',
   'outputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'thinkingTokens',
   'mcpMethod',
   'mcpName',
   'action',
@@ -338,6 +351,10 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (raw.runId !== undefined) event.runId = String(raw.runId);
   if (raw.model !== undefined) event.model = String(raw.model);
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
+  for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens'] as const) {
+    const n = raw[key];
+    if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) event[key] = n;
+  }
   if (typeof raw.outputTokens === 'number') event.outputTokens = raw.outputTokens;
   if (raw.mcpMethod !== undefined) event.mcpMethod = String(raw.mcpMethod);
   if (raw.mcpName !== undefined) event.mcpName = String(raw.mcpName);
@@ -384,6 +401,10 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.toolCalled === 'boolean') event.toolCalled = raw.toolCalled;
   if (raw.permissions === 'explicit') event.permissions = 'explicit';
   if (typeof raw.administration === 'boolean') event.administration = raw.administration;
+  if (ident(raw.eventId)) event.eventId = raw.eventId;
+  if (typeof raw.occurredAt === 'string' && raw.occurredAt.length <= 40 && /^\d{4}-\d{2}-\d{2}T/.test(raw.occurredAt) && Number.isFinite(Date.parse(raw.occurredAt))) {
+    event.occurredAt = new Date(raw.occurredAt).toISOString();
+  }
   if (typeof raw.privilege === 'string' && /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+){0,4}$/.test(raw.privilege) && raw.privilege.length <= 96) event.privilege = raw.privilege;
   if (typeof raw.onBehalfOf === 'string' && AUDIT_ID_FIELD.test(raw.onBehalfOf)) event.onBehalfOf = raw.onBehalfOf;
   if (raw.scope === 'factory' || raw.scope === 'personal') {

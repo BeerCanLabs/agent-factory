@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { clientAddress } from '@beercanlabs/factory-auth';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, type FactoryState } from './app.js';
@@ -144,12 +145,6 @@ export async function touchSession(state: FactoryState, store: SetupStore, now: 
 
 export function setupCookie(value: string, maxAgeSeconds: number): string {
   return `${SETUP_COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/api/v1/setup; Max-Age=${maxAgeSeconds}`;
-}
-
-/** The client address as the load balancer saw it: the rightmost X-Forwarded-For entry, else the socket. */
-export function clientAddress(req: http.IncomingMessage): string {
-  const xff = String(req.headers['x-forwarded-for'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  return xff.at(-1) ?? req.socket.remoteAddress ?? 'unknown';
 }
 
 type Limits = { factory: number[]; byAddress: Map<string, number[]> };

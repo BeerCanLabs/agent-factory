@@ -301,7 +301,6 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'egress.approvals.request',
     'egress.holds.create',
     'egress.approvals.consume',
-    'egress.keymaster.checkout',
     'egress.progress.report',
     'egress.routes.read',
     'egress.models.read',

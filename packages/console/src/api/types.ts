@@ -106,8 +106,6 @@ export interface AgentRecord {
   publishedAt?: string;
   lastCheckedAt?: string;
   stagedVersion?: string;
-  stagedCommit?: string;
-  pendingDrain?: boolean;
 }
 
 export interface RunRecord {
@@ -179,6 +177,8 @@ export interface ApprovalItem {
   capUsd?: number;
   cap_usd?: number | null;
   request?: HeldRequestCopy;
+  /** The factory left the message out: only those who may decide it, the agent's owners and the person who asked see it. */
+  contentHidden?: boolean;
   change?: ChangeRequestCopy;
   decidedBy?: string;
   decidedAt?: string;
@@ -304,7 +304,7 @@ export interface OfferedModel {
   provider: string;
   id?: string;
   vendorId?: string;
-  price?: { inputPerMTok: number; outputPerMTok: number };
+  price?: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number; cacheWritePerMTok?: number };
   credentialMode?: 'api-key' | 'subscription';
   subscription?: boolean;
   scope?: 'factory' | 'personal';
