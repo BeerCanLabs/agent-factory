@@ -16,6 +16,8 @@ export { FileCheckpointSink, S3CheckpointSink, GcsCheckpointSink, checkpointSink
 export type { Checkpoint, CheckpointRef, CheckpointSink, GcsCheckpointOptions, S3ObjectReader } from './checkpoints.js';
 export { LedgerLease, LeaseHeldError, type LeaseRecord } from './lease.js';
 export { archiveAndStartSegment, readSegment, segmentGenesis, segmentWormUri, occupiedSegmentsFromKeys, nextRecoverySegment, genesisFromLedgerFile, writeRestoredSegment, recoverFailedLedger, type SegmentRecord } from './segment.js';
+export { dataDirFromEnv } from './data-dir.js';
+export { StateFile, StateFileDamagedError, writeFileAtomic, type AtomicWriteOptions, type StateFileOptions } from './state-file.js';
 import type { CheckpointRef, CheckpointSink } from './checkpoints.js';
 
 /** A stored row: the sanitized event plus its position and hash in the chain. */
@@ -31,6 +33,8 @@ export type LedgerStore = {
   append(event: Record<string, unknown>): ChainedEvent;
   query(filter?: LedgerFilter): ChainedEvent[];
   head(): { seq: number; hash: string };
+  /** How many rows the ledger holds. Costs nothing, unlike `query().length`. */
+  readonly size: number;
   verify(checkpoints?: Array<{ toSeq: number; hash: string }>): VerifyResult;
 };
 
@@ -223,6 +227,10 @@ export class FileLedger implements LedgerStore {
     return last ? { seq: last.seq, hash: last.hash } : { seq: 0, hash: this.genesis };
   }
 
+  get size(): number {
+    return this.rows.length;
+  }
+
   append(event: Record<string, unknown>): ChainedEvent {
     const row = chain(this.head(), toLedgerEvent(event, secretsOf(this.opts)));
     appendFileSync(this.filePath, `${JSON.stringify(row)}\n`, { encoding: 'utf8' });
@@ -269,6 +277,10 @@ export class MemoryLedger implements LedgerStore {
   head() {
     const last = this.events.at(-1);
     return last ? { seq: last.seq, hash: last.hash } : { seq: 0, hash: GENESIS };
+  }
+
+  get size(): number {
+    return this.events.length;
   }
 
   append(event: Record<string, unknown>): ChainedEvent {

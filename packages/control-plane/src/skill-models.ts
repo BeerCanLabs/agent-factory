@@ -10,8 +10,8 @@
  * context); the agent's own model stays an ops/owner setting and is not changed by a binding.
  */
 import http from 'node:http';
-import { dirname, join } from 'node:path';
-import { payloadHash } from '@beercanlabs/factory-ledger';
+import { join } from 'node:path';
+import { dataDirFromEnv, payloadHash } from '@beercanlabs/factory-ledger';
 import { SkillModelBindingStore, isValidSkillModelName } from '@beercanlabs/factory-registrar';
 import { authorize } from '@beercanlabs/factory-bouncer';
 import { approvedModels, effectiveGrantsForActor, json, readJson, requirePrivilege, type FactoryState } from './app.js';
@@ -23,7 +23,7 @@ const stores = new WeakMap<FactoryState, SkillModelBindingStore>();
 
 function defaultBindingsPath(): string {
   if (process.env.FACTORY_SKILL_MODELS_PATH) return process.env.FACTORY_SKILL_MODELS_PATH;
-  return join(dirname(process.env.FACTORY_LEDGER_PATH || join(process.cwd(), 'data', 'ledger.jsonl')), 'skill-models.json');
+  return join(dataDirFromEnv(), 'skill-models.json');
 }
 
 /** The skill → model binding store for this factory (opened from the data directory on first use). */

@@ -3,8 +3,8 @@ import { isDeploying, recoverInterruptedDeploys } from './apply.js';
 import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, checkpointSinkFromEnv, genesisFromLedgerFile, hydrateLedgerFromSink, listLedgerWormKeys, occupiedSegmentsFromKeys, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
+import { join } from 'node:path';
+import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, checkpointSinkFromEnv, dataDirFromEnv, genesisFromLedgerFile, hydrateLedgerFromSink, listLedgerWormKeys, occupiedSegmentsFromKeys, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -83,7 +83,8 @@ const LEDGER_PATH = process.env.FACTORY_LEDGER_PATH || join(process.cwd(), 'data
 const MEMORY_STORE = process.env.MEMORY_STORE_DIR || join(process.cwd(), 'data', 'mind');
 const EPHEMERAL = process.env.MEMORY_EPHEMERAL_DIR || join(process.cwd(), 'data', 'ephemeral');
 const IDLE_MS = parseInt(process.env.FACTORY_IDLE_MS || '3600000', 10);
-const DATA_DIR = dirname(LEDGER_PATH);
+// R1: the factory's own state is kept apart from the ledger when FACTORY_DATA_DIR is set.
+const DATA_DIR = dataDirFromEnv();
 const RUNS_DIR = process.env.FACTORY_RUNS_DIR || join(DATA_DIR, 'runs');
 const REGISTRY_DIR = process.env.FACTORY_REGISTRY_DIR || join(DATA_DIR, 'registry');
 
@@ -432,6 +433,7 @@ const state: FactoryState = {
   runtimeSecretPrefix: runtimeSecretPrefix(),
   idleMs: IDLE_MS,
   idleTimers: new Map(),
+  mailboxes: new Map(),
   gatekeeperIngressUrl: process.env.GATEKEEPER_INGRESS_URL,
   addonsDir: process.env.FACTORY_ADDONS_DIR || join(DATA_DIR, 'addons'),
   // §6.20 (TSK-514): the add-on host. Docker on compose; ECS and Cloud Run follow (TSK-516, TSK-517). Off with FACTORY_ADDONS=off.

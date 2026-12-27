@@ -20,6 +20,10 @@ export type LedgerEvent = {
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
+  /** The parts of a call's usage that are priced apart: tokens read from and written to the prompt cache, and tokens spent thinking. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  thinkingTokens?: number;
   mcpMethod?: string;
   mcpName?: string;
   action?: string;
@@ -160,6 +164,9 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'model',
   'inputTokens',
   'outputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'thinkingTokens',
   'mcpMethod',
   'mcpName',
   'action',
@@ -338,6 +345,10 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (raw.runId !== undefined) event.runId = String(raw.runId);
   if (raw.model !== undefined) event.model = String(raw.model);
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
+  for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens'] as const) {
+    const n = raw[key];
+    if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) event[key] = n;
+  }
   if (typeof raw.outputTokens === 'number') event.outputTokens = raw.outputTokens;
   if (raw.mcpMethod !== undefined) event.mcpMethod = String(raw.mcpMethod);
   if (raw.mcpName !== undefined) event.mcpName = String(raw.mcpName);
