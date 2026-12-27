@@ -12,6 +12,7 @@ import re
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -662,6 +663,43 @@ def _exec_standard_tool(
     return f"error: no tool named {name}"
 
 
+MAX_PARALLEL_TOOLS = 4
+
+
+class ToolRound:
+    """The skill and memory calls of one model step (RT8). Calls that follow each other and are all marked read-only run
+    together; every other call runs alone, after the ones before it. Results are given back in the model's order."""
+
+    def __init__(self, calls: list[dict], tools: dict[str, Tool], execute, classifications: list[dict], used: list[str], together=lambda name: True):
+        self._calls, self._execute = calls, execute
+        self._classifications, self._used = classifications, used
+        self._ready: dict[int, tuple[str, list[dict], list[str]]] = {}
+        self._may = [name in tools and tools[name].parallel and together(name) for name in (str((c.get("function") or {}).get("name", "")) for c in calls)]
+
+    def _one(self, i: int, seen: list[dict]) -> tuple[str, list[dict], list[str]]:
+        fn = self._calls[i].get("function") or {}
+        found, used = list(seen), []
+        out = self._execute(str(fn.get("name", "")), fn.get("arguments") or "", found, used)
+        return out, found[len(seen):], used
+
+    def run(self, i: int) -> str:
+        if i not in self._ready:
+            end = i + 1
+            while self._may[i] and end < len(self._calls) and self._may[end]:
+                end += 1
+            seen = list(self._classifications)
+            if end - i == 1:
+                self._ready[i] = self._one(i, seen)
+            else:
+                with ThreadPoolExecutor(max_workers=MAX_PARALLEL_TOOLS, thread_name_prefix="tool") as pool:
+                    for n, got in zip(range(i, end), pool.map(lambda n: self._one(n, seen), range(i, end))):
+                        self._ready[n] = got
+        out, found, used = self._ready.pop(i)
+        self._classifications.extend(found)
+        self._used.extend(used)
+        return out
+
+
 def _answer_privately(
     factory: Factory,
     soul: str,
@@ -704,21 +742,15 @@ def _answer_privately(
             priv_reply = str(answer.get("content") or "")
             break
         priv_messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
-        for call in calls:
-            fn = call.get("function") or {}
-            out = _exec_standard_tool(
-                factory,
-                direct_payload,
-                mind,
-                tools,
-                memory_tools,
-                str(fn.get("name", "")),
-                fn.get("arguments") or "",
-                who,
-                None,
-                priv_classifications,
-                priv_used,
-            )
+        this_round = ToolRound(
+            calls,
+            tools,
+            lambda name, raw, found, ran: _exec_standard_tool(factory, direct_payload, mind, tools, memory_tools, name, raw, who, None, found, ran),
+            priv_classifications,
+            priv_used,
+        )
+        for i, call in enumerate(calls):
+            out = this_round.run(i)
             priv_messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
     else:
         priv_reply = "I could not finish that within the steps I am allowed."
@@ -955,7 +987,15 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             break
         messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
         head_calls = [c for c in calls if str((c.get("function") or {}).get("name", "")) in client_names]
-        for call in calls:
+        this_round = ToolRound(
+            calls,
+            tools,
+            lambda name, raw, found, ran: _exec_standard_tool(factory, payload, mind, tools, memory_tools, name, raw, who, gate, found, ran, handoff_ok=handoff_ok),
+            classifications,
+            used,
+            together=lambda name: name not in client_names and name not in excluded,
+        )
+        for i, call in enumerate(calls):
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))
             raw_args = fn.get("arguments") or ""
@@ -992,20 +1032,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                             factory.dm_handoffs = []
                         factory.dm_handoffs.append({k: v for k, v in entry.items() if not k.startswith("_")})
             else:
-                out = _exec_standard_tool(
-                    factory,
-                    payload,
-                    mind,
-                    tools,
-                    memory_tools,
-                    name,
-                    raw_args,
-                    who,
-                    gate,
-                    classifications,
-                    used,
-                    handoff_ok=handoff_ok,
-                )
+                out = this_round.run(i)
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
         if head_calls:
             saved = frames.save(
