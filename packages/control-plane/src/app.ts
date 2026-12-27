@@ -29,7 +29,7 @@ import { timingSafeEqual, randomUUID, createHash, createHmac } from 'node:crypto
 import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer } from './updates.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import { redactSecrets, payloadHash, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
 import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
@@ -3983,6 +3983,50 @@ export function bearerOf(req: http.IncomingMessage): string | undefined {
 }
 
 /** Authenticate a run token for exactly this run while it is still live. */
+const EVENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const eventKey = (writer: string, eventId: string) => `${writer}\n${eventId}`;
+
+/** Ledger actions that change a stored credential or a person's grant (K1, K3, K5). */
+const CREDENTIAL_CHANGES = new Set([
+  'CREDENTIAL_SET', 'CREDENTIAL_ROTATED', 'DISCORD_BOT_SET', 'GITHUB_APP_CREATED', 'GITHUB_APP_LINKED', 'GITHUB_APP_ORGS_CHOSEN',
+  'CONNECTION_GRANTED', 'CONNECTION_IMPORTED', 'CONNECTION_PURGED', 'CONNECTION_MARKED_NEEDS_RECONSENT', 'SUBSCRIPTION_CONNECTED', 'SUBSCRIPTION_DISCONNECTED',
+]);
+
+/**
+ * GAP-520: what the control plane looks up in its own ledger on a busy path: the event ids already stored, and the
+ * position of the last credential change. Read from the ledger, so both survive a restart; each call reads only new rows.
+ */
+type LedgerIndex = { seq: number; events: Map<string, { agentId: string; type: string; runId?: string; costUsd?: number }>; credentialGeneration: number };
+const ledgerIndexes = new WeakMap<LedgerStore, LedgerIndex>();
+function ledgerIndexOf(state: FactoryState): LedgerIndex {
+  let index = ledgerIndexes.get(state.ledger);
+  if (!index) ledgerIndexes.set(state.ledger, (index = { seq: 0, events: new Map(), credentialGeneration: 0 }));
+  const head = state.ledger.head().seq;
+  if (head === index.seq) return index;
+  const since = (state.ledger as { since?: (seq: number) => ChainedEvent[] }).since;
+  const rows = since ? since.call(state.ledger, index.seq) : state.ledger.query().slice(index.seq);
+  for (const row of rows) {
+    if (row.eventId && row.actor) index.events.set(eventKey(row.actor, row.eventId), { agentId: row.agentId, type: row.type, runId: row.runId, costUsd: row.costUsd });
+    if (row.action && CREDENTIAL_CHANGES.has(row.action)) index.credentialGeneration = row.seq;
+  }
+  index.seq = head;
+  return index;
+}
+
+/** The run store keeps the key its result was posted with, so a retry is recognised after a restart. Never shown. */
+type KeyedRun = Run & { resultKey?: string };
+const withoutKey = (run: Run): Run => {
+  const { resultKey: _key, ...shown } = run as KeyedRun;
+  return shown;
+};
+
+/** The `Idempotency-Key` header: undefined when absent, null when malformed. */
+function idempotencyKeyOf(req: http.IncomingMessage): string | null | undefined {
+  const raw = req.headers['idempotency-key'];
+  if (raw === undefined) return undefined;
+  return typeof raw === 'string' && EVENT_ID.test(raw) ? raw : null;
+}
+
 export async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
   const isResultPost = (req.url?.includes('/result') || false) && req.method === 'POST';
   const verdict = await verifyRun({
@@ -5375,7 +5419,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, parseInt(url.searchParams.get('limit')!, 10) || 50)) : undefined;
     const offset = url.searchParams.has('offset') ? Math.max(0, parseInt(url.searchParams.get('offset')!, 10) || 0) : 0;
     const paged = limit !== undefined ? runs.slice(offset, offset + limit) : runs;
-    json(res, 200, paged);
+    json(res, 200, paged.map(withoutKey));
     return;
   }
 
@@ -5878,6 +5922,20 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       actor,
       timestamp: new Date().toISOString(),
     });
+    // GAP-520: a row sent again by its writer is acknowledged and changes nothing. Nothing is awaited between this check
+    // and the append, so two copies arriving together are one row.
+    if (event.eventId !== undefined) {
+      if (typeof event.eventId !== 'string' || !EVENT_ID.test(event.eventId)) {
+        json(res, 400, { error: 'invalid_event_id' });
+        return;
+      }
+      const earlier = ledgerIndexOf(state).events.get(eventKey(actor, event.eventId));
+      if (earlier) {
+        const same = earlier.agentId === event.agentId && earlier.type === event.type && earlier.runId === event.runId && (!isGatekeeperEgress || earlier.costUsd === event.costUsd);
+        json(res, same ? 200 : 409, same ? { ok: true, duplicate: true } : { error: 'event_id_conflict', message: 'this event id was used for a different row' });
+        return;
+      }
+    }
     if (isGatekeeperEgress && stored.type === 'llm' && typeof stored.costUsd === 'number') {
       if (run && run.trigger === 'smoke') {
         state.smokeRunSpend ??= new Map();
@@ -6664,6 +6722,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const actSpend = activationId ? (state.smokeActivationSpend?.get(activationId) ?? 0) : 0;
       const remainingActivationBudget = Math.round(Math.max(0, perActivationCap - actSpend) * 10000) / 10000;
       const effectivePerRun = Math.round(Math.min(perRunCap, remainingActivationBudget) * 10000) / 10000;
+    // GAP-520 (E11, K3): the actions the agent's adopted skills declare, and a number that rises when any credential changes.
+    const runGrants = {
+      grantedActions: skillHolds.map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
+      credentialGeneration: ledgerIndexOf(state).credentialGeneration,
+    };
       const effectiveModels = pol?.models?.length
         ? pol.models
         : agent.model
@@ -6708,6 +6771,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'parent_agent_not_found' });
       return;
     }
+        ...runGrants,
     const payerBuiltin = Boolean(payerAgent?.isBuiltin || payerAgent?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(payer.agentId));
     const budgetUsd = payer.parent
       ? effectiveAgentBudgetUsd(state, payerAgent, true)
@@ -6745,6 +6809,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const agent = run ? state.agents.get(run.agentId) : undefined;
     if (!run || !agent) {
       json(res, 404, { error: 'not_found' });
+      ...runGrants,
       return;
     }
     const body = (await readJson(req)) as { toModel?: string; fromModel?: string; reason?: string };
