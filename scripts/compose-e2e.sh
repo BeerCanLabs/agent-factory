@@ -137,20 +137,30 @@ cost="$(api "$CP/api/v1/ledger?agent=llm-summarizer" | jq '[.[] | select(.type==
 [ "$(jq -n "$cost == 0.096")" = true ] || die "ledger cost $cost != 0.096"
 ok "matrix 100%/50%, recommends test-big; ledger holds \$$cost across 8 priced calls (tool round trips)"
 
-echo "== budget cap"
-spent="$(api "$CP/api/v1/ledger?agent=llm-summarizer" | jq '[.[] | select(.type=="llm") | .costUsd] | add')"
-# A run makes two calls (0.0225 each on test-big): the cap is crossed by the second, which completes (bounded overshoot).
-cap="$(jq -n "$spent + 0.03")"
-api -X PUT -d "{\"routes\":[\"models\"],\"models\":[\"test-big\",\"test-small\"],\"budgetUsd\":{\"perDay\":$cap}}" $CP/api/v1/agents/llm-summarizer/policy >/dev/null
-first="$(wait_run "$(api -X POST -d '{"model":"test-big","input":{"text":"one"}}' $CP/api/v1/agents/llm-summarizer/runs | jq -r .runId)")"
+echo "== budget cap (E4: the cost of a call is held before it is sent)"
+spent() { api "$CP/api/v1/ledger?agent=llm-summarizer" | jq '[.[] | select(.type=="llm") | .costUsd] | add'; }
+set_cap() { api -X PUT -d "{\"routes\":[\"models\"],\"models\":[\"test-big\",\"test-small\"],\"budgetUsd\":{\"perDay\":$1}}" $CP/api/v1/agents/llm-summarizer/policy >/dev/null; }
+run_big() { wait_run "$(api -X POST -d "{\"model\":\"test-big\",\"input\":{\"text\":\"$1\"}}" $CP/api/v1/agents/llm-summarizer/runs | jq -r .runId)"; }
+# A run makes two calls (0.0225 each on test-big). Both fit: the run completes.
+set_cap "$(jq -n "$(spent) + 0.1")"
+first="$(run_big one)"
 [ "$(jq -r .state <<<"$first")" = DONE ] || die "under-budget run: $(jq -c '{state,error}' <<<"$first")"
+# Only the first fits: the second is refused before it is sent, and the cap is never passed.
 sleep 1
+before="$(spent)"; cap="$(jq -n "$before + 0.03")"
+set_cap "$cap"
+crossing="$(run_big two)"
+[ "$(jq -r .state <<<"$crossing")" = FAILED ] && grep -q budget_exceeded <<<"$crossing" || die "the call that does not fit was not refused: $(jq -c '{state,error}' <<<"$crossing")"
+sleep 1
+[ "$(jq -n "($(spent) - $before - 0.0225 | fabs) < 0.000001 and $(spent) <= $cap")" = true ] || die "spend went from $before to $(spent) under cap $cap: exactly one call should have been sent"
+# Nothing is left: the next wake is refused before a run starts.
+set_cap "$(spent)"
 second_body="$(mktemp)"
-second_code="$(api -X POST -d '{"model":"test-big","input":{"text":"two"}}' -o "$second_body" -w '%{http_code}' $CP/api/v1/agents/llm-summarizer/runs)"
+second_code="$(api -X POST -d '{"model":"test-big","input":{"text":"three"}}' -o "$second_body" -w '%{http_code}' $CP/api/v1/agents/llm-summarizer/runs)"
 [ "$second_code" = 402 ] && [ "$(jq -r .error "$second_body")" = budget_exceeded ] && [ "$(jq -r .window "$second_body")" = perDay ] || die "over-budget wake not refused: $second_code $(cat "$second_body")"
-api "$CP/api/v1/ledger?agent=llm-summarizer" | jq -e '[.[] | select(.type=="budget.alert" and .action=="BUDGET_PERDAY_EXCEEDED")] | length == 1' >/dev/null || die "expected one budget.alert"
 api "$CP/api/v1/ledger?agent=llm-summarizer" | jq -e '[.[] | select(.action=="WAKE_REFUSED_BUDGET_EXCEEDED")] | length == 1' >/dev/null || die "expected one wake refusal in the ledger"
-ok "day cap \$$cap: crossing call completes (bounded overshoot), next wake refused 402 before any run starts, one budget.alert, one wake refusal"
+api "$CP/api/v1/ledger?agent=llm-summarizer" | jq -e '[.[] | select(.type=="budget.alert" and .action=="BUDGET_PERDAY_EXCEEDED")] | length == 1' >/dev/null || die "expected one budget.alert"
+ok "a run that fits completes; the call that does not fit is refused unsent and the cap holds; with nothing left the next wake is refused 402 before any run starts; one budget.alert, one wake refusal"
 
 echo "== kill switch"
 api -X PUT -d '{"routes":["models"],"models":["test-big","test-small"]}' $CP/api/v1/agents/llm-summarizer/policy >/dev/null
