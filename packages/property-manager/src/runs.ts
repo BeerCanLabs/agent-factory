@@ -20,6 +20,24 @@ export type RunState =
   | 'BLOCKED_UNHEALTHY'
   | (typeof TERMINAL_STATES)[number];
 
+/** The steps of a run's start and end, in order. Each is stamped once, by whoever sees it happen. */
+export const RUN_STAGES = [
+  'launchRequested',
+  'launchAccepted',
+  'containerStarted',
+  'memoryReady',
+  'workerStarted',
+  'firstModelCall',
+  'resultReceived',
+] as const;
+export type RunStage = (typeof RUN_STAGES)[number];
+export type RunStages = Partial<Record<RunStage, string>>;
+
+/** `stages` with `stage` stamped. The first stamp of a stage stands, so a retry does not move it. */
+export function stampStage(stages: RunStages | undefined, stage: RunStage, at = new Date().toISOString()): RunStages {
+  return stages?.[stage] ? stages : { ...stages, [stage]: at };
+}
+
 export type Run = {
   runId: string;
   agentId: string;
@@ -45,6 +63,8 @@ export type Run = {
   lastHeartbeatAt?: string;
   /** When the run first showed it can take a turn (first heartbeat or mailbox poll); presence goes available then. */
   readyAt?: string;
+  /** When each step of the run happened, for the steps that were seen (`createdAt`, `startedAt` and `readyAt` stay as they are). */
+  stages?: RunStages;
   rssMb?: number;
   /** E1.5 (#296): the run that started this helper run, and its agent. Set by the server from the parent run record, never by caller input. */
   parentRunId?: string;

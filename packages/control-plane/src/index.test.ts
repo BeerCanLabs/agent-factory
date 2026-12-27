@@ -19,6 +19,9 @@ import { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+// The control plane engine's own suites, run with this file.
+import './stream.test.js';
+import './engine-boot.test.js';
 
 const agentsRoot = fileURLToPath(new URL('../test-fixtures/agents', import.meta.url));
 
