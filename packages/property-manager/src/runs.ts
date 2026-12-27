@@ -130,8 +130,8 @@ export class MemoryRunStore implements RunStore {
     const ids: Iterable<string> = filter.active && (!own || this.live.size < own.size) ? this.live : own ?? this.runs.keys();
     const out: Run[] = [];
     for (const id of ids) {
-      const r = this.runs.get(id)!;
-      if ((!filter.agentId || r.agentId === filter.agentId) && (!filter.active || this.live.has(id))) out.push(r);
+      const r = this.runs.get(id);
+      if (r && (!filter.agentId || r.agentId === filter.agentId) && (!filter.active || this.live.has(id))) out.push(r);
     }
     return out.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)).map((r) => ({ ...r }));
   }

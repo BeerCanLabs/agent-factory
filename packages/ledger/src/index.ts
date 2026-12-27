@@ -294,9 +294,9 @@ export class FileLedger implements LedgerStore {
    */
   async verifyAll(anchorsOf?: (segment: number) => Promise<Anchor[]>): Promise<ChainVerifyResult> {
     const own = this.chainSegments();
-    const live = { genesis: this.genesis, base: this.base, maxBytes: existsSync(this.filePath) ? statSync(this.filePath).size : 0 };
+    const liveSegment = this.segment;
     const segments: SegmentVerdict[] = [];
-    for (const s of this.history.segments) {
+    for (const s of [...this.history.segments]) {
       const mine = own.includes(s);
       if (!s.path) {
         segments.push({ segment: s.segment, ok: s.problem === undefined, rows: s.rows, ...(s.problem ? { reason: s.problem } : {}), note: 'not on this disk; its write-once copy holds it' });
@@ -311,15 +311,20 @@ export class FileLedger implements LedgerStore {
       else segments.push({ segment: s.segment, ok: true, rows: checked.result.rows });
     }
     // The oldest segment of this chain continues from somewhere: the one before it must be there, and end where it begins.
-    const begins = own[0] ? { segment: own[0].segment, base: own[0].firstSeq - 1 } : { segment: this.segment, base: live.base };
+    const begins = own[0] ? { segment: own[0].segment, base: own[0].firstSeq - 1 } : { segment: liveSegment, base: this.base };
     if (begins.base > 0) {
       const before = segments.filter((s) => s.segment < begins.segment).at(-1);
       if (before) Object.assign(before, { ok: false, reason: 'the next segment does not continue it' });
       else segments.unshift({ segment: begins.segment - 1, ok: false, rows: 0, reason: 'it is missing, and the next segment continues it' });
     }
-    const now = await verifyFileAside({ path: this.filePath, ...live, anchors: await anchorsOf?.(this.segment) });
-    segments.push({ segment: this.segment, ok: now.result.ok, rows: now.result.rows, ...(now.result.ok ? {} : { reason: `seq ${now.result.firstBadSeq}: ${now.result.reason}` }) });
-    return { ok: segments.every((s) => s.ok), rows: segments.filter((s) => own.some((o) => o.segment === s.segment) || s.segment === this.segment).reduce((n, s) => n + s.rows, 0), head: now.result.ok ? now.result.head : '', segments };
+    // The live segment last: first its checkpoints, then how far the file goes, so that rows added meanwhile are not missed.
+    const anchors = await anchorsOf?.(liveSegment);
+    const maxBytes = existsSync(this.filePath) ? statSync(this.filePath).size : 0;
+    const now = await verifyFileAside({ path: this.filePath, genesis: this.genesis, base: this.base, maxBytes, anchors });
+    // It was sealed while this ran: look again.
+    if (this.segment !== liveSegment) return this.verifyAll(anchorsOf);
+    segments.push({ segment: liveSegment, ok: now.result.ok, rows: now.result.rows, ...(now.result.ok ? {} : { reason: `seq ${now.result.firstBadSeq}: ${now.result.reason}` }) });
+    return { ok: segments.every((s) => s.ok), rows: segments.filter((s) => own.some((o) => o.segment === s.segment) || s.segment === liveSegment).reduce((n, s) => n + s.rows, 0), head: now.result.ok ? now.result.head : '', segments };
   }
 
   private get segment(): number {

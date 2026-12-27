@@ -832,8 +832,9 @@ handOver = () => {
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
     }
-    await releaseLease();
+    // Before the lease goes: after it, nothing here may run beside the new instance.
     await lastEvents();
+    await releaseLease();
     console.log('[control-plane] ledger lease handed over; standing by');
     for (const sig of ['SIGTERM', 'SIGINT'] as const) process.removeAllListeners(sig);
     // Held here until the platform ends the process: its port is closed and no timer of its own can write again.

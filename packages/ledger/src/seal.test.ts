@@ -175,6 +175,27 @@ describe('LG2 segments sealed on a plan', () => {
     assert.equal((await again.verifyAll()).ok, true);
   });
 
+  it('rows added, shipped and sealed while the check runs are not reported as damage', async () => {
+    const r = rig();
+    const l = await r.open();
+    r.spend(l, 30_000);
+    const sink = r.sinkOf(undefined);
+    const c = new Checkpointer(l, sink);
+    await c.init();
+    await c.drain();
+    let grown = 0;
+    const checking = l.verifyAll(async (n) => {
+      const anchors = await r.sinkOf({ segment: n } as SegmentRecord).list();
+      r.spend(l, 5);
+      await c.drain();
+      if (grown++ === 0) c.continueIn(r.sinkOf(l.seal()));
+      return anchors;
+    });
+    const all = await checking;
+    assert.deepEqual(all.segments.filter((s) => !s.ok), []);
+    assert.equal(all.segments.length, 2);
+  });
+
   it('a range too large to hold is refused, a page of it is not', async () => {
     const r = rig();
     const l = await r.open();
