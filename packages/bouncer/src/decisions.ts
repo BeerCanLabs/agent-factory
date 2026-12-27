@@ -25,6 +25,8 @@ export type HoldCheck = {
   suffixCandidates?: readonly string[][];
   /** True when the request path contained malformed percent-encoding (fails closed when the route has held skill actions). */
   malformedPath?: boolean;
+  /** The request names a Rest.li method: held wherever the route or a skill on it holds anything. */
+  restliMethod?: boolean;
 };
 export type HoldDecision = { held: boolean };
 
@@ -234,6 +236,48 @@ function matchPatternAgainstCandidates(pattern: string, candidates: readonly str
   return candidates.some((rSegs) => matchSegments(pSegs, rSegs));
 }
 
+/** E9: the same match in any letter case. Many systems read `/SENDMAIL` as `/sendMail`; holding too much is safe, too little is not. */
+function matchPatternInAnyCase(pattern: string, candidates: readonly string[][]): boolean {
+  return matchPatternAgainstCandidates(pattern.toLowerCase(), candidates.map((c) => c.map((s) => s.toLowerCase())));
+}
+
+/** Headers that ask an upstream to treat a request as another method. */
+const METHOD_OVERRIDE_HEADERS = ['x-http-method-override', 'x-http-method', 'x-method-override'];
+/** The same request made in a query string or a form field. */
+const METHOD_OVERRIDE_FIELDS = new Set(['_method', '$httpmethod', '$method', ...METHOD_OVERRIDE_HEADERS]);
+
+/**
+ * E9: how a request asks to be treated as another method than the one it was sent with, or undefined. Such a request is
+ * refused: holds and read-only rules judge the method they see. `x-restli-method` is not one of these: Rest.li requires
+ * it on ordinary calls (see `namesRestliMethod`).
+ */
+export function methodOverrideOf(r: { path: string; headers: Record<string, unknown>; raw?: Buffer }): string | undefined {
+  for (const h of METHOD_OVERRIDE_HEADERS) if (r.headers[h] !== undefined) return h;
+  const inFields = (text: string) => {
+    for (const pair of text.split(/[&;]/)) {
+      let key = pair.split('=', 1)[0]!.replace(/\+/g, ' ');
+      try {
+        key = decodeURIComponent(key);
+      } catch {}
+      if (METHOD_OVERRIDE_FIELDS.has(key.trim().toLowerCase())) return key.trim();
+    }
+    return undefined;
+  };
+  const q = r.path.indexOf('?');
+  const query = q < 0 ? undefined : inFields(r.path.slice(q + 1).split('#', 1)[0]!);
+  if (query) return query;
+  const type = String(r.headers['content-type'] ?? '').toLowerCase();
+  if (!r.raw?.length) return undefined;
+  if (type.includes('application/x-www-form-urlencoded')) return inFields(r.raw.toString('utf8'));
+  if (type.includes('multipart/form-data') && /name="?_method"?/i.test(r.raw.toString('latin1'))) return '_method';
+  return undefined;
+}
+
+/** E9: whether a request names a Rest.li method, which may differ from its HTTP method. Held wherever anything is held. */
+export function namesRestliMethod(headers: Record<string, unknown>): boolean {
+  return headers['x-restli-method'] !== undefined;
+}
+
 /** Matches an HTTP request path against a skill action path pattern (exact segments and `{param}` templates). */
 export function matchSkillActionPath(pattern: string, requestPath: string): boolean {
   const parsed = buildRequestSegmentCandidates(requestPath);
@@ -256,7 +300,7 @@ export function findHeldSkillAction(req: HoldCheck): SkillActionHoldRule | undef
     return heldForRoute.find((a) => a.method.toUpperCase() === method) ?? heldForRoute[0];
   }
   return heldForRoute.find(
-    (a) => a.method.toUpperCase() === method && matchPatternAgainstCandidates(a.path, parsed.candidates),
+    (a) => a.method.toUpperCase() === method && matchPatternInAnyCase(a.path, parsed.candidates),
   );
 }
 
@@ -269,6 +313,7 @@ export function checkHold(req: HoldCheck): HoldDecision {
   const method = req.method.toUpperCase();
   if (req.hold?.methods.some((h) => h.toUpperCase() === method)) return { held: true };
   if (findHeldSkillAction(req)) return { held: true };
+  if (req.restliMethod && (req.hold?.methods.length || req.skillActions?.some((a) => a.hold && a.route === req.route))) return { held: true };
   return { held: false };
 }
 

@@ -4,7 +4,7 @@ import net from 'node:net';
 import stream from 'node:stream';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { RunTokens } from '@beercanlabs/factory-auth';
-import { canonicalizeRouteRequest, checkHold, checkToolApproval, describeHeldRequest, type HoldRule, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
+import { canonicalizeRouteRequest, checkHold, methodOverrideOf, namesRestliMethod, checkToolApproval, describeHeldRequest, type HoldRule, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
@@ -21,6 +21,8 @@ import { gcpBillingActionOf, gcpTokenCache, isGcpSaJwt, mintGcpAccessToken, pars
 import { ProgressCall, ProgressEmitter, type ProgressEvent, type ProgressOptions } from '@beercanlabs/factory-inspector';
 import { handleBuzzRoute } from './buzz.js';
 import { BudgetHolds, estimateInputTokens, type Hold, type Payer } from './holds.js';
+import { CredentialCache } from './credential-cache.js';
+import { EchoGuard } from './echo-guard.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
@@ -106,6 +108,8 @@ export type Policy = {
 };
 
 export type RunContext = {
+  /** Changes whenever a credential this agent may use is replaced, revoked or removed (K3). Absent: kept ones expire by time. */
+  credentialGeneration?: number | string;
   run: { runId: string; agentId: string; state: string; live: boolean; model?: string };
   agentState: string;
   isBuiltin?: boolean;
@@ -633,6 +637,10 @@ type Ended = { status?: number; broken: boolean; mayBeBilled: boolean };
 /** `finishWhenGone`: the call goes on when the caller leaves (its cost is known only at the end). `idleMs`: 0 for no limit. */
 type Flow = { finishWhenGone?: boolean; idleMs?: number };
 
+/** K3: the longest a route's or connection's credential, and a model provider's key, may be used after its source changed. */
+const ROUTE_CREDENTIAL_MS = 60_000;
+const PROVIDER_KEY_MS = 5 * 60_000;
+
 /** The most of a JSON answer kept to read its usage from. */
 const MAX_KEPT_ANSWER_BYTES = 16 * 1024 * 1024;
 /** How long a model provider may stay silent. Long answers that are not streamed arrive all at once. */
@@ -817,6 +825,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   void ensureCatalog();
 
   const ttl = opts.contextTtlMs ?? 1000;
+  const nowMs = opts.now ?? Date.now;
 
   const privateHosts = new Set((opts.privateHosts ?? []).map((h) => h.trim().toLowerCase().replace(/\.(?=$|:)/, '')).filter(Boolean));
   const listedPrivate = (host: string, port: number): boolean => privateHosts.has(normalHost(host)) || privateHosts.has(`${normalHost(host)}:${port}`);
@@ -896,9 +905,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   /** When each context was asked for: a cost accepted after that is not in its `spend`. */
   const contextAsOf = new WeakMap<RunContext, number>();
   const tpm = new Map<string, { windowStart: number; tokens: number }>();
-  const credCache = new Map<string, string>();
+  /** K3: route credentials by name, connection tokens by agent, and provider keys: each kept for a short time only. */
+  const credCache = new CredentialCache<string>(ROUTE_CREDENTIAL_MS, nowMs);
+  const providerKeys = new CredentialCache<string>(PROVIDER_KEY_MS, nowMs);
+  /** What the control plane last said about each agent's credentials (H4): a change drops what is kept. */
+  const credentialGenerations = new Map<string, unknown>();
   /** Keymaster access tokens by agent × connection, until 60s before expiry. */
-  const connCache = new Map<string, { token: string; expiresAtMs: number }>();
+  const connCache = new CredentialCache<{ token: string; expiresAtMs: number }>(ROUTE_CREDENTIAL_MS, nowMs);
   /** #777: resolved 1:1 Buzz DM channels cached by `(wsUrl, agentId, recipientPubkey)`. */
   const buzzDmChannels = new Map<string, string>();
   const secretValues = new Set<string>();
@@ -941,6 +954,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // GAP-182: a key goes only to its built-in vendor host, the upstream of an approved system that holds it, or a host
     // the operator trusts. Nothing is read for any other destination.
     if (!(await keyBoundTo(secretName, target.host))) throw new Error(`secret ${secretName} is not bound to host ${target.host.toLowerCase()}`);
+    return (await providerKeys.get(secretName, async () => (await readProviderKey(secretName)) || undefined)) ?? '';
+  };
+  const readProviderKey = async (secretName: string): Promise<string> => {
     // 1. SecretProvider takes precedence over ambient container env (§6.9 M3, §6.11 K5)
     if (opts.providers && opts.providers.length > 0) {
       try {
@@ -965,7 +981,24 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (ambient && ambient.length >= 4) secretValues.add(ambient);
     return ambient;
   };
-  const modelAdapters = opts.modelAdapters ?? defaultModelAdapters({ resolveSecret, fetch: opts.modelFetch });
+  const modelAdapters = Object.fromEntries(
+    Object.entries(opts.modelAdapters ?? defaultModelAdapters({ resolveSecret, fetch: opts.modelFetch })).map(([provider, adapter]): [string, ModelAdapter] => [
+      provider,
+      {
+        async complete(entry, req, call) {
+          const started = nowMs();
+          try {
+            return await adapter.complete(entry, req, call);
+          } catch (err) {
+            // K3: a kept key the provider rejects may have been rotated: read it again and try once more.
+            const rejected = err instanceof ModelUpstreamError && err.upstreamStatus === 401;
+            if (rejected && providerKeys.drop(undefined, started)) return adapter.complete(entry, req, call);
+            throw err;
+          }
+        },
+      },
+    ]),
+  );
 
   // ---- subscription models (M5(3), (6), (7)) ------------------------------------------------------
   // The Responses adapter asks the Keymaster (through the control plane) for the connection's access token on every call
@@ -986,7 +1019,6 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const adaptersFor = (entry: CatalogEntry): Record<string, ModelAdapter> => (isSubscriptionEntry(entry) ? { [entry.provider]: subscriptionAdapter } : modelAdapters);
 
   /** M5(7a), (8): the control plane holds the windows and per-agent daily caps; this is a few seconds' cache of its list. */
-  const nowMs = opts.now ?? Date.now;
   const WINDOW_CACHE_MS = opts.subscriptionWindowCacheMs ?? 5_000;
   const RECONSENT_CACHE_MS = 5_000;
   let windowCache: { at: number; map: Map<string, LimitWindowView>; caps: Map<string, SubscriptionCapView> } | undefined;
@@ -1153,6 +1185,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const probeTimer = (opts.subscriptionProbeIntervalMs ?? 60_000) > 0 ? setInterval(() => void probeTick(), opts.subscriptionProbeIntervalMs ?? 60_000) : undefined;
   probeTimer?.unref();
   const progress = opts.control.progress ? new ProgressEmitter((events) => opts.control.progress!(events), opts.progress) : undefined;
+  /** Who asked for the call each response answers, for a refusal found while its answer is forwarded. */
+  const askedBy = new WeakMap<http.ServerResponse, { ctx: RunContext; route: Route }>();
   /** The progress record of the call each response answers (§6.5). */
   const calls = new WeakMap<http.ServerResponse, ProgressCall>();
 
@@ -1201,6 +1235,16 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
     if (ctx) {
       contextAsOf.set(ctx, asOf);
+      // K3 (H4): the control plane changes this whenever a credential this agent may use is replaced, revoked or removed.
+      const { agentId } = ctx.run;
+      if (ctx.credentialGeneration !== undefined && ctx.credentialGeneration !== credentialGenerations.get(agentId)) {
+        if (credentialGenerations.has(agentId)) {
+          credCache.drop();
+          providerKeys.drop();
+          connCache.drop((k) => k.startsWith(`${agentId}\u0000`));
+        }
+        credentialGenerations.set(agentId, ctx.credentialGeneration);
+      }
       ctxCache.set(runId, { at: Date.now(), ctx });
     }
     return ctx;
@@ -1228,34 +1272,33 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   function evictCredential(route: Route, ctx?: RunContext) {
     if (!route.credential) return;
     const name = credentialSecretName(route, ctx);
-    if (name) credCache.delete(name);
-    credCache.delete(route.credential.secret);
+    const { secret } = route.credential;
+    credCache.drop((k) => k === name || k === secret);
   }
 
   async function credential(route: Route, ctx?: RunContext): Promise<string | undefined> {
     if (!route.credential) return undefined;
     const name = credentialSecretName(route, ctx);
-    let value = credCache.get(name);
-    if (!value) {
+    const value = await credCache.get(name, async () => {
+      const { credential: declared } = route as { credential: NonNullable<Route['credential']> };
       const candidates = [
         name,
         name.toLowerCase(),
         name.toLowerCase().replace(/_/g, '-'),
         // A per-agent secret ({agent}_X) falls back to the shared X. Never to another route's secret: that would
         // send one service's credential to a different upstream.
-        ...(route.credential.fallback === false ? [] : [route.credential.secret.replace(/\$\{agent\}|\{agent\}[_-]?/gi, '')]),
+        ...(declared.fallback === false ? [] : [declared.secret.replace(/\$\{agent\}|\{agent\}[_-]?/gi, '')]),
       ];
       for (const cand of candidates) {
         if (!cand) continue;
         const bound = await bindSecrets([cand], opts.providers);
         if (bound.ok && bound.env[cand]) {
-          value = bound.env[cand];
-          credCache.set(name, value);
-          if (value.length >= 4) secretValues.add(value);
-          break;
+          if (bound.env[cand].length >= 4) secretValues.add(bound.env[cand]);
+          return bound.env[cand];
         }
       }
-    }
+      return undefined;
+    });
     if (!value) return undefined;
     // Signing encodings need the JSON secret intact; `{}` in the body must not be treated as a format placeholder.
     if (route.credential.encoding === 'aws-sigv4' || route.credential.encoding === 'gcp-sa-jwt') return value;
@@ -1350,19 +1393,23 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   async function connectionToken(route: Route, ctx: RunContext): Promise<ConnectionTokenResult> {
     if (!opts.control.connectionToken) return { ok: false, status: 503, error: 'connections_unavailable' };
     const key = `${ctx.run.agentId}\u0000${route.connection}\u0000${(route.scopes ?? []).join(' ')}`;
-    const hit = connCache.get(key);
-    if (hit && hit.expiresAtMs - 60_000 > Date.now()) return { ok: true, accessToken: hit.token, expiresAt: new Date(hit.expiresAtMs).toISOString() };
-    const r = await opts.control.connectionToken({
-      runId: ctx.run.runId,
-      agentId: ctx.run.agentId,
-      connection: route.connection!,
-      ...(route.scopes?.length ? { scopes: route.scopes } : {}),
-    });
-    if (r.ok) {
-      if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
-      connCache.set(key, { token: r.accessToken, expiresAtMs: Date.parse(r.expiresAt) || Date.now() + 5 * 60_000 });
-    }
-    return r;
+    let refusal: ConnectionTokenResult | undefined;
+    const kept = await connCache.get(
+      key,
+      async () => {
+        const r = await opts.control.connectionToken!({
+          runId: ctx.run.runId,
+          agentId: ctx.run.agentId,
+          connection: route.connection!,
+          ...(route.scopes?.length ? { scopes: route.scopes } : {}),
+        });
+        if (!r.ok) return void (refusal = r);
+        if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
+        return { token: r.accessToken, expiresAtMs: Date.parse(r.expiresAt) || nowMs() + 5 * 60_000 };
+      },
+      (t) => t.expiresAtMs - 60_000,
+    );
+    return kept ? { ok: true, accessToken: kept.token, expiresAt: new Date(kept.expiresAtMs).toISOString() } : refusal!;
   }
 
   /** Forward an HTTP route call with the agent's Keymaster connection token injected (§6.11 K3/K4). */
@@ -1386,7 +1433,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const status = await forward(req, res, route, rest, raw, `Bearer ${tok.accessToken}`);
     if (status === 401) {
       // The upstream rejected the token: drop it so the next call asks the Keymaster again.
-      for (const k of connCache.keys()) if (k.startsWith(`${ctx.run.agentId}\u0000${route.connection}\u0000`)) connCache.delete(k);
+      connCache.drop((k) => k.startsWith(`${ctx.run.agentId}\u0000${route.connection}\u0000`));
     }
     if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
     ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS', connection: route.connection, host, status });
@@ -1550,6 +1597,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         }
       }
       const transport = dest.protocol === 'https:' ? https : http;
+      const sentHeaders = Object.values(headers).flat().map((v) => (/^basic /i.test(v) ? `${v}\n${Buffer.from(v.slice(6), 'base64').toString('utf8')}` : v)).join('\n');
+      const echo = new EchoGuard([...secretValues].filter((v) => sentHeaders.includes(v)));
       const idleMs = flow?.idleMs ?? upstreamTimeoutMs ?? 180_000;
       let settled = false;
       let timedOut = false;
@@ -1577,7 +1626,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       const broke = () => {
         if (settled) return;
         markOutcome(res, timedOut ? 'timeout' : 'error');
-        finish(gone ? 499 : timedOut ? 504 : 502, { status: answer?.statusCode, broken: true, mayBeBilled: connected }, () => res.destroy());
+        finish(gone ? 499 : timedOut ? 504 : 502, { status: answer?.statusCode, broken: true, mayBeBilled: connected }, () => (res.headersSent ? res.destroy() : send(res, timedOut ? 504 : 502, { error: timedOut ? 'upstream_timeout' : 'upstream_broken' })));
       };
       const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: idleMs, lookup: pinned(addresses) }, (upRes) => {
         answer = upRes;
@@ -1585,21 +1634,36 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const outHeaders = { ...upRes.headers };
         delete outHeaders['content-length'];
         delete outHeaders['transfer-encoding'];
-        if (!gone) res.writeHead(status, outHeaders);
         const isSse = String(upRes.headers['content-type'] ?? '').includes('text/event-stream');
+        if (echo.watching && echo.found(Object.values(upRes.headers).flat().join('\n'))) return echoed();
+        // Sent with the first bytes of the answer, so a refusal before then is still a proper one.
+        const head = () => void (gone || res.headersSent || res.writeHead(status, outHeaders));
         const tap = onResponse?.(status, isSse);
         upRes.on('data', (c: Buffer) => {
           tap?.chunk(c);
           // A client that reads slowly holds the provider back; nothing piles up here.
-          if (!gone && !res.write(c)) {
+          const safe = echo.push(c);
+          if (!safe) return echoed();
+          if (safe.length) head();
+          if (!gone && safe.length && !res.write(safe)) {
             upRes.pause();
             res.once('drain', () => upRes.resume());
           }
         });
-        upRes.on('end', () => (upRes.complete ? finish(status, { status, broken: false, mayBeBilled: true }, () => res.end()) : broke()));
+        upRes.on('end', () => (upRes.complete ? finish(status, { status, broken: false, mayBeBilled: true }, () => (head(), res.end(echo.flush()))) : broke()));
         upRes.on('error', broke);
         upRes.on('close', broke);
       });
+      /** S1: the answer holds the credential sent with this request. Nothing more of it goes on. */
+      const echoed = () => {
+        if (settled) return;
+        console.error(`[gatekeeper-egress] upstream ${route.id} returned the credential it was sent; the answer was cut`);
+        const who = askedBy.get(res);
+        if (who) ledger(who.ctx, who.route, { type: 'action', action: 'SECRET_ECHO_BLOCKED', host: dest.hostname });
+        markOutcome(res, 'denied');
+        finish(502, { status: answer?.statusCode, broken: true, mayBeBilled: true }, () => (res.headersSent ? res.destroy() : send(res, 502, { error: 'secret_echo_blocked' })));
+        up.destroy();
+      };
       const abandon = () => up.destroy(new Error('gatekeeper-egress is stopping'));
       active.add(abandon);
       const onGone = () => {
@@ -2985,8 +3049,6 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   const server = http.createServer(async (req, res) => {
-    /** Who is asking, once known, for a refusal found while forwarding. */
-    let asked: { ctx: RunContext; route: Route } | undefined;
     try {
       const url = req.url ?? '/';
       if (url.split('?')[0] === '/internal/vendor-models' && req.method === 'POST') {
@@ -3274,7 +3336,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
         const raw = await readBody(req, limit);
         const routeStub: Route = { id: `proxy-${parsed.hostname}`, kind: 'http', upstream: `${parsed.protocol}//${parsed.host}` };
-        asked = { ctx, route: routeStub };
+        askedBy.set(res, { ctx, route: routeStub });
         const status = await forward(req, res, routeStub, parsed.pathname + parsed.search, raw, undefined);
         void writeRow({
           agentId: ctx.run.agentId,
@@ -3343,7 +3405,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return send(res, 401, { error: 'run_not_live' });
       // Attributed to the run only once its token is verified and live (E2): nobody else can write into its progress.
       const call = track(res, ctx, route.id);
-      asked = { ctx, route };
+      askedBy.set(res, { ctx, route });
 
       if (ctx.agentState === 'ISOLATED') return deny(res, ctx, route, 403, 'isolated');
       if (ctx.agentState === 'PAUSED') return deny(res, ctx, route, 503, 'paused');
@@ -3388,6 +3450,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const verdict = readOnlyVerdict(req.method, rest, req.headers, raw);
         if (!verdict.ok) return deny(res, ctx, route, 403, 'read_only_route', { reason: verdict.why });
       }
+      // E9: every rule after this judges the method the request was sent with, so it may not ask to be read as another.
+      const override = route.kind === 'models' ? undefined : methodOverrideOf({ path: rest, headers: req.headers, raw });
+      if (override) return deny(res, ctx, route, 403, 'method_override', { field: override });
       // AP3: a reply is matched to the model's answer as the agent sent it, before any rewrite (review #198).
       const sentContent = isDiscordReply(route, req.method, rest) ? (tryJson(raw) as { content?: unknown } | undefined)?.content : undefined;
       if (route.stripSignInLinks && raw.length && /json/i.test(String(req.headers['content-type'] ?? ''))) {
@@ -3452,6 +3517,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           route: route.id,
           method: req.method ?? 'GET',
           path: rest,
+          restliMethod: namesRestliMethod(req.headers),
           ...(holdSuffixCandidates !== undefined ? { suffixCandidates: holdSuffixCandidates } : {}),
           ...(holdMalformedPath !== undefined ? { malformedPath: holdMalformedPath } : {}),
         }).held &&
@@ -3559,6 +3625,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });
       if (status === 401) evictCredential(route, ctx);
     } catch (err) {
+      const asked = askedBy.get(res);
       if (err instanceof AddressRefusedError && asked) return refuseAddress(res, asked.ctx, asked.route, err);
       const { status = 500, retryAfter } = err as { status?: number; retryAfter?: number };
       if (retryAfter && !res.headersSent) res.setHeader('retry-after', String(retryAfter));
