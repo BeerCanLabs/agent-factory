@@ -1,6 +1,7 @@
 import { parseChatRequest, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter } from './models.js';
 import { applyMaxTokens, CONTINUE_PROMPT, JSON_RETRY_PROMPT, VISIBLE_ANSWER_PROMPT } from './capabilities.js';
 import { extractJson } from './json.js';
+import { addUsage } from './usage.js';
 
 /**
  * One completion against a catalog entry: parse, call the provider's adapter, optionally continue a
@@ -27,19 +28,13 @@ export type CallGuard = {
   after(usage: ChatResult['usage'] | undefined, sent: ChatRequest, error?: ModelUpstreamError): void;
 };
 
-function addUsage(
-  a: ChatResult['usage'] | undefined,
-  b: ChatResult['usage'] | undefined,
-): ChatResult['usage'] {
-  if (!a && !b) return null;
-  return { input: (a?.input ?? 0) + (b?.input ?? 0), output: (a?.output ?? 0) + (b?.output ?? 0) };
-}
-
 export async function complete(args: {
   entry: CatalogEntry;
   adapters: Record<string, ModelAdapter>;
   body: Record<string, unknown>;
   guard?: CallGuard;
+  /** Ask the provider to cache the prompt (E5): the caller knows whether it is likely to be sent again. */
+  cachePrompt?: boolean;
   /** Cancels the provider call in progress. */
   signal?: AbortSignal;
 }): Promise<Completion> {
@@ -49,7 +44,7 @@ export async function complete(args: {
   if (!adapter) return { ok: false, kind: 'refused', status: 503, code: 'provider_unavailable', detail: { provider: args.entry.provider } };
 
   const modelId = typeof args.body.model === 'string' && args.body.model ? args.body.model : args.entry.id;
-  const req: ChatRequest = { ...parsed.req, maxTokens: applyMaxTokens(modelId, parsed.req.maxTokens) };
+  const req: ChatRequest = { ...parsed.req, maxTokens: applyMaxTokens(modelId, parsed.req.maxTokens), ...(args.cachePrompt ? { cachePrompt: true } : {}) };
 
   const asResult = (result: ChatResult): ChatResult => ({
     ...result,
@@ -107,7 +102,7 @@ export async function complete(args: {
         result: { ...retry.result, usage: addUsage(done.result.usage, retry.result.usage) },
       };
     } else {
-      done = { ok: true, request: req, result: { ...done.result, content: done.result.reasoning } };
+      done = { ok: true, request: req, result: { ...done.result, content: done.result.reasoning, usage: retry.ok ? addUsage(done.result.usage, retry.result.usage) : done.result.usage } };
     }
   }
 

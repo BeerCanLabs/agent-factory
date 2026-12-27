@@ -3,7 +3,7 @@
  * it cost, and stays counted until the control plane has accepted its ledger row. Held in this process only: with a
  * second gatekeeper-egress, each holds for its own calls, so together they could pass a budget by what the other holds.
  */
-import { remainingBudget, type BudgetLimits, type BudgetWindow, type Price, type Spend } from '@beercanlabs/factory-budget';
+import { ratesFor, remainingBudget, type BudgetLimits, type BudgetWindow, type Price, type Spend } from '@beercanlabs/factory-budget';
 
 /** The parts of a run context a hold is judged on. `asOf` is when its `spend` was asked for. */
 export type Payer = { runId: string; agentId: string; helperOf?: string; limits?: BudgetLimits; spend: Spend; asOf: number };
@@ -84,8 +84,9 @@ export class Hold {
    * it fit. Refused calls hold nothing more. `limited` is false when the payer has no budget to fit in.
    */
   fit(p: Payer, call: { price: Price; inputTokens: number; maxTokens: number; lower: boolean; limited: boolean }): Fit {
-    const inUsd = (call.inputTokens * Math.max(call.price.inputPerMTok, call.price.cacheWritePerMTok ?? 0)) / 1e6;
-    const outUsd = call.price.outputPerMTok / 1e6;
+    const rates = ratesFor(call.price, call.inputTokens);
+    const inUsd = (call.inputTokens * Math.max(rates.inputPerMTok, rates.cacheWritePerMTok ?? 0)) / 1e6;
+    const outUsd = rates.outputPerMTok / 1e6;
     const cost = (maxTokens: number) => inUsd + maxTokens * outUsd;
     let maxTokens = call.maxTokens;
     if (call.limited && cost(maxTokens) > 0) {

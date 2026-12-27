@@ -1,6 +1,7 @@
 import { SUBSCRIPTION_TEMPLATES, type SubscriptionErrorRecogniser, type SubscriptionTemplate } from '@beercanlabs/factory-contract';
 import { asText, modelCapabilities, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ModelCallOptions, type ToolCall } from './models.js';
 import { callProvider, retryAfterMs } from './upstream.js';
+import { openAiUsage, type ModelUsage } from './usage.js';
 
 /**
  * The Responses API adapter for subscription models (DESIGN_AUTHORITY §6.9 M5(3), (6), (7)).
@@ -195,14 +196,12 @@ export function fromResponses(r: ResponsesObject, fallbackText = ''): ChatResult
   if (!content && toolCalls.length === 0) content = fallbackText;
   const reason = r.incomplete_details?.reason;
   const finishReason = toolCalls.length > 0 ? 'tool_calls' : reason === 'max_output_tokens' ? 'length' : reason === 'content_filter' ? 'content_filter' : 'stop';
-  const inTok = r.usage?.input_tokens;
-  const outTok = r.usage?.output_tokens;
   const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
     finishReason,
-    usage: typeof inTok === 'number' && typeof outTok === 'number' ? { input: inTok, output: outTok } : null,
+    usage: openAiUsage(r.usage),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
   };
 }
@@ -296,7 +295,7 @@ export type ImageGenerationRequest = {
 export type ImageGenerationResult = {
   created?: number;
   data: Array<{ url?: string; b64_json?: string; revised_prompt?: string }>;
-  usage: { input: number; output: number } | null;
+  usage: ModelUsage | null;
 };
 
 async function resolveToken(
@@ -487,12 +486,10 @@ export async function generateSubscriptionImage(
   if (data.length === 0) {
     return fail(undefined, body, 'the vendor returned no image', 200);
   }
-  const inTok = body.usage?.input_tokens ?? body.usage?.prompt_tokens;
-  const outTok = body.usage?.output_tokens ?? body.usage?.completion_tokens;
   return {
     ...(typeof body.created === 'number' ? { created: body.created } : {}),
     data,
-    usage: typeof inTok === 'number' && typeof outTok === 'number' ? { input: inTok, output: outTok } : null,
+    usage: openAiUsage(body.usage),
   };
 }
 

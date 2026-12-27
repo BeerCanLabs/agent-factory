@@ -46,6 +46,7 @@ export type {
 export {
   discoverVendorModels,
   resolveModelReference,
+  fullReferencePrice,
   REFERENCE_MODEL_PRICING,
   BEDROCK_FLEX_REFERENCE_PRICING,
 } from './discovery.js';
@@ -83,3 +84,5 @@ export { asText, toProviderContent, fromAnthropicMessages, openAiMessageContent 
 export type { ContentPart, MessageContent } from './models.js';
 export { detectCloudProviders, listBedrockModels, listVertexModels, resolveAwsRegion, bedrockAccess, cloudModelSuggestion, CloudListError } from './cloud-models.js';
 export type { CloudModel, CloudModelAccess, CloudProviderId, CloudProviderInfo } from './cloud-models.js';
+export type { ModelUsage } from './usage.js';
+export { addUsage } from './usage.js';

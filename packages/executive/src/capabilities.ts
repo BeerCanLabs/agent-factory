@@ -23,6 +23,8 @@ export type ModelCapabilities = {
   vision: boolean;
   /** The provider may emit a reasoning/thinking block that must not leak into `content`. */
   reasoning: boolean;
+  /** The fewest prompt tokens the provider caches when asked to. Absent: the factory does not ask this model to. */
+  cacheMinTokens?: number;
 };
 
 const DEFAULT_CHAT: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
@@ -92,16 +94,25 @@ export function modelCapabilities(modelId: string): ModelCapabilities {
     const v = version(current[2], current[3]);
     return {
       ...io,
+      cacheMinTokens: claudeCacheMinimum(current[1], v),
       sampling: v <= 406,
       // Haiku 5.5 still accepts forced tool choice; Opus and Sonnet stop at 5.5.
       forcedToolChoice: current[1] === 'haiku' ? v <= 505 : v < 505,
     };
   }
   const frontier = /claude-(?:fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
-  if (frontier) return { ...io, sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
+  if (frontier) return { ...io, cacheMinTokens: 512, sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
   // Pre-4 naming: claude-3-5-sonnet, claude-2.1, claude-instant-1.2.
   if (/claude-(?:instant|\d)/.test(modelId)) return { ...io, sampling: true, forcedToolChoice: true };
   return { ...io, sampling: false, forcedToolChoice: false };
+}
+
+/** Anthropic's minimum cacheable prompt by model (checked 2026-12-10). An unlisted model gets the largest, which only caches less. */
+function claudeCacheMinimum(family: string, v: number): number {
+  if (v >= 505 || (family === 'opus' && v >= 500)) return 512;
+  if (family === 'sonnet' || (family === 'opus' && v === 408)) return 1024;
+  if (family === 'opus' && v === 407) return 2048;
+  return 4096;
 }
 
 /** Whether a Claude model accepts `temperature`/`top_p` (GAP-171). Kept for callers; see `modelCapabilities`. */

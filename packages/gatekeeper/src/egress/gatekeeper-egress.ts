@@ -9,7 +9,7 @@ import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
@@ -524,6 +524,9 @@ function nativeEndpointServed(provider: string, method: string | undefined, rest
   return method === 'POST' && (provider === 'anthropic' ? NATIVE_ANTHROPIC_POSTS : NATIVE_OPENAI_POSTS).has(path);
 }
 
+/** How long a provider holds a cached prompt after it was last used. */
+const PROMPT_CACHE_MS = 5 * 60_000;
+
 /** E4: the most output tokens counted for one generated image. */
 const IMAGE_OUTPUT_TOKENS = 8_000;
 
@@ -541,6 +544,39 @@ function nativeOutputCeiling(provider: string, path: string, body: Record<string
   const answers = typeof body.n === 'number' && body.n > 1 ? Math.ceil(body.n) : 1;
   const best = typeof body.best_of === 'number' && body.best_of > answers ? Math.ceil(body.best_of) : answers;
   return { tokens: perAnswer * best, perAnswer, ...(unset ? { set: path === '/v1/responses' ? 'max_output_tokens' : 'max_completion_tokens' } : {}) };
+}
+
+/** Tools the caller runs itself; a request may declare these. Any other kind runs at the provider, at its own price. */
+const CALLER_RUN_TOOL = /^(function|custom|bash|text_editor|computer|memory|local_shell|shell|apply_patch)(_|$)/;
+
+/**
+ * E5: what a provider-native request asks for that the factory has no price for, or undefined: work that goes on after
+ * the answer, a faster or priority tier, tools the provider runs, or another model in this one's place.
+ */
+export function unpricedOption(provider: string, path: string, body: Record<string, unknown>): string | undefined {
+  const set = (k: string) => body[k] !== undefined && body[k] !== null && body[k] !== false && !(Array.isArray(body[k]) && !(body[k] as unknown[]).length);
+  for (const k of ['background', 'deferred', 'mcp_servers', 'container', 'fallbacks', 'web_search_options', 'search_parameters', 'prediction']) if (set(k)) return k;
+  if (set('speed') && body.speed !== 'standard') return 'speed';
+  if (set('service_tier') && !['auto', 'default', 'standard', 'standard_only', 'flex'].includes(String(body.service_tier))) return 'service_tier';
+  if (Array.isArray(body.modalities) && body.modalities.some((m) => m !== 'text')) return 'modalities';
+  if (path === '/v1/embeddings' || !Array.isArray(body.tools)) return undefined;
+  for (const t of body.tools as Array<{ type?: unknown } | null>) {
+    const type = t?.type ?? (provider === 'anthropic' ? 'custom' : 'function');
+    if (typeof type !== 'string' || !CALLER_RUN_TOOL.test(type)) return `tools.${clip(String(type), 64)}`;
+  }
+  return undefined;
+}
+
+/** A reply's usage in the factory model API's format: cached tokens are part of the prompt, thinking of the completion. */
+function chatUsage(u: ModelUsage): Record<string, unknown> {
+  const prompt = u.input + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: u.output,
+    total_tokens: prompt + u.output,
+    ...(u.cacheRead ? { prompt_tokens_details: { cached_tokens: u.cacheRead } } : {}),
+    ...(u.reasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}),
+  };
 }
 
 type JsonRpc = { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: unknown; arguments?: unknown } };
@@ -1719,6 +1755,24 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return { window: fit.window, estimatedUsd: usd(fit.estimatedUsd), remainingUsd: usd(fit.remainingUsd) };
   }
 
+  /** When each run last called each model, for as long as the provider would still hold its prompt. */
+  const lastPrompt = new Map<string, number>();
+
+  /**
+   * E5: whether this prompt is likely to be sent again within the cache's lifetime, so that caching it saves money: the
+   * turn is already using tools, or the run called this model moments ago. A single call is never marked, since writing
+   * a cache costs more than plain input. Only for a model whose cache prices are known.
+   */
+  function likelyResent(ctx: RunContext, model: string, price: Price, messages: unknown): boolean {
+    if (price.cacheWritePerMTok === undefined || price.cacheReadPerMTok === undefined) return false;
+    const now = nowMs();
+    const key = `${ctx.run.runId}\u0000${model}`;
+    const recent = now - (lastPrompt.get(key) ?? -Infinity) < PROMPT_CACHE_MS;
+    if (lastPrompt.size > 10_000) for (const [k, at] of lastPrompt) if (now - at >= PROMPT_CACHE_MS) lastPrompt.delete(k);
+    lastPrompt.set(key, now);
+    return recent || (Array.isArray(messages) && messages.some((m) => (m as { role?: unknown } | null)?.role === 'tool'));
+  }
+
   /** A signal that ends a provider call when a shutdown cannot wait for it any longer. */
   function stoppable(): { signal: AbortSignal; done(): void } {
     const c = new AbortController();
@@ -1728,11 +1782,20 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return { signal: c.signal, done: () => void active.delete(abandon) };
   }
 
+  /** One factory model API call: its hold, and what its provider calls used in all (E5). */
+  type HeldCall = { hold: Hold; guard: CallGuard; counted(): { usage: Usage; action?: string } };
+
   /** E4: the hold for one factory model API call, and the guard that extends it before each provider call it makes. */
-  function heldCall(ctx: RunContext, price: Price, call: { route: Route; res: http.ServerResponse; model: string; entry: CatalogEntry }): { hold: Hold; guard: CallGuard } {
+  function heldCall(ctx: RunContext, price: Price, call: { route: Route; res: http.ServerResponse; model: string; entry: CatalogEntry }): HeldCall {
     const hold = holds.open(payerOf(ctx));
+    let known: ModelUsage | null = null;
+    let missing: ModelUsage | null = null;
     return {
       hold,
+      counted() {
+        const u = addUsage(known, missing) ?? { input: 0, output: 0 };
+        return { usage: { cacheRead: 0, cacheWrite: 0, ...u, model: call.model }, action: missing ? 'METERING_GAP' : undefined };
+      },
       guard: {
         before(req) {
           // Nobody is waiting: what was already sent finishes, nothing more starts.
@@ -1757,7 +1820,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
               dailyTokenCap: call.entry.dailyTokenCap,
               extra: { provider: call.entry.provider, upstreamModel: call.entry.id, ...catalogEntryLedgerMeta(call.entry) },
             });
-          } else hold.used(usage ? costUsd({ ...usage, cacheRead: 0, cacheWrite: 0 }, price) : undefined);
+            return;
+          }
+          // No usage reported: charge the most the request allowed rather than nothing.
+          const count = usage ?? { input: estimateInputTokens(sent), output: sent.maxTokens ?? 0 };
+          if (usage) known = addUsage(known, count);
+          else missing = addUsage(missing, count);
+          hold.used(costUsd({ cacheRead: 0, cacheWrite: 0, ...count }, price));
         },
       },
     };
@@ -1808,6 +1877,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       model: usage.model ?? model,
       inputTokens: usage.input + usage.cacheRead + usage.cacheWrite,
       outputTokens: usage.output,
+      ...(usage.cacheRead ? { cacheReadTokens: usage.cacheRead } : {}),
+      ...(usage.cacheWrite ? { cacheWriteTokens: usage.cacheWrite } : {}),
+      ...(usage.reasoning ? { reasoningTokens: usage.reasoning } : {}),
       costUsd: cost,
       requestId: call.requestId,
       payloadSha256: payloadHash(call.request),
@@ -1857,6 +1929,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (restrictedHit) return deny(res, ctx, route, 403, 'model_restricted', { model });
       if (!priceFor(opts.prices, model)) return deny(res, ctx, route, 403, 'unpriced_model', { model });
     }
+    const unpriced = parsed ? unpricedOption(provider, rest.split('?')[0], parsed) : undefined;
+    if (unpriced) return deny(res, ctx, route, 400, 'option_not_priced', { option: unpriced });
     if (throttled(ctx)) return deny(res, ctx, route, 429, 'throttled');
     const ceiling = parsed ? nativeOutputCeiling(provider, rest.split('?')[0], parsed) : undefined;
     if (ceiling?.set) {
@@ -2044,7 +2118,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       m?.requests.add(1, { route: route.id, outcome: '200' });
       m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
       const usage: Usage = result.usage
-        ? { model: requestedName, input: result.usage.input, output: result.usage.output, cacheRead: 0, cacheWrite: 0 }
+        ? { cacheRead: 0, cacheWrite: 0, ...result.usage, model: requestedName }
         : { model: requestedName, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       recordUsage(
         ctx,
@@ -2235,8 +2309,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       outcome?: 'error' | 'timeout';
     };
 
-    let totalInputTokens = 0;
-    let totalOutputTokens = 0;
+    let total: ModelUsage = { input: 0, output: 0 };
     let finalReply: any;
     let finalModel = '';
     let finalEntry: CatalogEntry | undefined;
@@ -2359,9 +2432,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         calls.get(res)?.start(candidate);
         const requestId = randomUUID();
         const t0 = performance.now();
-        const { hold, guard } = heldCall(ctx, price, { route, res, model: candidate, entry });
+        const held = heldCall(ctx, price, { route, res, model: candidate, entry });
+        const { hold, guard } = held;
         const stop = stoppable();
-        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal });
+        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages) });
         stop.done();
         if (!done.ok) hold.release();
 
@@ -2427,18 +2501,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           continue;
         }
 
-        const { request: chat, result } = done;
+        const { result } = done;
         m?.requests.add(1, { route: route.id, outcome: '200' });
         m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
 
-        let usage: Usage;
-        let action: string | undefined;
-        if (result.usage) usage = { model: candidate, input: result.usage.input, output: result.usage.output, cacheRead: 0, cacheWrite: 0 };
-        else {
-          // No usage reported: charge the worst case the request allowed rather than nothing.
-          usage = { model: candidate, input: estimateInputTokens(upstreamBody), output: chat.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
-          action = 'METERING_GAP';
-        }
+        const { usage, action } = held.counted();
         recordUsage(ctx, route, {
           usage,
           model: candidate,
@@ -2594,8 +2661,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         replies.recordFailover(ctx.run.runId, fromModel, toModel);
       }
 
-      totalInputTokens += succeeded.usage.input;
-      totalOutputTokens += succeeded.usage.output;
+      total = addUsage(total, succeeded.usage)!;
       finalReply = succeeded.done.result;
       finalModel = succeeded.candidate;
       finalEntry = succeeded.entry;
@@ -2674,7 +2740,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
     // AP3: a final answer (no tool calls) given with tools offered and no tool result in this turn is ungrounded.
     let reply = finalReply;
-    let replyUsage = { input: totalInputTokens, output: totalOutputTokens };
+    let replyUsage = total;
     // AP3.2: grounded by tool results the model was given, or by data this run fetched through a route since its last answer.
     const grounded = !toolsOffered || toolResultsInTurn(upstreamBody.messages as any) || readsGround;
     const retryAffordable =
@@ -2688,9 +2754,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && retryAffordable && !throttled(ctx)) {
       // AP3.3: one more turn with the notice; metered, inside the budget and throttle, and held to AP1 like any answer.
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
-      const { hold, guard } = heldCall(ctx, price, { route, res, model, entry });
+      const held = heldCall(ctx, price, { route, res, model, entry });
+      const { hold, guard } = held;
       const stop = stoppable();
-      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal });
+      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, model, price, retryBody.messages) });
       stop.done();
       if (!again.ok) {
         hold.release();
@@ -2698,7 +2765,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       } else {
         const retryId = randomUUID();
         const r2 = again.result;
-        const u2: Usage = r2.usage ? { model, input: r2.usage.input, output: r2.usage.output, cacheRead: 0, cacheWrite: 0 } : { model, input: estimateInputTokens(retryBody), output: again.request.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
+        const { usage: u2, action } = held.counted();
         recordUsage(
           ctx,
           route,
@@ -2708,7 +2775,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             price,
             request: retryBody,
             requestId: retryId,
-            action: r2.usage ? undefined : 'METERING_GAP',
+            action,
             hold,
             dailyTokenCap: entry.dailyTokenCap,
             extra: { provider: entry.provider, upstreamModel: entry.id, ...catalogEntryLedgerMeta(entry) },
@@ -2717,7 +2784,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         );
         const leaked = !r2.toolCalls?.length && detectToolSyntaxLeak(r2.content, allToolNames);
         ledger(ctx, route, { type: 'action', action: 'GROUNDING_RETRY', model, requestId, retryRequestId: retryId, toolCalled: Boolean(r2.toolCalls?.length) });
-        replyUsage = { input: replyUsage.input + u2.input, output: replyUsage.output + u2.output };
+        replyUsage = addUsage(replyUsage, u2)!;
         // A retry that imitates a tool call, or says nothing, leaves the first answer in place.
         if (!leaked && (r2.toolCalls?.length || r2.content.trim())) reply = r2;
       }
@@ -2744,7 +2811,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         },
         finish_reason: reply.finishReason,
       }],
-      usage: { prompt_tokens: replyUsage.input, completion_tokens: replyUsage.output, total_tokens: replyUsage.input + replyUsage.output },
+      usage: chatUsage(replyUsage),
     };
     send(res, 200, body);
     if (opts.traces?.enabled) {

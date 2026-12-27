@@ -1,5 +1,6 @@
 import type { Price } from '@beercanlabs/factory-budget';
 import { callProvider, refused } from './upstream.js';
+import { anthropicUsage, converseUsage, geminiUsage, openAiUsage, type ModelUsage } from './usage.js';
 import { awsCredentialsFromEnv, signV4, type AwsCredentials } from './sigv4.js';
 import { applyMaxTokens, modelCapabilities, type ModelCapabilities } from './capabilities.js';
 
@@ -151,6 +152,8 @@ export type ChatRequest = {
   tool_choice?: unknown;
   /** Ask the model for a JSON object (native mode when the model has one, otherwise prompt + extract). */
   responseFormat?: 'json' | 'text';
+  /** Set by the factory, never by the agent: ask the provider to cache this prompt, because it is likely to be sent again soon (E5). */
+  cachePrompt?: boolean;
 };
 export type ChatResult = {
   content: string;
@@ -158,7 +161,7 @@ export type ChatResult = {
   reasoning?: string;
   /** OpenAI finish_reason: stop | length | content_filter | tool_calls */
   finishReason: string;
-  usage: { input: number; output: number } | null;
+  usage: ModelUsage | null;
   toolCalls?: ToolCall[];
 };
 
@@ -453,6 +456,7 @@ type ConverseBlock = {
   toolUse?: { toolUseId: string; name: string; input: Record<string, unknown> };
   toolResult?: { toolUseId: string; content: Array<{ text: string }> };
   guardContent?: { text: { text: string } };
+  cachePoint?: { type: 'default' };
 };
 
 function converseContentBlocks(content: MessageContent, vision: boolean): ConverseBlock[] {
@@ -470,7 +474,7 @@ function converseContentBlocks(content: MessageContent, vision: boolean): Conver
 }
 type ConverseBody = {
   messages: Array<{ role: 'user' | 'assistant'; content: ConverseBlock[] }>;
-  system?: Array<{ text: string }>;
+  system?: Array<{ text: string } | { cachePoint: { type: 'default' } }>;
   inferenceConfig?: { maxTokens?: number; temperature?: number; topP?: number; stopSequences?: string[] };
   toolConfig?: {
     tools: Array<{
@@ -507,6 +511,19 @@ export type ConverseOptions = {
   guardUserInput?: boolean;
 };
 
+/**
+ * E5: the turns whose end is marked for caching, or none. The last turn is what the next call resends; the user turn
+ * before it is what the last call marked, so this one finds it. With the system prompt that is three of the four marks
+ * a provider allows. A prompt under the model's minimum is left alone: it would not be cached.
+ */
+function cacheTurns(req: ChatRequest, caps: ModelCapabilities, roles: Array<'user' | 'assistant'>): number[] {
+  if (!req.cachePrompt || caps.cacheMinTokens === undefined) return [];
+  const chars = JSON.stringify([req.messages.map((m) => asText(m.content)), req.tools ?? []]).length;
+  if (chars / 4 < caps.cacheMinTokens) return [];
+  const users = roles.flatMap((r, i) => (r === 'user' ? [i] : []));
+  return users.slice(-2);
+}
+
 /** Wrap user-role text blocks in `guardContent` (see ConverseOptions.guardUserInput). */
 function guardUserText(messages: ConverseBody['messages']): void {
   if (messages.some((m) => m.role === 'user' && m.content.some((b) => b.image))) return;
@@ -539,6 +556,8 @@ export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: Ser
     else messages.push({ role, content: blocks });
   }
   if (opts.guardUserInput) guardUserText(messages);
+  const cached = cacheTurns(req, caps, messages.map((m) => m.role));
+  for (const i of cached) messages[i].content.push({ cachePoint: { type: 'default' } });
   const inferenceConfig = {
     ...(req.maxTokens !== undefined ? { maxTokens: req.maxTokens } : {}),
     ...(sampling && req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -605,7 +624,7 @@ export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: Ser
 
   return {
     messages,
-    ...(system.length ? { system } : {}),
+    ...(system.length ? { system: cached.length && system.some((x) => x.text) ? [...system, { cachePoint: { type: 'default' as const } }] : system } : {}),
     ...(Object.keys(inferenceConfig).length ? { inferenceConfig } : {}),
     ...(toolConfig ? { toolConfig } : {}),
     ...(serviceTier ? { serviceTier: { type: serviceTier } } : {}),
@@ -637,7 +656,7 @@ export function fromConverse(body: unknown): ChatResult {
       };
     };
     stopReason?: string;
-    usage?: { inputTokens?: unknown; outputTokens?: unknown };
+    usage?: unknown;
   };
   const textParts: string[] = [];
   const reasoningParts: string[] = [];
@@ -661,8 +680,7 @@ export function fromConverse(body: unknown): ChatResult {
       });
     }
   }
-  const u = b.usage;
-  const usage = u && typeof u.inputTokens === 'number' && typeof u.outputTokens === 'number' ? { input: u.inputTokens, output: u.outputTokens } : null;
+  const usage = converseUsage(b.usage);
   const content = textParts.join('');
   const reasoning = reasoningParts.join('\n') || undefined;
   const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stopReason ?? ''] ?? 'stop');
@@ -957,7 +975,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
           };
           finishReason?: string;
         }>;
-        usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown };
+        usageMetadata?: unknown;
       };
       const first = b.candidates?.[0];
       const textParts: string[] = [];
@@ -983,11 +1001,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       }
       const content = textParts.join('');
       const finishReason = toolCalls.length > 0 ? 'tool_calls' : (VERTEX_GEMINI_FINISH[first?.finishReason ?? ''] ?? 'stop');
-      const u = b.usageMetadata;
-      const usage =
-        u && typeof u.promptTokenCount === 'number' && typeof u.candidatesTokenCount === 'number'
-          ? { input: u.promptTokenCount, output: u.candidatesTokenCount }
-          : null;
+      const usage = geminiUsage(b.usageMetadata);
       const reasoning = reasoningParts.join('\n') || undefined;
       return {
         content,
@@ -1002,6 +1016,13 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
 
 // ---------------------------------------------------------------------------------------------
 // vertex-anthropic & anthropic (Claude Messages API on Vertex AI or direct api.anthropic.com)
+
+/** The same content with its last block marked for the provider's five-minute cache. */
+function withCacheMark<T extends object>(content: string | T[]): string | Array<T | { type: 'text'; text: string }> {
+  const blocks = typeof content === 'string' ? (content ? [{ type: 'text' as const, text: content }] : []) : content;
+  const last = blocks.at(-1);
+  return last ? ([...blocks.slice(0, -1), { ...last, cache_control: { type: 'ephemeral' } }] as Array<T | { type: 'text'; text: string }>) : content;
+}
 
 /**
  * `modelId` drops sampling parameters (GAP-171) and forced tool choice (GAP-175) the model rejects; without it they pass
@@ -1048,11 +1069,11 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
     else turns.push({ role, blocks });
   }
   // Text-only turns stay plain strings; turns with tool blocks keep their blocks (empty text blocks are rejected).
-  const messages = turns.map(({ role, blocks }) =>
-    blocks.every((b) => b.type === 'text')
-      ? { role, content: blocks.map((b) => (b as { text: string }).text).join('\n') }
-      : { role, content: blocks.filter((b) => b.type !== 'text' || b.text) },
-  );
+  const cached = cacheTurns(req, caps, turns.map((t) => t.role));
+  const messages = turns.map(({ role, blocks }, i) => {
+    const content = blocks.every((b) => b.type === 'text') ? blocks.map((b) => (b as { text: string }).text).join('\n') : blocks.filter((b) => b.type !== 'text' || b.text);
+    return { role, content: cached.includes(i) ? withCacheMark(content) : content };
+  });
 
   const tools: Array<{ name: string; description?: string; input_schema: Record<string, unknown> }> = [];
   if (req.tool_choice !== 'none' && Array.isArray(req.tools)) {
@@ -1099,7 +1120,7 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
   return {
     max_tokens: req.maxTokens ?? applyMaxTokens(modelId ?? ''),
     messages,
-    ...(system ? { system } : {}),
+    ...(system ? { system: cached.length ? withCacheMark(system) : system } : {}),
     ...(sampling && req.temperature !== undefined ? { temperature: req.temperature } : {}),
     ...(sampling && req.topP !== undefined ? { top_p: req.topP } : {}),
     ...(req.stop ? { stop_sequences: req.stop } : {}),
@@ -1134,10 +1155,7 @@ export function fromAnthropicMessages(body: unknown): ChatResult {
     }
   }
   const content = textParts.join('');
-  const u = b.usage;
-  const inTok = u && typeof u['input_tokens'] === 'number' ? (u['input_tokens'] as number) : undefined;
-  const outTok = u && typeof u['output_tokens'] === 'number' ? (u['output_tokens'] as number) : undefined;
-  const usage = inTok !== undefined && outTok !== undefined ? { input: inTok, output: outTok } : null;
+  const usage = anthropicUsage(b.usage);
   const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stop_reason ?? ''] ?? 'stop');
   const reasoning = reasoningParts.join('\n') || undefined;
   return {
@@ -1374,10 +1392,7 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
         }
       }
       const finishReason = toolCalls.length > 0 ? 'tool_calls' : (typeof first?.finish_reason === 'string' ? first.finish_reason : 'stop');
-      const u = b.usage;
-      const inTok = u && typeof u['prompt_tokens'] === 'number' ? (u['prompt_tokens'] as number) : undefined;
-      const outTok = u && typeof u['completion_tokens'] === 'number' ? (u['completion_tokens'] as number) : undefined;
-      const usage = inTok !== undefined && outTok !== undefined ? { input: inTok, output: outTok } : null;
+      const usage = openAiUsage(b.usage);
       return {
         content,
         ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}),

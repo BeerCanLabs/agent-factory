@@ -1,32 +1,21 @@
 import type { TokenUsage } from '@beercanlabs/factory-budget';
+import { anthropicUsage, openAiUsage } from './usage.js';
 
 export type Provider = 'anthropic' | 'openai';
 
 /** Normalized usage: `input` excludes cached tokens; cache reads/writes are counted separately. */
-export type Usage = TokenUsage & { model?: string };
-
-function n(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-}
+export type Usage = TokenUsage & { model?: string; reasoning?: number };
 
 function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
 }
 
-function fromAnthropic(u: Record<string, unknown>): Omit<Usage, 'model'> {
-  return {
-    input: n(u.input_tokens),
-    output: n(u.output_tokens),
-    cacheRead: n(u.cache_read_input_tokens),
-    cacheWrite: n(u.cache_creation_input_tokens),
-  };
-}
-
-/** OpenAI Chat (prompt/completion) and Responses (input/output) shapes; cached tokens are a subset of input. */
-function fromOpenAi(u: Record<string, unknown>): Omit<Usage, 'model'> {
-  const total = n(u.prompt_tokens ?? u.input_tokens);
-  const cached = n(obj(u.prompt_tokens_details ?? u.input_tokens_details).cached_tokens);
-  return { input: Math.max(0, total - cached), output: n(u.completion_tokens ?? u.output_tokens), cacheRead: cached, cacheWrite: 0 };
+/** Counts as they are ledgered. A field a stream has not reported yet is zero. */
+function normalize(provider: Provider, u: Record<string, unknown>): Omit<Usage, 'model'> {
+  const zero = provider === 'anthropic' ? { input_tokens: 0, output_tokens: 0 } : {};
+  const filled = provider === 'anthropic' ? { ...zero, ...u } : { ...u, prompt_tokens: u.prompt_tokens ?? u.input_tokens ?? 0, completion_tokens: u.completion_tokens ?? u.output_tokens ?? 0 };
+  const got = provider === 'anthropic' ? anthropicUsage(filled) : openAiUsage(filled);
+  return { cacheRead: 0, cacheWrite: 0, ...(got ?? { input: 0, output: 0 }) };
 }
 
 /** Usage from a complete (non-streaming) JSON response body. */
@@ -35,7 +24,7 @@ export function usageFromJson(provider: Provider, body: unknown): Usage | null {
   const usage = obj(b.usage ?? obj(b.response).usage);
   if (!Object.keys(usage).length) return null;
   const model = typeof b.model === 'string' ? b.model : typeof obj(b.response).model === 'string' ? (obj(b.response).model as string) : undefined;
-  return { model, ...(provider === 'anthropic' ? fromAnthropic(usage) : fromOpenAi(usage)) };
+  return { model, ...normalize(provider, usage) };
 }
 
 const MAX_EVENT_CHARS = 4 * 1024 * 1024;
@@ -82,7 +71,7 @@ export class SseMeter {
     if (this.provider === 'anthropic') {
       if (ev.type === 'message_start') {
         const m = obj(ev.message);
-        this.usage = { model: typeof m.model === 'string' ? m.model : undefined, ...fromAnthropic(obj(m.usage)) };
+        this.usage = { model: typeof m.model === 'string' ? m.model : undefined, ...normalize('anthropic', obj(m.usage)) };
       } else if (ev.type === 'message_delta' && this.usage) {
         const u = obj(ev.usage);
         if (typeof u.output_tokens === 'number') {
@@ -90,12 +79,14 @@ export class SseMeter {
           this.sawFinalUsage = true;
         }
         if (typeof u.input_tokens === 'number') this.usage.input = u.input_tokens;
+        if (typeof u.cache_read_input_tokens === 'number') this.usage.cacheRead = u.cache_read_input_tokens;
+        if (typeof u.cache_creation_input_tokens === 'number') this.usage.cacheWrite = u.cache_creation_input_tokens;
       } else if (ev.type === 'message_stop') this.ended = true;
       return;
     }
     const direct = obj(ev.usage);
     if (Object.keys(direct).length) {
-      this.usage = { model: typeof ev.model === 'string' ? ev.model : this.usage?.model, ...fromOpenAi(direct) };
+      this.usage = { model: typeof ev.model === 'string' ? ev.model : this.usage?.model, ...normalize('openai', direct) };
       this.sawFinalUsage = true;
       return;
     }
@@ -103,7 +94,7 @@ export class SseMeter {
       const r = obj(ev.response);
       this.ended = true;
       if (Object.keys(obj(r.usage)).length) this.sawFinalUsage = true;
-      this.usage = { model: typeof r.model === 'string' ? r.model : undefined, ...fromOpenAi(obj(r.usage)) };
+      this.usage = { model: typeof r.model === 'string' ? r.model : undefined, ...normalize('openai', obj(r.usage)) };
       return;
     }
     if (typeof ev.model === 'string' && !this.usage) this.usage = { model: ev.model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
