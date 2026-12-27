@@ -805,3 +805,63 @@ describe('owner conversion fields (S18)', () => {
   });
 });
 
+describe('FileLedger streaming load and verify (>1 MiB chunk boundary)', () => {
+  it('loads and verifies valid, checkpoint-anchored, NUL-corrupted, and altered ledgers across chunk boundaries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-stream-'));
+    try {
+      const file = join(dir, 'ledger.jsonl');
+      const ledger = new FileLedger(file);
+      const pad = 'x'.repeat(250);
+      // 5,000 rows * ~380 bytes > 1.8 MiB (spans multiple 1 MiB read chunks).
+      for (let i = 0; i < 5000; i++) {
+        ledger.append({ agentId: 'a', type: 'action', action: `ACT_${i}_${pad}`, actor: 'token:t' });
+      }
+      const head = ledger.head();
+      assert.equal(head.seq, 5000);
+
+      const reloaded = new FileLedger(file);
+      assert.deepEqual(reloaded.head(), head);
+      const ok = reloaded.verify([{ toSeq: 2500, hash: reloaded.query()[2499].hash }, { toSeq: 5000, hash: head.hash }]);
+      assert.equal(ok.ok, true);
+      if (ok.ok) {
+        assert.equal(ok.rows, 5000);
+        assert.equal(ok.head, head.hash);
+        assert.equal(ok.checkpointsChecked, 2);
+      }
+
+      // Missing checkpoint rows
+      const missing = reloaded.verify([{ toSeq: 5001, hash: 'f'.repeat(64) }]);
+      assert.equal(missing.ok, false);
+      if (!missing.ok) {
+        assert.equal(missing.firstBadSeq, 5001);
+        assert.match(missing.reason, /rows missing/);
+      }
+
+      // Altered content triggers fallback to verifyChain and reports exact bad seq
+      const alteredFile = join(dir, 'altered.jsonl');
+      const orig = readFileSync(file, 'utf8').split('\n');
+      orig[10] = orig[10].replace('ACT_10_', 'BAD_10_');
+      writeFileSync(alteredFile, orig.join('\n'), 'utf8');
+      const altered = new FileLedger(alteredFile).verify();
+      assert.equal(altered.ok, false);
+      if (!altered.ok) {
+        assert.equal(altered.firstBadSeq, 11);
+        assert.equal(altered.reason, 'row content altered');
+      }
+
+      // NUL corruption fails immediately
+      const nulFile = join(dir, 'nul.jsonl');
+      const nulLines = readFileSync(file, 'utf8').split('\n');
+      nulLines[5] = `${nulLines[5]}\0`;
+      writeFileSync(nulFile, nulLines.join('\n'), 'utf8');
+      const nulRes = new FileLedger(nulFile).verify();
+      assert.equal(nulRes.ok, false);
+      if (!nulRes.ok) {
+        assert.equal(nulRes.firstBadSeq, 6);
+        assert.equal(nulRes.reason, 'unreadable line 6');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

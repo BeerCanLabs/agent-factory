@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { canonicalJson, toLedgerEvent, type LedgerEvent } from './sanitize.js';
 
 export type { LedgerEvent } from './sanitize.js';
@@ -17,6 +18,42 @@ export type { Checkpoint, CheckpointRef, CheckpointSink, GcsCheckpointOptions, S
 export { LedgerLease, LeaseHeldError, type LeaseRecord } from './lease.js';
 export { archiveAndStartSegment, readSegment, segmentGenesis, segmentWormUri, occupiedSegmentsFromKeys, nextRecoverySegment, genesisFromLedgerFile, writeRestoredSegment, recoverFailedLedger, type SegmentRecord } from './segment.js';
 import type { CheckpointRef, CheckpointSink } from './checkpoints.js';
+
+const LINE_READ_CHUNK_BYTES = 1024 * 1024;
+
+/** Reads a UTF-8 file line by line without allocating a full-file string or line array. */
+function forEachLineSync(filePath: string, onLine: (line: string, lineNo: number) => boolean | void): void {
+  const fd = openSync(filePath, 'r');
+  const buf = Buffer.allocUnsafe(LINE_READ_CHUNK_BYTES);
+  const decoder = new StringDecoder('utf8');
+  let remainder = '';
+  let lineNo = 0;
+  try {
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      const chunk = decoder.write(buf.subarray(0, bytesRead));
+      let start = 0;
+      while (true) {
+        const nl = chunk.indexOf('\n', start);
+        if (nl === -1) break;
+        const line = start === 0 ? remainder + chunk.slice(0, nl) : chunk.slice(start, nl);
+        remainder = '';
+        lineNo++;
+        if (onLine(line, lineNo) === false) return;
+        start = nl + 1;
+      }
+      remainder += chunk.slice(start);
+    }
+    const tail = remainder + decoder.end();
+    if (tail.length > 0) {
+      lineNo++;
+      onLine(tail, lineNo);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** A stored row: the sanitized event plus its position and hash in the chain. */
 export type ChainedEvent = LedgerEvent & { seq: number; prevHash: string; hash: string };
@@ -195,21 +232,21 @@ export class FileLedger implements LedgerStore {
     let legacy = '';
     const rawRows: ChainedEvent[] = [];
     if (existsSync(filePath)) {
-      for (const line of readFileSync(filePath, 'utf8').split('\n')) {
+      forEachLineSync(filePath, (line) => {
         const cleanLine = line.replace(/\0/g, '').trim();
-        if (!cleanLine) continue;
+        if (!cleanLine) return;
         try {
           const row = JSON.parse(cleanLine) as ChainedEvent;
           if (typeof row.hash !== 'string') {
             if (rawRows.length) throw new Error(`${filePath}: unchained row after chained rows`);
             legacy += `${cleanLine}\n`;
-            continue;
+            return;
           }
           rawRows.push(row);
         } catch (e) {
           console.warn(`[FileLedger] Skipping corrupted row: ${e}`);
         }
-      }
+      });
     }
     // Rows written before chaining existed are sealed under the genesis hash.
     this.genesis = opts.genesis ?? (legacy ? createHash('sha256').update(legacy, 'utf8').digest('hex') : GENESIS);
@@ -238,27 +275,107 @@ export class FileLedger implements LedgerStore {
     return this.rows.slice(seq);
   }
 
-  /** Verifies what is on disk now, not the in-memory copy. */
+  /** Verifies what is on disk now, not the in-memory copy, streaming linearly in O(1) memory. */
   verify(checkpoints: Array<{ toSeq: number; hash: string }> = []): VerifyResult {
-    const onDisk: ChainedEvent[] = [];
-    if (existsSync(this.filePath)) {
-      const lines = readFileSync(this.filePath, 'utf8').split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (!line.trim()) continue;
-        // LG2: an unreadable line (torn write, NUL bytes) is damage, never something to skip or clean up.
+    if (!existsSync(this.filePath)) {
+      return verifyChain([], this.genesis, checkpoints);
+    }
+
+    const cpBySeq = new Map<number, string[]>();
+    for (const c of checkpoints) {
+      let arr = cpBySeq.get(c.toSeq);
+      if (!arr) {
+        arr = [];
+        cpBySeq.set(c.toSeq, arr);
+      }
+      arr.push(c.hash);
+    }
+    const confirmedSeqs = new Set<number>();
+
+    let count = 0;
+    let lastSeq = 0;
+    let prev = this.genesis;
+    let unreadable: VerifyResult | undefined;
+    let needsFallback = false;
+
+    forEachLineSync(this.filePath, (line, lineNo) => {
+      if (!line.trim()) return;
+      // LG2: an unreadable line (torn write, NUL bytes) is damage, never something to skip or clean up.
+      let row: ChainedEvent | undefined;
+      try {
+        row = line.includes('\0') ? undefined : (JSON.parse(line) as ChainedEvent);
+      } catch {}
+      if (!row) {
+        unreadable = { ok: false, rows: count, firstBadSeq: lastSeq + 1, reason: `unreadable line ${lineNo}` };
+        return false;
+      }
+      if (typeof row.hash !== 'string') return;
+      const { hash, ...body } = row;
+      if (body.seq !== count + 1 || body.prevHash !== prev || rowHash(prev, body) !== hash) {
+        needsFallback = true;
+        return false;
+      }
+      count++;
+      lastSeq = body.seq;
+      prev = hash;
+      const expected = cpBySeq.get(body.seq);
+      if (expected?.includes(hash)) {
+        confirmedSeqs.add(body.seq);
+      }
+    });
+
+    if (unreadable) return unreadable;
+
+    if (needsFallback) {
+      // Fall back to full canonicalChain/verifyChain so concurrent-writer forks and mismatch reasons match identically.
+      const onDisk: ChainedEvent[] = [];
+      let fallbackUnreadable: VerifyResult | undefined;
+      forEachLineSync(this.filePath, (line, lineNo) => {
+        if (!line.trim()) return;
         let row: ChainedEvent | undefined;
         try {
           row = line.includes('\0') ? undefined : (JSON.parse(line) as ChainedEvent);
         } catch {}
         if (!row) {
           const afterSeq = onDisk.at(-1)?.seq ?? 0;
-          return { ok: false, rows: onDisk.length, firstBadSeq: afterSeq + 1, reason: `unreadable line ${i + 1}` };
+          fallbackUnreadable = { ok: false, rows: onDisk.length, firstBadSeq: afterSeq + 1, reason: `unreadable line ${lineNo}` };
+          return false;
         }
         if (typeof row.hash === 'string') onDisk.push(row);
+      });
+      if (fallbackUnreadable) return fallbackUnreadable;
+      return verifyChain(onDisk, this.genesis, checkpoints);
+    }
+
+    if (!checkpoints.length) {
+      return { ok: true, rows: count, head: prev, checkpointsChecked: 0 };
+    }
+
+    let maxConfirmedSeq = 0;
+    for (const seq of confirmedSeqs) {
+      if (seq > maxConfirmedSeq) maxConfirmedSeq = seq;
+    }
+
+    let maxCheckpointSeq = 0;
+    for (const c of checkpoints) {
+      if (c.toSeq > maxCheckpointSeq) maxCheckpointSeq = c.toSeq;
+    }
+
+    if (count < maxCheckpointSeq) {
+      return { ok: false, rows: count, firstBadSeq: count + 1, reason: `rows missing: checkpoint covers seq ${maxCheckpointSeq}` };
+    }
+
+    if (!confirmedSeqs.has(maxCheckpointSeq)) {
+      return { ok: false, rows: count, firstBadSeq: maxCheckpointSeq, reason: 'chain diverges from WORM checkpoint' };
+    }
+
+    for (const c of checkpoints) {
+      if (c.toSeq > maxConfirmedSeq) {
+        return { ok: false, rows: count, firstBadSeq: c.toSeq, reason: 'chain diverges from WORM checkpoint' };
       }
     }
-    return verifyChain(onDisk, this.genesis, checkpoints);
+
+    return { ok: true, rows: count, head: prev, checkpointsChecked: confirmedSeqs.size };
   }
 }
 

@@ -19,6 +19,24 @@ variable "control_plane_image" {
   default     = ""
 }
 
+variable "control_plane_cpu" {
+  type        = string
+  description = "CPU limit for the control-plane Cloud Run service."
+  default     = "2000m"
+}
+
+variable "control_plane_memory" {
+  type        = string
+  description = "Memory limit for the control-plane Cloud Run service."
+  default     = "4Gi"
+}
+
+variable "control_plane_max_old_space_mb" {
+  type        = number
+  description = "Node.js V8 --max-old-space-size heap limit (MiB) for the control-plane process."
+  default     = 3072
+}
+
 variable "gatekeeper_egress_image" {
   type    = string
   default = ""

@@ -111,6 +111,8 @@ const configOpening = (async () => {
     return { err };
   }
 })();
+const runsOpening = FileRunStore.open(RUNS_DIR, { gcsUri: process.env.FACTORY_RUNS_STORE_URI });
+runsOpening.catch(() => {});
 
 function defaultPolicy() {
   if (!process.env.FACTORY_DEFAULT_POLICY) return undefined;
@@ -399,7 +401,7 @@ const state: FactoryState = {
   version: VERSION,
   providers,
   // GAP-261: a charged run that ends, however it ends, reports its plan's spend.
-  runs: Object.assign(new FileRunStore(RUNS_DIR), {
+  runs: Object.assign(await runsOpening, {
     onChange: (run: Parameters<typeof inspector.publishRun>[0]) => {
       inspector.publishRun(run);
       settleOnEnd(state)(run);
@@ -529,6 +531,7 @@ const state: FactoryState = {
         }),
 };
 auditFleetStateLoad(state);
+startupMark('runs-store');
 
 // Configuration-hosted agents have no cartridge release. Drop leftover SemVer fields (for example
 // Chuck / finley still carrying SM-finley 1.1.0 notes) and rewrite only records that changed.

@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { RunTokens } from '@beercanlabs/factory-auth';
@@ -8,6 +11,7 @@ import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import {
   bumpSecretGeneration,
   createRun,
+  FileRunStore,
   finishRun,
   MemoryRunStore,
   dockerDeployProvider,
@@ -730,3 +734,119 @@ describe('activation check beside a busy agent (#759)', () => {
     assert.equal(state.runs.get(ownId)?.state, 'WORKING');
   });
 });
+
+describe('FileRunStore.open() caching and concurrent GCS loading (GAP-469)', () => {
+  it('reuses .runs-cache.json for terminal runs, re-reads active runs, and ignores dotfiles in sync constructor', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pm-runs-cache-'));
+    try {
+      const done = {
+        runId: 'run-done',
+        agentId: 'donna',
+        state: 'DONE' as const,
+        actor: 'token:t',
+        trigger: 'wake',
+        createdAt: '2026-12-27T00:00:00.000Z',
+        updatedAt: '2026-12-27T00:00:05.000Z',
+      };
+      const working = {
+        runId: 'run-work',
+        agentId: 'higgins',
+        state: 'WORKING' as const,
+        actor: 'token:t',
+        trigger: 'wake',
+        createdAt: '2026-12-27T00:01:00.000Z',
+        updatedAt: '2026-12-27T00:01:01.000Z',
+      };
+      writeFileSync(join(dir, 'run-done.json'), JSON.stringify(done));
+      writeFileSync(join(dir, 'run-work.json'), JSON.stringify(working));
+
+      const first = await FileRunStore.open(dir);
+      assert.equal(first.get('run-done')?.state, 'DONE');
+      assert.equal(first.get('run-work')?.state, 'WORKING');
+
+      const cache = JSON.parse(readFileSync(join(dir, '.runs-cache.json'), 'utf8')) as { runs: Record<string, { state: string }> };
+      assert.ok(cache.runs['run-done.json']);
+      assert.equal(cache.runs['run-work.json'], undefined);
+
+      // Update active run on disk; corrupt terminal run file to prove cache hit skips disk read.
+      writeFileSync(join(dir, 'run-done.json'), '{not-json');
+      writeFileSync(join(dir, 'run-work.json'), JSON.stringify({ ...working, state: 'DONE', updatedAt: '2026-12-27T00:02:00.000Z' }));
+
+      const second = await FileRunStore.open(dir);
+      assert.equal(second.get('run-done')?.state, 'DONE');
+      assert.equal(second.get('run-work')?.state, 'DONE');
+
+      // Sync constructor must ignore `.runs-cache.json` even when run-done.json is restored.
+      writeFileSync(join(dir, 'run-done.json'), JSON.stringify(done));
+      const sync = new FileRunStore(dir);
+      assert.equal(sync.list().length, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('lists and fetches runs concurrently via GCS JSON API', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pm-runs-gcs-'));
+    try {
+      const objects = new Map<string, string>();
+      for (let i = 0; i < 40; i++) {
+        const id = `r-${i}`;
+        objects.set(
+          `runs/${id}.json`,
+          JSON.stringify({
+            runId: id,
+            agentId: 'donna',
+            state: i === 0 ? 'WORKING' : 'DONE',
+            actor: 'token:t',
+            trigger: 'wake',
+            createdAt: `2026-12-27T00:00:${String(i).padStart(2, '0')}.000Z`,
+            updatedAt: `2026-12-27T00:00:${String(i).padStart(2, '0')}.000Z`,
+          }),
+        );
+      }
+      objects.set('runs/.runs-cache.json', '{}');
+      objects.set('runs/nested/ignore.json', '{}');
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const fetchMock: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/storage/v1/b/state-bkt/o') {
+          const allNames = [...objects.keys()].sort();
+          const pt = url.searchParams.get('pageToken');
+          const items = (pt ? allNames.slice(20) : allNames.slice(0, 20)).map((name) => ({ name }));
+          return new Response(JSON.stringify({ items, ...(pt ? {} : { nextPageToken: 'p2' }) }), { status: 200 });
+        }
+        const m = url.pathname.match(/^\/storage\/v1\/b\/state-bkt\/o\/(.+)$/);
+        if (m) {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            await new Promise((r) => setTimeout(r, 10));
+            const key = decodeURIComponent(m[1]);
+            const body = objects.get(key);
+            if (body === undefined) return new Response('', { status: 404 });
+            return new Response(body, { status: 200 });
+          } finally {
+            inFlight--;
+          }
+        }
+        return new Response('', { status: 404 });
+      };
+
+      const store = await FileRunStore.open(dir, {
+        gcsUri: 'gcs://state-bkt/runs',
+        concurrency: 16,
+        fetch: fetchMock,
+        getAccessToken: async () => 'tok',
+      });
+      assert.equal(store.list().length, 40);
+      assert.equal(store.get('r-0')?.state, 'WORKING');
+      assert.equal(store.get('r-39')?.state, 'DONE');
+      assert.ok(maxInFlight > 1, `expected concurrent GCS run reads, got maxInFlight=${maxInFlight}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
