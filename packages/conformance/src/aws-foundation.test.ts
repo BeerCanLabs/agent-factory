@@ -40,4 +40,31 @@ describe('AWS foundation: every install tier', () => {
     }
     assert.ok(agentPathProblems(edit(/(resource "aws_security_group" "egress_host" \{)/, '$1\n  ingress {\n    cidr_blocks = local.agents_subnet_cidrs\n  }')).length);
   });
+  it('P3: the console and Garrison have their own identity, with no rights (GAP-481)', () => {
+    const ecs = lz('ecs.tf');
+    for (const svc of ['console', 'garrison']) {
+      assert.match(block(ecs, 'aws_ecs_task_definition', svc), new RegExp(`task_role_arn\\s*=\\s*aws_iam_role\\.${svc}(\\[0\\])?\\.arn`), `${svc} task role`);
+      assert.match(block(ecs, 'aws_ecs_service', svc), new RegExp(`security_groups\\s*=\\s*\\[aws_security_group\\.${svc}(\\[0\\])?\\.id\\]`), `${svc} security group`);
+      assert.ok(block(all, 'aws_iam_role', svc), `${svc} role not found`);
+      assert.doesNotMatch(block(all, 'aws_iam_role', svc), /inline_policy|managed_policy_arns/);
+      // No policy resource names the role, so it has no rights at all.
+      for (const m of all.matchAll(/resource "aws_iam_(role_policy|role_policy_attachment|policy_attachment|role_policies_exclusive)" "[^"]+" \{[\s\S]*?\n\}/g)) {
+        assert.doesNotMatch(m[0], new RegExp(`aws_iam_role\\.${svc}\\b`), `${svc} must have no policy: ${m[0].slice(0, 90)}`);
+      }
+    }
+  });
+  it('P3: only the control plane runs as the control plane (GAP-481)', () => {
+    const ecs = lz('ecs.tf');
+    assert.equal((ecs.match(/task_role_arn\s*=\s*aws_iam_role\.control_plane\.arn/g) ?? []).length, 1);
+    assert.equal((ecs.match(/security_groups\s*=\s*\[aws_security_group\.control_plane\.id\]/g) ?? []).length, 1);
+  });
+  it('P3: the ledger and add-on file systems accept only encrypted, access-point mounts with a cloud identity (GAP-481)', () => {
+    const ledger = block(all, 'aws_efs_file_system_policy', 'ledger');
+    assert.match(ledger, /"aws:SecureTransport" = "false"/);
+    assert.match(ledger, /StringNotEquals = \{ "elasticfilesystem:AccessPointArn" = aws_efs_access_point\.ledger\.arn \}/);
+    assert.match(ledger, /AWS = aws_iam_role\.control_plane\.arn/);
+    const addons = block(all, 'aws_efs_file_system_policy', 'addons');
+    assert.match(addons, /"aws:SecureTransport" = "false"/);
+    assert.match(addons, /Null = \{ "elasticfilesystem:AccessPointArn" = "true" \}/);
+  });
 });

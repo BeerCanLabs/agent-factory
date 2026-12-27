@@ -87,6 +87,11 @@ override_resource {
   values          = { id = "sg-alb0" }
 }
 override_resource {
+  target          = aws_security_group.console
+  override_during = plan
+  values          = { id = "sg-console0" }
+}
+override_resource {
   target          = aws_security_group.control_plane
   override_during = plan
   values          = { id = "sg-control_plane0" }

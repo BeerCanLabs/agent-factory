@@ -280,6 +280,41 @@ resource "aws_efs_access_point" "ledger" {
   }
 }
 
+# P3 (GAP-481): the ledger is mounted by the control plane only, encrypted, through its access point. An in-place restore
+# needs a root mount: STATEFUL_RESOURCES.md, "Restore", says how to lift this policy for it.
+resource "aws_efs_file_system_policy" "ledger" {
+  file_system_id = aws_efs_file_system.ledger.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "ControlPlaneThroughItsAccessPoint"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.control_plane.arn }
+        Action    = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]
+        Resource  = aws_efs_file_system.ledger.arn
+        Condition = { StringEquals = { "elasticfilesystem:AccessPointArn" = aws_efs_access_point.ledger.arn } }
+      },
+      {
+        Sid       = "EncryptedOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.ledger.arn
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "AccessPointOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.ledger.arn
+        Condition = { StringNotEquals = { "elasticfilesystem:AccessPointArn" = aws_efs_access_point.ledger.arn } }
+      },
+    ]
+  })
+}
+
 # "agent-runtime" (factory-agent-runtime, the shared agent runtime's registry, CF6/RT1) is created in every deployment, whether
 # or not shared_runtime_image is set; var.agents refuses the key "runtime" so no agent shares it.
 # "console" and "otel-collector" are the private copies of the console image and the ADOT sidecar: the tasks have no route

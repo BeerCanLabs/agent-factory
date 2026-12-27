@@ -390,6 +390,20 @@ resource "aws_iam_role_policy" "accountant" {
   })
 }
 
+# ---- console and Garrison ----------------------------------------------------------------------
+# P3 (GAP-481): neither calls a cloud API, so each has an identity of its own with no rights. Attach nothing to them.
+
+resource "aws_iam_role" "console" {
+  name               = "${local.name}-console"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+resource "aws_iam_role" "garrison" {
+  count              = local.garrison_on ? 1 : 0
+  name               = "${local.name}-garrison"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
 # ---- gatekeeper-egress ---------------------------------------------------------------------------------
 
 resource "aws_iam_role" "gatekeeper_egress" {

@@ -4,7 +4,7 @@
 # removes an add-on (L1).
 #
 # An add-on task runs in the agent subnets (no internet) in its own security group: reachable only from the console and
-# the control plane (the control-plane group), and reaching only the control plane, the gatekeeper-egress, the AWS
+# the control plane, and reaching only the control plane, the gatekeeper-egress, the AWS
 # endpoints, the VPC resolver, the task metadata address and its own file system.
 
 variable "enable_addon_services" {
@@ -94,15 +94,25 @@ resource "aws_security_group" "addons" {
   }
 }
 
-# The console (and the control plane's health probe) reach an add-on on its port. Both run in the control-plane group.
+# The console reaches an add-on on its port, and so does the control plane's health probe.
 resource "aws_vpc_security_group_ingress_rule" "addons_from_console" {
   count                        = local.addons_on ? 1 : 0
   security_group_id            = aws_security_group.addons[0].id
   ip_protocol                  = "tcp"
   from_port                    = 1024
   to_port                      = 65535
+  referenced_security_group_id = aws_security_group.console.id
+  description                  = "add-on from console"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "addons_from_control_plane" {
+  count                        = local.addons_on ? 1 : 0
+  security_group_id            = aws_security_group.addons[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = 1024
+  to_port                      = 65535
   referenced_security_group_id = aws_security_group.control_plane.id
-  description                  = "add-on from console and control plane"
+  description                  = "add-on health probe from the control plane"
 }
 
 # The add-on's own server calls to the factory API (sign-in discovery, token, whoami) land on the control plane on 8088.
@@ -150,6 +160,41 @@ resource "aws_efs_backup_policy" "addons" {
   backup_policy {
     status = "ENABLED"
   }
+}
+
+# P3 (GAP-481): encrypted mounts through an access point only. The add-on task role's own policy grants the mount.
+resource "aws_efs_file_system_policy" "addons" {
+  count          = local.addons_on ? 1 : 0
+  file_system_id = aws_efs_file_system.addons[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AddonTasksThroughAnAccessPoint"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.addon_task[0].arn }
+        Action    = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]
+        Resource  = aws_efs_file_system.addons[0].arn
+        Condition = { Null = { "elasticfilesystem:AccessPointArn" = "false" } }
+      },
+      {
+        Sid       = "EncryptedOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.addons[0].arn
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "AccessPointOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.addons[0].arn
+        Condition = { Null = { "elasticfilesystem:AccessPointArn" = "true" } }
+      },
+    ]
+  })
 }
 
 resource "aws_efs_mount_target" "addons" {

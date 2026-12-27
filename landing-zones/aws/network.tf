@@ -416,6 +416,18 @@ resource "aws_security_group" "control_plane" {
   vpc_id = local.service_vpc_id
 }
 
+# P3 (GAP-481): the console and Garrison have their own groups, with only the ports each uses.
+resource "aws_security_group" "console" {
+  name   = "${local.name}-console"
+  vpc_id = local.service_vpc_id
+}
+
+resource "aws_security_group" "garrison" {
+  count  = local.garrison_on ? 1 : 0
+  name   = "${local.name}-garrison"
+  vpc_id = local.service_vpc_id
+}
+
 resource "aws_security_group" "gatekeeper_egress" {
   name   = "${local.name}-gatekeeper-egress"
   vpc_id = local.gatekeeper_egress_vpc_id
@@ -510,16 +522,21 @@ locals {
   # AWS stores one rule per destination SG, protocol, ports and source. When the public ALB is omitted, the Cloudflare
   # tunnel sidecar and gatekeeper-ingress wake/handoff share that 8088 path, so they are one rule (cp_from_dm).
   ingress = merge({
-    garrison_from_cp  = [aws_security_group.control_plane.id, 3000, aws_security_group.control_plane.id, "Garrison from console"]
-    }, local.alb_enabled ? {
+    cp_from_console = [aws_security_group.control_plane.id, 8088, aws_security_group.console.id, "factory API from console"]
+    }, !local.garrison_on ? {} : merge({
+      cp_from_garrison      = [aws_security_group.control_plane.id, 8088, aws_security_group.garrison[0].id, "factory API from Garrison"]
+      garrison_from_console = [aws_security_group.garrison[0].id, 3000, aws_security_group.console.id, "Garrison from console"]
+      }, local.alb_enabled ? {
+      garrison_from_alb = [aws_security_group.garrison[0].id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
+    } : {}), local.alb_enabled ? {
     cp_from_alb       = [aws_security_group.control_plane.id, 8088, aws_security_group.alb.id, "API via ALB"]
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
-    garrison_from_alb = [aws_security_group.control_plane.id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
-    console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
+    console_from_alb  = [aws_security_group.console.id, 3000, aws_security_group.alb.id, "console via ALB"]
+    console_probe_alb = [aws_security_group.console.id, 3001, aws_security_group.alb.id, "console private health probe"]
     } : {}, var.enable_cloudflare_tunnel ? {
-    console_from_tunnel = [aws_security_group.control_plane.id, 3000, aws_security_group.gatekeeper_ingress.id, "console via Cloudflare tunnel sidecar"]
+    console_from_tunnel = [aws_security_group.console.id, 3000, aws_security_group.gatekeeper_ingress.id, "console via Cloudflare tunnel sidecar"]
     } : {}, {
-    cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
+    cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from itself"]
     cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
     cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, local.alb_enabled ? "gatekeeper-ingress wake/handoff" : "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
@@ -619,6 +636,41 @@ locals {
       dm_tunnel_udp = [aws_security_group.gatekeeper_ingress.id, "udp", 7844, "0.0.0.0/0"]
     } : {},
   )
+}
+
+# P3 (GAP-481): what the console and Garrison may reach. The factory API, each other's port, DNS, and what ECS needs to
+# start the task and write its logs (ECR, S3 layers, CloudWatch Logs). Those have private endpoints wherever the services
+# share the endpoints' VPC; under placement existing the services are in the operator's VPC, which has its own path (NAT
+# or its own endpoints), so 443 is not narrowed there.
+locals {
+  web_groups = merge({ console = aws_security_group.console.id }, local.garrison_on ? { garrison = aws_security_group.garrison[0].id } : {})
+  # [sg, protocol, from, to, destination sg or null, prefix list or null, cidr or null, description]
+  web_egress = merge(
+    merge([for k, sg in local.web_groups : merge(
+      { "${k}_to_cp" = [sg, "tcp", 8088, 8088, aws_security_group.control_plane.id, null, null, "factory API"] },
+      { for p in setproduct(["udp", "tcp"], local.service_vpc_cidrs) : "${k}_dns_${p[0]}_${replace(replace(p[1], ".", "_"), "/", "_")}" => [sg, p[0], 53, 53, null, null, p[1], "DNS inside the VPC"] },
+      local.agents_same_vpc_as_services ? {
+        "${k}_to_endpoints" = [sg, "tcp", 443, 443, aws_security_group.endpoints.id, null, null, "image pull and logs via endpoints"]
+        "${k}_to_s3"        = [sg, "tcp", 443, 443, null, aws_vpc_endpoint.s3.prefix_list_id, null, "image layers via the S3 gateway endpoint"]
+        } : {
+        "${k}_to_https" = [sg, "tcp", 443, 443, null, null, "0.0.0.0/0", "image pull and logs through the operator's own egress"]
+      },
+    )]...),
+    local.garrison_on ? { console_to_garrison = [aws_security_group.console.id, "tcp", 3000, 3000, aws_security_group.garrison[0].id, null, null, "Garrison"] } : {},
+    local.addons_on ? { console_to_addons = [aws_security_group.console.id, "tcp", 1024, 65535, aws_security_group.addons[0].id, null, null, "add-on services"] } : {},
+  )
+}
+
+resource "aws_vpc_security_group_egress_rule" "web" {
+  for_each                     = local.web_egress
+  security_group_id            = each.value[0]
+  ip_protocol                  = each.value[1]
+  from_port                    = each.value[2]
+  to_port                      = each.value[3]
+  referenced_security_group_id = each.value[4]
+  prefix_list_id               = each.value[5]
+  cidr_ipv4                    = each.value[6]
+  description                  = each.value[7]
 }
 
 # S19: island placement without option B, the control plane reaches the gatekeeper-egress (same VPC) by security group

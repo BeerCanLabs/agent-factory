@@ -23,13 +23,16 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 | Ingress Rule (`local.ingress`) | Destination SG | Port | Source SG / CIDR | Purpose |
 |---|---|---|---|---|
 | `cp_from_alb` | `control_plane` | 8088 | `alb` | API & MCP tools via ALB |
-| `garrison_from_alb` | `control_plane` | 3000 | `alb` | Garrison Web UI via ALB |
-| `garrison_from_cp` | `control_plane` | 3000 | `control_plane` | Garrison 3D proxy from console (`factory.<domain>/garrison`) |
-| `cp_from_cp` | `control_plane` | 8088 | `control_plane` | Garrison/internal proxy loopback |
+| `console_from_alb` | `console` | 3000 | `alb` | Console via ALB |
+| `console_probe_alb` | `console` | 3001 | `alb` | Console private health probe |
+| `garrison_from_alb` | `garrison` | 3000 | `alb` | Garrison Web UI via ALB (only with Garrison on) |
+| `garrison_from_console` | `garrison` | 3000 | `console` | Garrison 3D proxy from console (`factory.<domain>/garrison`; only with Garrison on) |
+| `cp_from_console`, `cp_from_garrison` | `control_plane` | 8088 | `console`, `garrison` | Factory API for the console and Garrison |
+| `cp_from_cp` | `control_plane` | 8088 | `control_plane` | Control plane loopback |
 | `cp_from_ag` | `control_plane` | 8088 | `agents` | Agent input/result/heartbeat/mailbox |
 | `cp_from_gw` | `control_plane` | 8088 | `gatekeeper_egress` | Run context, ledger sync, connection tokens, catalog sync |
 | `cp_from_dm` | `control_plane` | 8088 | `gatekeeper_ingress` | Ingress wake / handoff. When the public ALB is omitted, this same rule also carries the API from the Cloudflare tunnel sidecar |
-| `console_from_tunnel` | `control_plane` | 3000 | `gatekeeper_ingress` | Console via Cloudflare tunnel sidecar, when the public ALB is omitted |
+| `console_from_tunnel` | `console` | 3000 | `gatekeeper_ingress` | Console via Cloudflare tunnel sidecar, when the public ALB is omitted |
 | `gw_from_ag` | `gatekeeper_egress` | 8081 | `agents` | Agent LLM & API tool calls |
 | `gw_from_cp` | `gatekeeper_egress` | 8081 | `control_plane` | Control plane model discovery (`/internal/vendor-models`) |
 | `dm_from_cp` | `gatekeeper_ingress` | 8090 | `control_plane` | Typing activity indicator & presence |
@@ -38,6 +41,7 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 
 - **Agents Egress:** Strictly bounded to `control_plane` (8088), `gatekeeper_egress` (8081), and VPC endpoints (443). Internet route table entry and NAT gateways are omitted (E1, E6).
 - **Services Egress:** `control_plane`, `gatekeeper_egress`, `gatekeeper_ingress`, and `alb` are permitted outbound `0.0.0.0/0` to reach model providers, Discord gateway, IdPs, and webhook targets.
+- **Console and Garrison (P3):** each has its own security group and its own task role with no policies. They reach the control plane, each other's port, add-ons (console only), DNS, and what ECS needs to start and log. They have no path to the ledger file system. On the first upgrade to this layout the console is unreachable for the few minutes its new task takes to replace the old one.
 
 
 ## Resilience and availability

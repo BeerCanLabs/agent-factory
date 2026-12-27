@@ -29,7 +29,7 @@ Setting `existing_vpc_id` on an install that already runs in the factory-managed
 
 ## Restore
 
-- **Ledger EFS:** `aws backup start-restore-job --recovery-point-arn <rp> --metadata file-system-id=<fs>,newFileSystem=false,Encrypted=true,PerformanceMode=generalPurpose,ItemsToRestore='["/factory"]' --iam-role-arn <role>` restores into a recovery directory on the same file system; stop the control plane (desired count 0), move the restored `/factory` into place, start it, then `GET /api/v1/ledger/verify`.
+- **Ledger EFS:** `aws backup start-restore-job --recovery-point-arn <rp> --metadata file-system-id=<fs>,newFileSystem=false,Encrypted=true,PerformanceMode=generalPurpose,ItemsToRestore='["/factory"]' --iam-role-arn <role>` restores into a recovery directory on the same file system; stop the control plane (desired count 0), move the restored `/factory` into place, start it, then `GET /api/v1/ledger/verify`. The move needs a mount of the file system's root, which its policy refuses: run `aws efs delete-file-system-policy --file-system-id <fs>` after the control plane is stopped, and put the policy back with the next apply before you start it.
 - **S3:** objects are versioned; restore a version, or `aws s3 sync s3://<backup-bucket>/<bucket> s3://<bucket>`.
 - **Terraform state:** `aws s3 cp <copy> s3://agent-factory-tfstate-<account>/agent-factory/landing-zone.tfstate` (or restore a prior object version).
 - **DynamoDB:** `aws dynamodb restore-table-from-backup --target-table-name <name>-restored --backup-arn <arn>`, then swap.

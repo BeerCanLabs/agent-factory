@@ -420,7 +420,7 @@ resource "aws_ecs_task_definition" "garrison" {
   cpu                      = "1024"
   memory                   = "2048"
   execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.control_plane.arn
+  task_role_arn            = aws_iam_role.garrison[0].arn
   container_definitions = jsonencode([{
     name         = "garrison"
     image        = var.garrison_image
@@ -453,7 +453,7 @@ resource "aws_ecs_service" "garrison" {
   }
   network_configuration {
     subnets          = local.service_subnet_ids
-    security_groups  = [aws_security_group.control_plane.id]
+    security_groups  = [aws_security_group.garrison[0].id]
     assign_public_ip = false
   }
   dynamic "load_balancer" {
@@ -509,7 +509,7 @@ resource "aws_ecs_task_definition" "console" {
   cpu                      = 512
   memory                   = 1024
   execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.control_plane.arn
+  task_role_arn            = aws_iam_role.console.arn
   container_definitions = jsonencode([
     {
       name      = "console"
@@ -550,7 +550,7 @@ resource "aws_ecs_service" "console" {
 
   network_configuration {
     subnets          = local.service_subnet_ids
-    security_groups  = [aws_security_group.control_plane.id]
+    security_groups  = [aws_security_group.console.id]
     assign_public_ip = false
   }
   dynamic "load_balancer" {
