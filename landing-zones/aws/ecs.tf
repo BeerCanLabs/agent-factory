@@ -68,6 +68,11 @@ locals {
 
   secret = local.platform_key_arn
 
+  # Cloudflare's proxy and then the load balancer each add an address: 2. A load balancer alone, or the Cloudflare tunnel
+  # (which has no load balancer behind it), adds one. With both a tunnel and a load balancer it is 1: a value too high for
+  # one path lets a caller there choose its own address, and one too low only makes callers share a limit.
+  trusted_proxy_count = var.ingress_mode == "cloudflare" && local.alb_enabled && !var.enable_cloudflare_tunnel ? 2 : 1
+
   agent_task_map = join(",", [for id, _ in local.agent_images : "${id}:${local.name}-agent-${id}"])
 }
 
@@ -166,6 +171,10 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_LEDGER_RECOVER_SEQ", value = var.ledger_recover_seq },
         { name = "FACTORY_LEDGER_RECOVER_REASON", value = var.ledger_recover_reason },
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
+        # A2, K7: the permanent key that signs sign-in tokens, read by name from the secret store by the control plane only.
+        { name = "FACTORY_AS_SIGNING_KEY_SECRET", value = "FACTORY_AS_SIGNING_KEY" },
+        # A2: how many of our own proxies add an address to X-Forwarded-For, so limits count the real client.
+        { name = "FACTORY_TRUSTED_PROXY_COUNT", value = tostring(local.trusted_proxy_count) },
         # #606: online rotation of service:break-glass writes this existing secret, then revokes the old key.
         { name = "FACTORY_BREAK_GLASS_SECRET_ID", value = "factory/${var.environment}/BREAK_GLASS_KEY" },
         { name = "FACTORY_PUBLIC_URL", value = local.cp_url },
@@ -292,6 +301,10 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_URL", value = local.cp_url },
         { name = "FACTORY_CONTROL_PLANE_URL", value = local.cp_url },
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
+        # How long a stopping task lets model calls finish: 10 s less than stopTimeout below, so the last ledger rows get out.
+        { name = "FACTORY_SHUTDOWN_GRACE_MS", value = "110000" },
+        # E1: private systems agents may reach, by name. Empty: none.
+        { name = "FACTORY_GATEKEEPER_PRIVATE_HOSTS", value = join(",", var.gatekeeper_private_hosts) },
         { name = "FACTORY_GATEKEEPER_EGRESS_ROUTES", value = local.gatekeeper_egress_allowlist },
         { name = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS", value = join(",", local.held_secret_names) },
         # E4: reserved prefix of runtime-added system secrets (control plane writes only; the gatekeeper-egress reads).

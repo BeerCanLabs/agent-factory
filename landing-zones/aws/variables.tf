@@ -958,9 +958,19 @@ variable "egress_host_patch_schedule" {
 variable "platform_key_secret_arns" {
   type        = map(string)
   default     = {}
-  description = "The platform's own key secrets (K7): FACTORY_TOKEN, GATEKEEPER_INGRESS_TOKEN, FACTORY_RUN_TOKEN_KEY, FACTORY_CALLBACK_SIGNING_KEY and ECHO_WEBHOOK_SECRET, each with its Secrets Manager ARN. The installer makes them and sets this. Empty (default) looks the existing factory/<env>/ secrets up by name. Never a value."
+  description = "The platform's own key secrets (K7): FACTORY_TOKEN, GATEKEEPER_INGRESS_TOKEN, FACTORY_RUN_TOKEN_KEY, FACTORY_CALLBACK_SIGNING_KEY, FACTORY_AS_SIGNING_KEY and ECHO_WEBHOOK_SECRET, each with its Secrets Manager ARN. The installer makes them and sets this. Empty (default) looks the existing factory/<env>/ secrets up by name. Never a value."
   validation {
-    condition     = length(var.platform_key_secret_arns) == 0 || (toset(keys(var.platform_key_secret_arns)) == toset(["FACTORY_TOKEN", "GATEKEEPER_INGRESS_TOKEN", "FACTORY_RUN_TOKEN_KEY", "FACTORY_CALLBACK_SIGNING_KEY", "ECHO_WEBHOOK_SECRET"]) && alltrue([for a in values(var.platform_key_secret_arns) : can(regex("^arn:aws:secretsmanager:", a))]))
-    error_message = "platform_key_secret_arns is empty or names exactly the five platform keys, each with a Secrets Manager ARN."
+    condition     = length(var.platform_key_secret_arns) == 0 || (toset(keys(var.platform_key_secret_arns)) == toset(["FACTORY_TOKEN", "GATEKEEPER_INGRESS_TOKEN", "FACTORY_RUN_TOKEN_KEY", "FACTORY_CALLBACK_SIGNING_KEY", "FACTORY_AS_SIGNING_KEY", "ECHO_WEBHOOK_SECRET"]) && alltrue([for a in values(var.platform_key_secret_arns) : can(regex("^arn:aws:secretsmanager:", a))]))
+    error_message = "platform_key_secret_arns is empty or names exactly the six platform keys, each with a Secrets Manager ARN."
+  }
+}
+
+variable "gatekeeper_private_hosts" {
+  type        = list(string)
+  default     = []
+  description = "Private systems agents may reach through the gatekeeper-egress, each by name (host or host:port). Empty (default): a host that resolves to a private address is refused, whatever an agent's policy says. Policy still decides which agent may use a host listed here. No wildcard and no IP address."
+  validation {
+    condition     = alltrue([for h in var.gatekeeper_private_hosts : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\\.[a-z][a-z0-9-]*(:[0-9]{1,5})?$", h))])
+    error_message = "gatekeeper_private_hosts takes lower-case host names, each with an optional port: no wildcard, scheme, path or IP address."
   }
 }

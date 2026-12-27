@@ -92,7 +92,7 @@ run "existing_two_az_nat_install" {
     error_message = "the existing 2-AZ nat install plans Interface endpoints, two NAT gateways and the public ALB"
   }
   assert {
-    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 5
+    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 6
     error_message = "the existing install keeps EFS, S3 and generated secrets"
   }
 }
@@ -117,7 +117,7 @@ run "switch_to_startup_endpoints_only" {
     error_message = "EFS and S3 data stores stay in the plan"
   }
   assert {
-    condition     = length(data.aws_secretsmanager_secret.platform_key) == 5
+    condition     = length(data.aws_secretsmanager_secret.platform_key) == 6
     error_message = "the platform keys are read by name, whatever the knobs"
   }
 }
@@ -134,7 +134,7 @@ run "switch_nat_to_dual_homed" {
     error_message = "switching nat to dual_homed removes NAT gateways and adds the dual-homed host"
   }
   assert {
-    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 5
+    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 6
     error_message = "egress mode change keeps EFS, S3 and secrets"
   }
 }
@@ -174,7 +174,7 @@ run "enable_cloudflare_tunnel_omit_alb" {
     error_message = "Starter/Standard Cloudflare Free omits the public ALB and WAF"
   }
   assert {
-    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && aws_s3_bucket.config.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 5
+    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && aws_s3_bucket.config.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 6
     error_message = "omitting the ALB keeps EFS, S3 and secrets"
   }
 }

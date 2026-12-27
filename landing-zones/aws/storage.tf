@@ -365,9 +365,11 @@ resource "aws_cloudwatch_event_bus" "factory" {
   name = local.name
 }
 
+# L4: a tag is written once and never moved. Needs a control plane that reuses a published tag instead of pushing it again
+# (TSK-640); an older one fails when it rebuilds an existing tag.
 resource "aws_ecr_repository" "dynamic_agents" {
   name                 = "factory-dynamic-agents"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "IMMUTABLE"
   force_delete         = true
   image_scanning_configuration {
     scan_on_push = true
@@ -377,9 +379,8 @@ resource "aws_ecr_repository" "dynamic_agents" {
   }
 }
 
-# GAP-485: an agent image that can still be deployed has its tag, whether a task definition names the tag or the digest it
-# points at, so only an image without one is unused. That holds as long as no build moves a published tag to another image
-# while an agent still names the old digest. Never by count or age of a tagged image: a deployed agent may be old. Only this repository: the platform's own
+# GAP-485: an agent image that can still be deployed has its tag, because no build can move a published tag (IMMUTABLE
+# above), so an image without one is a leftover of an unfinished push. Never by count or age of a tagged image: a deployed agent may be old. Only this repository: the platform's own
 # images are deployed by digest and carry no tag (packages/installer/src/mirror.mjs), so the same rule there would delete
 # images that are running.
 resource "aws_ecr_lifecycle_policy" "dynamic_agents" {

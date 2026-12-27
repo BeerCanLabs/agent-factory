@@ -8,6 +8,7 @@ locals {
     "GATEKEEPER_INGRESS_TOKEN",
     "FACTORY_RUN_TOKEN_KEY",
     "FACTORY_CALLBACK_SIGNING_KEY",
+    "FACTORY_AS_SIGNING_KEY",
     "ECHO_WEBHOOK_SECRET",
   ])
   platform_key_arn = length(var.platform_key_secret_arns) > 0 ? var.platform_key_secret_arns : { for k, d in data.aws_secretsmanager_secret.platform_key : k => d.arn }

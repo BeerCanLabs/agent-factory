@@ -57,8 +57,8 @@ export const AWS_PRESETS = {
 };
 
 export const GCP_PRESETS = {
-  starter: { frontDoor: false, ingressAlwaysCpu: false, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
-  standard: { frontDoor: true, ingressAlwaysCpu: false, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
+  starter: { frontDoor: false, ingressAlwaysCpu: true, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
+  standard: { frontDoor: true, ingressAlwaysCpu: true, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
   enterprise: { frontDoor: true, ingressAlwaysCpu: true, egress: 'nat', logging: 'deep', compute: 'medium', console: true },
 };
 
@@ -138,7 +138,7 @@ export function gcpCost(state) {
   const vm = state.compute === 'medium' ? p.e2MediumMonth : p.e2SmallMonth;
   if (cloudflareOn(state)) add('cloudflare', 'Cloudflare Free (Tunnel + basic WAF)', 0, true);
   add('egressVm', (state.compute === 'medium' ? 'e2-medium' : 'e2-small') + ' gatekeeper-egress VM and disk', vm + p.diskMonth);
-  add('control', 'Cloud Run control plane kept warm', gcpIdle(1, 1));
+  add('control', 'Cloud Run control plane with CPU always allocated', gcpAlways(1, 1));
   if (state.console) add('console', 'Cloud Run console kept warm', gcpIdle(1, 0.5));
   if (state.ingressAlwaysCpu) add('ingress', 'Cloud Run gatekeeper-ingress with CPU always allocated', gcpAlways(1, 0.5));
   else add('ingress', 'Cloud Run gatekeeper-ingress kept warm', gcpIdle(1, 0.5));

@@ -5,7 +5,7 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { decideServiceKeys, PLATFORM_KEY_NAMES, platformKeySecretName, SERVICE_KEY_NAMES, serviceKeySecretName } from './config.mjs';
@@ -17,8 +17,15 @@ export const PLATFORM_KEY_READERS = {
   GATEKEEPER_INGRESS_TOKEN: ['control-plane', 'gatekeeper-ingress'],
   FACTORY_RUN_TOKEN_KEY: ['control-plane', 'gatekeeper-egress'],
   FACTORY_CALLBACK_SIGNING_KEY: ['control-plane'],
+  FACTORY_AS_SIGNING_KEY: ['control-plane'],
   ECHO_WEBHOOK_SECRET: [],
 };
+
+/** A fresh value. The sign-in signing key is an EC P-256 private key (ES256); every other key is 32 random bytes. */
+function newValue(key) {
+  if (key !== 'FACTORY_AS_SIGNING_KEY') return randomBytes(32).toString('base64url');
+  return generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+}
 
 /** The secret's ARN, or undefined when there is none. */
 function describeSecret(name, { env, runImpl }) {
@@ -89,7 +96,7 @@ export function ensurePlatformKeys(rec, { apply, env, say = () => {}, runImpl = 
     const name = platformKeySecretName(rec, k);
     let arn = describeSecret(name, { env, runImpl });
     if (!arn && apply) {
-      arn = callWithInput('create-secret', { Name: name, SecretString: randomBytes(32).toString('base64url'), Description: `Agent Factory ${rec.deployment_id || rec.environment || 'prod'}: platform key (created by the installer, never in Terraform)` }, { env, runImpl }).ARN;
+      arn = callWithInput('create-secret', { Name: name, SecretString: newValue(k), Description: `Agent Factory ${rec.deployment_id || rec.environment || 'prod'}: platform key (created by the installer, never in Terraform)` }, { env, runImpl }).ARN;
       made.push(k);
     }
     rec.secrets ??= {};
@@ -101,7 +108,8 @@ export function ensurePlatformKeys(rec, { apply, env, say = () => {}, runImpl = 
 }
 
 /**
- * K7: gives each named key a new value and restarts the services that read it. A new run-token key ends every live run;
+ * K7: gives each named key a new value and restarts the services that read it. A new run-token key ends every live run, and
+ * a new sign-in signing key signs people and connected clients out;
  * restarting the control plane makes the factory unavailable for a minute or two.
  */
 export function rotatePlatformKeys(rec, { keys = PLATFORM_KEY_NAMES, env, say = () => {}, runImpl = run }) {
@@ -111,7 +119,7 @@ export function rotatePlatformKeys(rec, { keys = PLATFORM_KEY_NAMES, env, say = 
   const missing = keys.filter((k) => !describeSecret(platformKeySecretName(rec, k), { env, runImpl }));
   if (missing.length) throw new Error(`${missing.map((k) => platformKeySecretName(rec, k)).join(', ')} not found; nothing was changed`);
   for (const k of keys) {
-    callWithInput('put-secret-value', { SecretId: platformKeySecretName(rec, k), SecretString: randomBytes(32).toString('base64url') }, { env, runImpl });
+    callWithInput('put-secret-value', { SecretId: platformKeySecretName(rec, k), SecretString: newValue(k) }, { env, runImpl });
     say(`rotated ${platformKeySecretName(rec, k)}`);
   }
   const services = [...new Set(keys.flatMap((k) => PLATFORM_KEY_READERS[k]))];
@@ -132,7 +140,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ensurePlatformKeys(rec, { apply: true, env, say: console.log });
       console.log(JSON.stringify({ platform_key_secret_arns: rec.secrets }, null, 2));
     } else if (!o.yes) {
-      throw new Error('rotating ends every live run and restarts the control plane and the gatekeepers. Add --yes to go ahead');
+      throw new Error('rotating ends every live run, signs people out and restarts the control plane and the gatekeepers. Add --yes to go ahead');
     } else rotatePlatformKeys(rec, { keys: o.key, env, say: console.log });
   } catch (e) {
     console.error(e.message);

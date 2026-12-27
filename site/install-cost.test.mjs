@@ -39,9 +39,9 @@ test('tier totals land near the published planning figures when Cloudflare is of
   assert.ok(Math.abs(aws.starter - 138) <= 5, 'aws starter ' + aws.starter);
   assert.ok(Math.abs(aws.standard - 219) <= 5, 'aws standard ' + aws.standard);
   assert.ok(Math.abs(aws.enterprise - 460) <= 8, 'aws enterprise ' + aws.enterprise);
-  assert.ok(Math.abs(gcp.starter - 53) <= 5, 'gcp starter ' + gcp.starter);
-  assert.ok(Math.abs(gcp.standard - 80) <= 5, 'gcp standard ' + gcp.standard);
-  assert.ok(Math.abs(gcp.enterprise - 151) <= 5, 'gcp enterprise ' + gcp.enterprise);
+  assert.ok(Math.abs(gcp.starter - 134) <= 5, 'gcp starter ' + gcp.starter);
+  assert.ok(Math.abs(gcp.standard - 160) <= 5, 'gcp standard ' + gcp.standard);
+  assert.ok(Math.abs(gcp.enterprise - 193) <= 5, 'gcp enterprise ' + gcp.enterprise);
 });
 
 test('Cloudflare Free is a $0 line and replaces public ingress on Starter and Standard', () => {

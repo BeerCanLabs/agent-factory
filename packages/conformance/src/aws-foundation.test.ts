@@ -122,4 +122,19 @@ describe('AWS foundation: every install tier', () => {
     }
     assert.doesNotMatch(all, /data "aws_secretsmanager_secret_version"/, 'reading a value would put it in the state');
   });
+  it('R5: a stopping gatekeeper-egress drains for 10 s less than ECS allows it (GAP-484)', () => {
+    const t = block(lz('ecs.tf'), 'aws_ecs_task_definition', 'gatekeeper_egress');
+    const grace = Number(t.match(/FACTORY_SHUTDOWN_GRACE_MS", value = "(\d+)"/)?.[1]);
+    const stop = Number(t.match(/stopTimeout\s*=\s*(\d+)/)?.[1]);
+    assert.equal(stop * 1000 - grace, 10_000);
+    assert.ok(stop <= 120, 'the longest Fargate allows');
+  });
+  it('A2 K7: only the control plane is told of the sign-in signing key (GAP-483)', () => {
+    const ecs = lz('ecs.tf');
+    assert.equal((ecs.match(/FACTORY_AS_SIGNING_KEY\b/g) ?? []).length, 1);
+    assert.match(block(ecs, 'aws_ecs_task_definition', 'control_plane'), /FACTORY_AS_SIGNING_KEY_SECRET", value = "FACTORY_AS_SIGNING_KEY"/);
+  });
+  it('L4: a published agent image tag can never be moved', () => {
+    assert.match(block(all, 'aws_ecr_repository', 'dynamic_agents'), /image_tag_mutability\s*=\s*"IMMUTABLE"/);
+  });
 });

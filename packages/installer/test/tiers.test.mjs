@@ -24,7 +24,7 @@ const vendored = readFileSync(join(here, '..', 'src', 'install-cost.mjs'), 'utf8
 
 const EXPECTED = {
   aws: { starter: [138.21, 115.49], standard: [219.43, 188.71], enterprise: [460.31, 469.32] },
-  gcp: { starter: [54.09, 54.09], standard: [80.34, 54.09], enterprise: [153.31, 153.31] },
+  gcp: { starter: [133.58, 133.58], standard: [159.83, 133.58], enterprise: [192.73, 192.73] },
 };
 
 const awsRec = (extra = {}) => ({
@@ -75,7 +75,7 @@ test('starter preset is the minimum functional product and matches the live cost
   assert.equal(gcpKnobs.enable_load_balancer, false);
   assert.equal(gcpKnobs.enable_cloud_armor, false);
   assert.equal(gcpKnobs.waf_provider, 'none');
-  assert.equal(estimateFor(gcp).total, 54.09);
+  assert.equal(estimateFor(gcp).total, 133.58);
 });
 
 test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', () => {
@@ -92,7 +92,7 @@ test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', ()
     }
   }
   assert.equal(awsCost(withCloudflare(AWS_PRESETS.starter, 'starter', false)).total, 138.21);
-  assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 54.09);
+  assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 133.58);
 });
 
 test('GCP Starter stays at or below Standard with Cloudflare Free off and on', () => {
@@ -161,15 +161,15 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(estimateFor(enterprise).total, 469.32);
 
   const gcpStd = { cloud: 'gcp', tier: 'standard', cloudflare_free_edge: false, environment: 'prod' };
-  assert.equal(estimateFor(gcpStd).total, 80.34);
+  assert.equal(estimateFor(gcpStd).total, 159.83);
   const gcpVars = gcpTierVars(gcpStd);
   assert.equal(gcpVars.enable_load_balancer, true);
   assert.equal(gcpVars.enable_cloud_armor, true);
   assert.equal(gcpVars.gatekeeper_egress_machine_type, 'e2-small');
   assert.equal(gcpVars.console_min_instances, 1);
-  assert.equal(gcpVars.ingress_cpu_idle, true);
+  assert.equal(gcpVars.ingress_cpu_idle, false);
   const gcpCf = { ...gcpStd, cloudflare_free_edge: true };
-  assert.equal(estimateFor(gcpCf).total, 54.09);
+  assert.equal(estimateFor(gcpCf).total, 133.58);
   const gcpCfVars = gcpTierVars(gcpCf, { planOnly: true });
   assert.equal(gcpCfVars.enable_load_balancer, false);
   assert.equal(gcpCfVars.enable_cloud_armor, false);

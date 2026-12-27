@@ -367,7 +367,7 @@ export function tradeoffs(cloud, tier, cloudflare) {
   if (cloud === 'gcp') {
     const lines = {
       starter: [
-        'Cloud Run kept warm, warm console, Private Google Access, dual-homed gatekeeper VM (e2-small).',
+        'Control plane and gatekeeper-ingress with CPU always allocated, warm console, Private Google Access, dual-homed gatekeeper VM (e2-small).',
         'Cloud Load Balancing, Cloud Armor, and Cloud NAT stay off. Callers use the Cloud Run service URL.',
       ],
       standard: [
@@ -375,7 +375,7 @@ export function tradeoffs(cloud, tier, cloudflare) {
         'Warm console stays on. Cloud NAT stays off.',
       ],
       enterprise: [
-        'Cloud NAT, e2-medium gatekeeper VM, always-warm console, always-allocated ingress CPU, longer log retention.',
+        'Cloud NAT, e2-medium gatekeeper VM, always-warm console, longer log retention.',
         'Cloud Load Balancing and Cloud Armor stay on.',
       ],
     };

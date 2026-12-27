@@ -110,5 +110,5 @@ test('cost screen prints the disclaimer once and hides resolved knobs by default
   const screen = formatCostScreen({ cloud: 'gcp', tier: 'starter', cloudflare_free_edge: true });
   assert.equal(screen.split('low-traffic monthly infrastructure estimates, not quotes').length - 1, 1);
   assert.doesNotMatch(screen, /Resolved knobs:/);
-  assert.match(screen, /\$54\.09/);
+  assert.match(screen, /\$133\.58/);
 });
