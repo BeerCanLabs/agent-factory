@@ -179,6 +179,8 @@ export interface ApprovalItem {
   capUsd?: number;
   cap_usd?: number | null;
   request?: HeldRequestCopy;
+  /** The factory left the message out: only those who may decide it, the agent's owners and the person who asked see it. */
+  contentHidden?: boolean;
   change?: ChangeRequestCopy;
   decidedBy?: string;
   decidedAt?: string;

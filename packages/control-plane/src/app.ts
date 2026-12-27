@@ -207,6 +207,7 @@ import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetO
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
+import { heldApprovalView, isAnotherPerson, listedRun, mayListRunError, openedRun, openRunContent, shownRun, type StoredRun } from './run-view.js';
 import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
 /**
@@ -2532,6 +2533,13 @@ async function handOff(
   const liveCandidate = activeRun(state, agent.id);
   let currentRun = liveCandidate && !isBackgroundRun(liveCandidate.trigger) ? liveCandidate : handoffTargets[0];
   if (currentRun) {
+    // GAP-521: once a second person speaks in a run, it is no longer one person's to read. Decided before the caller changes.
+    const sender = opts.requestedBy
+      ? ({ kind: 'identity' as const, provider: opts.requestedBy.provider, id: opts.requestedBy.id })
+      : ({ kind: 'principal' as const, actor: opts.caller?.actor ?? actor });
+    if (!(currentRun as StoredRun).sharedByPeople && isAnotherPerson(state, currentRun, sender)) {
+      currentRun = state.runs.update(currentRun.runId, { sharedByPeople: true } as Partial<StoredRun>);
+    }
     if (currentRun.input === undefined) currentRun.input = payload;
     // A verified speaker change on a warm run: this turn's caller is authoritative for
     // the run record too, so later access and tools do not keep the previous speaker.
@@ -3733,6 +3741,7 @@ export function visibleApprovals(state: FactoryState, reader: Principal, all: Ap
   return all.map((raw) => {
     // CF4: the code ties a channel reply to an approval; it is the ingress's, never listed.
     const a: Approval = raw.ask ? { ...raw, ask: { ...raw.ask, code: '' } } : raw;
+    if (a.kind === 'held') return heldApprovalView(state, reader, a) as Approval;
     if (a.kind !== 'change' || mayApproveChange(state, reader, a.agentId)) return a;
     // M6(1): a model access request is also the Factory Admins' to read (they decide it).
     if (isModelAccessChange(a) && canManageModels(state, reader)) return a;
@@ -4013,13 +4022,6 @@ function ledgerIndexOf(state: FactoryState): LedgerIndex {
   return index;
 }
 
-/** The run store keeps the key its result was posted with, so a retry is recognised after a restart. Never shown. */
-type KeyedRun = Run & { resultKey?: string };
-const withoutKey = (run: Run): Run => {
-  const { resultKey: _key, ...shown } = run as KeyedRun;
-  return shown;
-};
-
 /** The `Idempotency-Key` header: undefined when absent, null when malformed. */
 function idempotencyKeyOf(req: http.IncomingMessage): string | null | undefined {
   const raw = req.headers['idempotency-key'];
@@ -4037,7 +4039,7 @@ export async function authenticateRun(req: http.IncomingMessage, res: http.Serve
     runOf: (id) => state.runs.get(id),
     ended: (r) => isTerminal(r.state),
     // A timed-out run may still post its result, and a result sent again with its own key is acknowledged (GAP-520).
-    endedOk: (r) => isResultPost && (r.state === 'TIMED_OUT' || (typeof retryKey === 'string' && (r as KeyedRun).resultKey === retryKey)),
+    endedOk: (r) => isResultPost && (r.state === 'TIMED_OUT' || (typeof retryKey === 'string' && (r as StoredRun).resultKey === retryKey)),
   });
   if (verdict.kind !== 'ok') {
     json(res, 401, { error: 'invalid_run_token' });
@@ -4528,8 +4530,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   }
 
   if (path === '/api/v1/triage' && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'triage.read'))) return;
-    const incidents = incidentsFromRuns(state.runs.list({}));
+    const reader = await requirePrivilege(req, res, state, 'triage.read');
+    if (!reader) return;
+    // An error's text is the agent's own words, so it follows the run it came from (GAP-521).
+    const incidents = state.runs.list({}).flatMap((r) =>
+      incidentsFromRuns([r]).map((i) => (mayListRunError(state, reader, r) ? i : { ...i, message: 'Run terminated with failure state', contentHidden: true })),
+    );
     json(res, 200, incidents);
     return;
   }
@@ -5118,8 +5124,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const resultKey = idempotencyKeyOf(req);
     if (resultKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
     // Read again after the body: a copy of this request may have ended the run meanwhile.
-    const now = state.runs.get(run.runId) as KeyedRun | undefined;
-    if (resultKey && now?.resultKey === resultKey && isTerminal(now.state)) return json(res, 200, withoutKey(now));
+    const now = state.runs.get(run.runId) as StoredRun | undefined;
+    if (resultKey && now?.resultKey === resultKey && isTerminal(now.state)) return json(res, 200, shownRun(now));
     if (body.status !== 'succeeded' && body.status !== 'failed') {
       json(res, 400, { error: 'status must be succeeded or failed' });
       return;
@@ -5160,14 +5166,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         }
       }
     }
-    if (resultKey) state.runs.update(run.runId, { resultKey } as Partial<Run>);
+    if (resultKey) state.runs.update(run.runId, { resultKey } as Partial<StoredRun>);
     const done = await finishRun(state, run.runId, body.status === 'succeeded' ? 'DONE' : 'FAILED', {
       actor: `run:${run.agentId}`,
       result: output,
       ...(typeof body.error === 'string' ? { error: redactSecrets(body.error, state.secretValues) } : {}),
     });
     await settleRun(state, done);
-    json(res, 200, withoutKey(done));
+    json(res, 200, shownRun(done));
     return;
   }
 
@@ -5424,32 +5430,40 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
+  // AM5 (GAP-521): the read privilege shows that a run happened; what was said in it follows `run-view.ts`.
   if (path === '/api/v1/runs' && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const reader = await requirePrivilege(req, res, state, 'runs.read');
+    if (!reader) return;
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const runs = state.runs.list({ agentId: url.searchParams.get('agent'), active: url.searchParams.get('active') === 'true' });
     const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, parseInt(url.searchParams.get('limit')!, 10) || 50)) : undefined;
     const offset = url.searchParams.has('offset') ? Math.max(0, parseInt(url.searchParams.get('offset')!, 10) || 0) : 0;
     const paged = limit !== undefined ? runs.slice(offset, offset + limit) : runs;
-    json(res, 200, paged.map(withoutKey));
+    json(res, 200, paged.map((r) => listedRun(state, reader, r)));
     return;
   }
 
   const runGet = path.match(/^\/api\/v1\/runs\/([^/]+)$/);
   if (runGet && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const reader = await requirePrivilege(req, res, state, 'runs.read');
+    if (!reader) return;
     const run = state.runs.get(runGet[1]);
-    json(res, run ? 200 : 404, run ? withoutKey(run) : { error: 'not_found' });
+    json(res, run ? 200 : 404, run ? openedRun(state, reader, run) : { error: 'not_found' });
     return;
   }
 
   const runLogs = path.match(/^\/api\/v1\/runs\/([^/]+)\/logs$/);
   if (runLogs && req.method === 'GET') {
     // Same runs.read gate as get_run, before the lookup, so an unsigned caller gets 401.
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const viewer = await requirePrivilege(req, res, state, 'runs.read');
+    if (!viewer) return;
     const run = state.runs.get(runLogs[1]);
     if (!run) {
       json(res, 404, { error: 'not_found' });
+      return;
+    }
+    if (!openRunContent(state, viewer, run)) {
+      json(res, 403, { error: 'run_content_private', message: "Only the person who asked, the agent's owners and admins can read this run's log." });
       return;
     }
     if (!run.taskHandle) {
@@ -5503,7 +5517,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'not_found' });
       return;
     }
-    json(res, 200, withoutKey(await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor })));
+    json(res, 200, listedRun(state, principal, await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor })));
     return;
   }
 
