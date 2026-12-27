@@ -66,7 +66,7 @@ locals {
   }
   otel_env = [{ name = "OTEL_EXPORTER_OTLP_ENDPOINT", value = "http://localhost:4318" }]
 
-  secret = { for k in local.generated : k => aws_secretsmanager_secret.generated[k].arn }
+  secret = local.platform_key_arn
 
   agent_task_map = join(",", [for id, _ in local.agent_images : "${id}:${local.name}-agent-${id}"])
 }

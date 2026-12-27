@@ -115,4 +115,11 @@ describe('AWS foundation: every install tier', () => {
     assert.deepEqual([...all.matchAll(/resource "aws_ecr_lifecycle_policy" "([^"]+)"/g)].map((m) => m[1]), ['dynamic_agents']);
     assert.doesNotMatch(block(all, 'aws_ecr_lifecycle_policy', 'dynamic_agents'), /imageCountMoreThan|"any"|"tagged"/);
   });
+  it('K7: the landing zone holds no key value, and an upgrade leaves the existing secrets in place (GAP-486)', () => {
+    assert.doesNotMatch(all, /secret_string|resource "random_password"|resource "aws_secretsmanager_secret/);
+    for (const r of ['random_password.generated', 'aws_secretsmanager_secret_version.generated', 'aws_secretsmanager_secret.generated']) {
+      assert.match(all, new RegExp(`removed \\{\\s*from = ${r.replace(/\./g, '\\.')}\\s*lifecycle \\{\\s*destroy = false`), r);
+    }
+    assert.doesNotMatch(all, /data "aws_secretsmanager_secret_version"/, 'reading a value would put it in the state');
+  });
 });

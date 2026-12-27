@@ -96,6 +96,16 @@ A deploy is the same kind of outage: the old task stops before the new one start
 - **Behind the Cloudflare tunnel** there is no load balancer, so there is no server-error alarm yet.
 - **The outbound host** (`dual_homed`) is recovered when its hardware fails, rebooted when its system hangs, and patched weekly (`egress_host_patch_schedule`, default Sunday 03:00 UTC). A patch that needs a reboot stops outbound traffic for a few minutes. The first upgrade to this layout replaces the host once, with the same short stop.
 
+### Platform keys (K7)
+
+`FACTORY_TOKEN`, `GATEKEEPER_INGRESS_TOKEN`, `FACTORY_RUN_TOKEN_KEY`, `FACTORY_CALLBACK_SIGNING_KEY` and `ECHO_WEBHOOK_SECRET` (the example agent's) live under `factory/<environment>/` in Secrets Manager. Terraform never makes them or holds their values.
+
+- **With the installer**, nothing to do: it creates the missing ones before the apply and passes their ARNs.
+- **With Terraform alone**, create them once before the first apply, with the account's credentials: `node packages/installer/src/service-keys.mjs create --environment prod`. The module then finds them by name.
+- **Upgrading an install where Terraform made them.** The apply drops them from the state and leaves the secrets as they are, so nothing changes for a running factory. Older versions of the state still hold the old values, so rotate afterwards.
+- **Rotating:** `node packages/installer/src/service-keys.mjs rotate --environment prod --yes`, or one key with `--key <NAME>`. It gives each key a new value and restarts the services that read it. A new run-token key ends every live run, and the control plane is unavailable for a minute or two, so pick a quiet time.
+- **Left over:** `GATEKEEPER_INGRESS_OPERATOR_TOKEN` and `GATEKEEPER_EGRESS_TOKEN` from older installs are read by nothing. Delete them in Secrets Manager when you rotate.
+
 ### `dual_homed` pins egress to AZ 0
 
 In `dual_homed`, the egress host, its two interfaces, its EIP and the gatekeeper-egress task all sit in AZ 0, and every service subnet's default route goes through that host. The gatekeeper-egress task is pinned to `service[0]` in this mode whatever `az_count` is.

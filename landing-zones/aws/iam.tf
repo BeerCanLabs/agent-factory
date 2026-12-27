@@ -89,8 +89,9 @@ resource "aws_iam_role_policy_attachment" "addon_execution" {
 
 locals {
   # P3 (GAP-482): the platform's own secrets, by name (`-??????` is the suffix AWS appends to a secret's ARN).
-  # ECHO_WEBHOOK_SECRET is left out: this module makes it for the example agent, which declares and receives it.
-  platform_secret_names = concat(tolist(setsubtract(local.generated, ["ECHO_WEBHOOK_SECRET"])), ["BREAK_GLASS_KEY", "SETUP_CODE_DIGEST", "CLOUDFLARE_TUNNEL_TOKEN", "FACTORY_AS_SIGNING_KEY", "FACTORY_TOKENS"])
+  # ECHO_WEBHOOK_SECRET is left out: it is made for the example agent, which declares and receives it.
+  # GATEKEEPER_INGRESS_OPERATOR_TOKEN and GATEKEEPER_EGRESS_TOKEN are left over in older installs; nothing uses them.
+  platform_secret_names = concat(tolist(setsubtract(local.platform_keys, ["ECHO_WEBHOOK_SECRET"])), ["GATEKEEPER_INGRESS_OPERATOR_TOKEN", "GATEKEEPER_EGRESS_TOKEN", "BREAK_GLASS_KEY", "SETUP_CODE_DIGEST", "CLOUDFLARE_TUNNEL_TOKEN", "FACTORY_AS_SIGNING_KEY", "FACTORY_TOKENS"])
   # The operator-named platform secrets, which may live outside the factory prefix.
   platform_named_secret_arns = distinct(compact([var.agent_source_token_secret_arn, var.buzz_invite_code_secret_arn, var.cloudflare_tunnel_token_secret_arn]))
   # Never readable by an agent's or add-on's start-up identity, nor by the gatekeeper-egress.

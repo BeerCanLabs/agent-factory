@@ -21,7 +21,7 @@ output "ledger_worm_bucket" {
 
 output "admin_token_secret" {
   description = "Break-glass admin bearer secret name in AWS Secrets Manager."
-  value       = aws_secretsmanager_secret.generated["FACTORY_TOKEN"].name
+  value       = "factory/${var.environment}/FACTORY_TOKEN"
 }
 
 output "provider_secrets" {

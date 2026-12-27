@@ -177,6 +177,10 @@ export function planOnlyAwsImage(rec, key) {
 export const SERVICE_KEY_NAMES = ['GATEKEEPER_INGRESS', 'GATEKEEPER_EGRESS'];
 export const serviceKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/FACTORY_KEY_${k}`;
 
+/** K7: the platform's own keys. The installer makes them before the apply; the landing zone gets only their ARNs. */
+export const PLATFORM_KEY_NAMES = ['FACTORY_TOKEN', 'GATEKEEPER_INGRESS_TOKEN', 'FACTORY_RUN_TOKEN_KEY', 'FACTORY_CALLBACK_SIGNING_KEY', 'ECHO_WEBHOOK_SECRET'];
+export const platformKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/${k}`;
+
 /**
  * Gap 2: who owns the gatekeepers' service-key secrets. Decided once and kept in the record (aws.service_keys):
  * - `existing`: both secrets already exist (an S8-imported deployment). The landing zone looks them up by name and
@@ -233,6 +237,9 @@ export function toTfvars(rec, { planOnly = false } = {}) {
     const missing = SERVICE_KEY_NAMES.filter((k) => !v.service_key_secret_arns[k]);
     if (missing.length) throw new Error(`service keys ${missing.join(', ')} are not created yet; run factory install`);
   }
+  // K7: ARNs only. A record from before the installer made these names none, and the landing zone looks them up by name.
+  const platformKeys = Object.fromEntries(PLATFORM_KEY_NAMES.map((k) => [k, rec.secrets?.[k] || (planOnly ? `arn:aws:secretsmanager:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:secret:${platformKeySecretName(rec, k)}-planonly` : undefined)]));
+  if (rec.cloud !== 'gcp' && Object.values(platformKeys).every(Boolean)) v.platform_key_secret_arns = platformKeys;
   set('access_team_domain', id.access_team_domain);
   set('access_aud', id.access_aud);
   set('factory_public_base_url', id.public_base_url || `https://${n.api_hostname}`);

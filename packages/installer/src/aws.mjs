@@ -34,6 +34,14 @@ export function ensureStateBucket(rec) {
   aws(rec, args);
   aws(rec, ['s3api', 'put-bucket-versioning', '--bucket', b, '--versioning-configuration', 'Status=Enabled']);
   aws(rec, ['s3api', 'put-public-access-block', '--bucket', b, '--public-access-block-configuration', 'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true']);
+  aws(rec, ['s3api', 'put-bucket-policy', '--bucket', b, '--policy', JSON.stringify({
+    Version: '2012-10-17',
+    Statement: [{ Sid: 'EncryptedConnectionsOnly', Effect: 'Deny', Principal: '*', Action: 's3:*', Resource: [`arn:aws:s3:::${b}`, `arn:aws:s3:::${b}/*`], Condition: { Bool: { 'aws:SecureTransport': 'false' } } }],
+  })]);
+  // Old state versions undo a bad apply: 90 days, and the newest 20 always.
+  aws(rec, ['s3api', 'put-bucket-lifecycle-configuration', '--bucket', b, '--lifecycle-configuration', JSON.stringify({
+    Rules: [{ ID: 'old-state-versions', Status: 'Enabled', Filter: {}, NoncurrentVersionExpiration: { NoncurrentDays: 90, NewerNoncurrentVersions: 20 } }],
+  })]);
   return b;
 }
 

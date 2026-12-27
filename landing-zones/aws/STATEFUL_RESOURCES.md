@@ -13,7 +13,7 @@ They carry `prevent_destroy` (or live outside the module), `factory plan` fails 
 | `aws_s3_bucket.skill_packages`, `aws_s3_bucket.data_exports` | skill packages, exports | `prevent_destroy`, versioned |
 | `aws_ecr_repository.repo`, `aws_ecr_repository.dynamic_agents` | platform and agent images | `prevent_destroy` |
 | Secrets Manager `factory/<env>/*` | provider keys, app credentials (GitHub Apps, Discord, Buzz), service keys | created outside the module; read by name only |
-| `agent-factory-tfstate-<account>` | Terraform state | outside the module; versioned |
+| `agent-factory-tfstate-<account>` | Terraform state | outside the module; versioned; old versions kept 90 days, the newest 20 always |
 | Deployment-specific DynamoDB tables / buckets | e.g. add-on data | outside the module |
 
 ## Existing-VPC mode is greenfield only

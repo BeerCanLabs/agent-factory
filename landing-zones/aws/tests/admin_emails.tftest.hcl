@@ -109,9 +109,8 @@ override_resource {
   values          = { arn = "arn:aws:iam::123456789012:role/example" }
 }
 
-override_resource {
-  target          = aws_secretsmanager_secret.generated
-  override_during = plan
+override_data {
+  target          = data.aws_secretsmanager_secret.platform_key
   values          = { arn = "arn:aws:secretsmanager:us-example-1:123456789012:secret:example" }
 }
 
