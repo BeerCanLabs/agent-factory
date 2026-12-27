@@ -179,6 +179,13 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = join(",", compact(concat(local.lb_hosts, [local.control_plane_host, local.perimeter_on ? local.agent_control_plane_host : ""])))
       }
       env {
+        # How many addresses the proxies in front append to X-Forwarded-For: the load balancer adds the caller's and its
+        # own, and Cloudflare, when it is the only way in, adds one before them. Too high a number would trust an address
+        # the caller wrote. From Google's documentation; not yet seen on a live request.
+        name  = "FACTORY_TRUSTED_PROXY_COUNT"
+        value = var.ingress_mode == "cloudflare" ? "3" : "2"
+      }
+      env {
         # Webhook wake path: gatekeeper-ingress is internal only; third-party hooks arrive at api./api/v1/hooks/* and
         # the control plane forwards them here (raw body + signature headers; gatekeeper-ingress verifies).
         name  = "GATEKEEPER_INGRESS_URL"

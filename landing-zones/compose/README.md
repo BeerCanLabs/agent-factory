@@ -9,7 +9,7 @@ source .env && curl -H "Authorization: Bearer $FACTORY_LOCAL_ADMIN_TOKEN" localh
 
 Requires Docker Engine 26+ (volume subpaths). Fill `../docker-secrets.env` with provider keys and `gatekeeper-egress.json` `prices` (USD per million tokens) before agents can call models: unpriced models are refused. Give an agent egress with `PUT /api/v1/agents/<id>/policy {"routes":["anthropic"]}`.
 
-**Tokens.** None is built in. `generate-tokens.sh` writes them to `.env`, which git ignores and only you can read; without them Compose refuses to start. An existing setup needs the script once, then `docker compose up -d`: sessions signed with the old tokens end. The control plane listens on `127.0.0.1` only.
+**Tokens.** None is built in. `generate-tokens.sh` writes them to `.env`, which git ignores and only you can read; without them Compose refuses to start. An existing setup needs the script once, then `docker compose up -d`: sessions signed with the old tokens end. The control plane listens on `127.0.0.1` only. If you put a proxy of your own in front, set `FACTORY_LOCAL_TRUSTED_PROXY_COUNT=1` in `.env`.
 
 **Private systems.** Agents reach a private system (one on your network rather than the internet) only when you name it in `.env`: `FACTORY_LOCAL_PRIVATE_HOSTS=crm.corp.example.com,db.corp.example.com:8443`. The list is empty by default.
 

@@ -55,6 +55,8 @@ services:
       FACTORY_AS_SIGNING_KEY: ${FACTORY_LOCAL_AS_SIGNING_KEY:?run landing-zones/compose/generate-tokens.sh first}
       FACTORY_CALLBACK_SIGNING_KEY: ${FACTORY_LOCAL_CALLBACK_SIGNING_KEY:?run landing-zones/compose/generate-tokens.sh first}
       FACTORY_PUBLIC_URL: http://control-plane:8088
+      # Proxies of your own in front of 127.0.0.1:8088. Too high a number trusts an address the caller wrote.
+      FACTORY_TRUSTED_PROXY_COUNT: ${FACTORY_LOCAL_TRUSTED_PROXY_COUNT:-0}
       FACTORY_GATEKEEPER_EGRESS_URL: http://gatekeeper-egress:8081
       FACTORY_GATEKEEPER_EGRESS_TOKEN: ${FACTORY_LOCAL_GATEKEEPER_EGRESS_KEY:?run landing-zones/compose/generate-tokens.sh first}
       FACTORY_LEDGER_PATH: /data/ledger.jsonl

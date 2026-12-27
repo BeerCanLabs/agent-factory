@@ -163,6 +163,15 @@ describe('E3 the gatekeeper-egress is given time to write its last rows (GAP-472
   });
 });
 
+describe('A2 the control plane counts the proxies in front of it (GAP-523)', () => {
+  it('Google Cloud: the load balancer adds two addresses, and Cloudflare in front adds one more', () => {
+    assert.match(resource('google_cloud_run_v2_service', 'control_plane'), /name\s*=\s*"FACTORY_TRUSTED_PROXY_COUNT"\s*value\s*=\s*var\.ingress_mode == "cloudflare" \? "3" : "2"/);
+  });
+  it('Compose: nothing is in front unless the operator says so', () => {
+    assert.match(read('landing-zones/compose/docker-compose.yml'), /FACTORY_TRUSTED_PROXY_COUNT: \$\{FACTORY_LOCAL_TRUSTED_PROXY_COUNT:-0\}/);
+  });
+});
+
 describe('E6 Google Cloud agents reach only this factory (GAP-493)', () => {
   it('with a perimeter, agents get the restricted range and lose the general one', () => {
     assert.match(resource('google_compute_firewall', 'agents_allow_google_apis'), /destination_ranges\s*=\s*\[local\.agent_api_range\]/);
