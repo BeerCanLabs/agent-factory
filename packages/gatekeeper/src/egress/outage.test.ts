@@ -21,6 +21,9 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
   let cp: http.Server;
   let cpPort = 0;
   let upstream: http.Server;
+  /** Calls the provider has received, and what its answers wait for. */
+  let received = 0;
+  let answer: Promise<void> = Promise.resolve();
   let child: ChildProcess;
   let port = 0;
   let dir = '';
@@ -50,7 +53,8 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
     upstream = http.createServer((q, r) => {
       q.resume();
       q.on('end', async () => {
-        await sleep(400);
+        received++;
+        await answer;
         r.setHeader('content-type', 'application/json');
         r.end(JSON.stringify({ model: 'm1', usage: { input_tokens: 10, output_tokens: 1 } }));
       });
@@ -91,10 +95,16 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
     assert.equal((await call()).status, 200);
     await sleep(50);
     stored.clear();
+    received = 0;
+    let release!: () => void;
+    answer = new Promise((r) => (release = r));
     const running = Array.from({ length: 20 }, call);
-    await sleep(150);
+    // Every call is with the provider before the control plane goes away, however slow this machine is.
+    for (let i = 0; i < 400 && received < 20; i++) await sleep(50);
+    assert.equal(received, 20);
     cp.closeAllConnections();
     await new Promise<void>((r) => cp.close(() => r()));
+    release();
     assert.deepEqual((await Promise.all(running)).map((r) => r.status), Array(20).fill(200), 'running calls finish');
     await sleep(100);
     const refused = await call();
