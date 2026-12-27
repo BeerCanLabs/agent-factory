@@ -267,16 +267,19 @@ resource "google_service_account" "agent" {
   display_name = "Factory Agent: ${each.key}"
 }
 
-resource "google_storage_bucket_iam_member" "agent_mind_access" {
-  for_each = var.agents
-  bucket   = google_storage_bucket.mind.name
-  role     = "roles/storage.objectAdmin"
-  member   = "serviceAccount:${google_service_account.agent[each.key].email}"
-  condition {
-    title       = "own-mind-prefix-only"
-    description = "Agent can only access its own mind prefix"
-    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.mind.name}/objects/${each.key}/\")"
-  }
+resource "google_storage_managed_folder" "agent_mind" {
+  for_each      = var.agents
+  bucket        = google_storage_bucket.mind.name
+  name          = "${each.key}/"
+  force_destroy = true
+}
+
+resource "google_storage_managed_folder_iam_member" "agent_mind_access" {
+  for_each       = var.agents
+  bucket         = google_storage_bucket.mind.name
+  managed_folder = google_storage_managed_folder.agent_mind[each.key].name
+  role           = "roles/storage.objectAdmin"
+  member         = "serviceAccount:${google_service_account.agent[each.key].email}"
 }
 
 resource "google_secret_manager_secret_iam_member" "agent_secrets" {

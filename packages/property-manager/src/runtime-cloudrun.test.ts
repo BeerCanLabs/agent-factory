@@ -221,7 +221,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     assert.equal(discordSecret?.valueSource?.secretKeyRef?.secret, 'factory-prod-DISCORD_BOT_TOKEN');
   });
 
-  it('provisions agent SA with idempotent GCS condition binding and S1 secret filtering', async () => {
+  it('provisions agent SA with idempotent GCS Managed Folder IAM binding and S1 secret filtering', async () => {
     process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
     process.env.FACTORY_MIND_BUCKET = 'factory-prod-mind-bcl-factory';
     process.env.FACTORY_SECRETS_GCP_PREFIX = 'factory-prod-';
@@ -232,14 +232,18 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
       client: {
         async request(req) {
           requests.push(req);
-          if (req.url.endsWith('/iam') && req.method === 'GET') {
+          if (req.url.endsWith('/managedFolders') && req.method === 'POST') {
+            const err = new Error('exists') as Error & { code?: number };
+            err.code = 409;
+            throw err;
+          }
+          if (req.url.endsWith('/managedFolders/donna%2F/iam') && req.method === 'GET') {
             return {
               data: {
                 bindings: [
                   {
                     role: 'roles/storage.objectAdmin',
                     members: ['serviceAccount:factory-agent-donna@bcl-factory.iam.gserviceaccount.com'],
-                    condition: { title: 'own-mind-prefix-donna' },
                   },
                 ],
               },
@@ -253,8 +257,10 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
       },
     });
     assert.equal(saEmail, 'factory-agent-donna@bcl-factory.iam.gserviceaccount.com');
-    const iamPut = requests.find((r) => r.url.endsWith('/iam') && r.method === 'PUT');
-    assert.equal(iamPut?.data.bindings.length, 1, 'idempotent condition binding on redeploy');
+    assert.ok(requests.some((r) => r.url.endsWith('/managedFolders') && r.method === 'POST' && (r.data as any)?.name === 'donna/'));
+    const mfGet = requests.find((r) => r.url.endsWith('/managedFolders/donna%2F/iam') && r.method === 'GET');
+    assert.ok(mfGet, 'reads managed folder IAM policy');
+    assert.equal(requests.some((r) => r.url.endsWith('/managedFolders/donna%2F/iam') && r.method === 'PUT'), false, 'idempotent when already bound');
     const secretPost = requests.filter((r) => r.url.endsWith(':setIamPolicy'));
     assert.equal(secretPost.length, 1);
     assert.ok(secretPost[0].url.includes('secrets/factory-prod-DISCORD_BOT_TOKEN'));

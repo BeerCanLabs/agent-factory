@@ -79,7 +79,7 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
     }
   });
 
-  it('provisionAgentServiceAccount skips mind bucket binding when memory is false and deleteAgentServiceAccount cleans up', async () => {
+  it('provisionAgentServiceAccount skips mind binding when memory is false and deleteAgentServiceAccount cleans up Managed Folder and legacy IAM', async () => {
     const saved = { ...process.env };
     process.env.FACTORY_GCP_PROJECT = 'acme-proj';
     process.env.FACTORY_MIND_BUCKET = 'mind-bkt';
@@ -95,10 +95,11 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
         },
       };
       await provisionAgentServiceAccount('juror', [], { client, memory: false });
-      assert.ok(!calls.some((c) => c.endsWith('/iam')));
-      const deleted = await deleteAgentServiceAccount('juror', { client });
+      assert.ok(!calls.some((c) => c.endsWith('/iam') || c.includes('/managedFolders')));
+      const deleted = await deleteAgentServiceAccount('juror', { client, memoryPrefix: 'juror' });
       assert.deepEqual(deleted, ['factory-agent-juror@acme-proj.iam.gserviceaccount.com']);
-      assert.ok(calls.some((c) => c.startsWith('PUT ') && c.endsWith('/iam')));
+      assert.ok(calls.some((c) => c.startsWith('PUT ') && c.endsWith('/managedFolders/juror%2F/iam')));
+      assert.ok(calls.some((c) => c.startsWith('PUT ') && c.endsWith('/b/mind-bkt/iam')));
       assert.ok(calls.some((c) => c.startsWith('DELETE ') && c.includes('serviceAccounts/')));
     } finally {
       process.env = saved;
