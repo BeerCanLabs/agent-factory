@@ -312,7 +312,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       ], rec.network.egress_mode || 'dual_homed');
     } else if (action === 'vpc_endpoints_mode' && rec.cloud !== 'gcp') {
       rec.tier_overrides.vpc_endpoints_mode = await prompt.select('Private interface endpoints', [
-        { value: 'off', label: 'off' },
+        { value: 'minimal', label: 'minimal (what agents need to start)' },
         { value: 'all', label: 'all' },
       ], resolveAwsKnobs(rec).vpc_endpoints_mode);
     } else if (action === 'observability') {

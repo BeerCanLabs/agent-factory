@@ -96,3 +96,9 @@ test('cost screen prints the disclaimer once and hides resolved knobs by default
   assert.doesNotMatch(screen, /Resolved knobs:/);
   assert.match(screen, /\$159\.83/);
 });
+
+test('the endpoint choice offers only values the tier settings know, with the current one among them', () => {
+  const src = readFileSync(new URL('../src/index.mjs', import.meta.url), 'utf8');
+  const menu = src.slice(src.indexOf("prompt.select('Private interface endpoints'")).split('], ')[0];
+  assert.deepEqual([...menu.matchAll(/value: '([^']+)'/g)].map((m) => m[1]), ['minimal', 'all']);
+});
