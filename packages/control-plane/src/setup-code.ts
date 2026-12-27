@@ -88,9 +88,7 @@ export const setupCodeConsumedAction = (digest: { issueId: string }) => `SETUP_C
 
 /** Whether this code was already used, by a setup claim (#940) or by the installer's bootstrap call (#865). */
 export function setupCodeConsumed(state: FactoryState, digest: { issueId: string; sha256: string }): boolean {
-  const claimed = setupCodeConsumedAction(digest);
-  const bootstrapped = `BOOTSTRAP_TOKEN_CONSUMED:${digest.sha256.slice(0, 16)}`;
-  return state.ledger.query().some((e) => e.action === claimed || e.action === bootstrapped);
+  return state.ledger.seen(setupCodeConsumedAction(digest)) || state.ledger.seen(`BOOTSTRAP_TOKEN_CONSUMED:${digest.sha256.slice(0, 16)}`);
 }
 
 /**

@@ -3,11 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import http from 'node:http';
 import net from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FileLedger } from '@beercanlabs/factory-ledger';
 
 const ENTRY = fileURLToPath(new URL('./index.ts', import.meta.url));
 const AGENTS = fileURLToPath(new URL('../test-fixtures/agents', import.meta.url));
@@ -92,6 +96,249 @@ describe('R1 the state directory of a running control plane', () => {
       assert.ok(existsSync(join(split, 'ledger.jsonl')));
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('LG3 limits survive a ledger recovery at start', () => {
+  const llm = (l: FileLedger, usd: number) => l.append({ timestamp: new Date().toISOString(), agentId: 'echo-agent', type: 'llm', model: 'm', costUsd: usd });
+  const budget = (dir: string) => (mkdirSync(join(dir, 'policies'), { recursive: true }), writeFileSync(join(dir, 'policies', 'echo-agent.json'), JSON.stringify({ budgetUsd: { perDay: 10, perMonth: 10 } })));
+  const rows = (dir: string) => readFileSync(join(dir, 'ledger.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, any>);
+  const echo = async (b: Booted) => ((await b.get('/api/v1/agents')).body as Array<Record<string, any>>).find((a) => a.id === 'echo-agent')!;
+
+  it('damage at 90% of budget: spend is still 90% on this start and the next, and the recovery row says so', async () => {
+    const dir = tempDir();
+    try {
+      const l = new FileLedger(join(dir, 'ledger.jsonl'));
+      for (let i = 0; i < 9; i++) llm(l, 1);
+      appendFileSync(join(dir, 'ledger.jsonl'), '{"torn":');
+      budget(dir);
+      for (const start of [1, 2]) {
+        const b = await boot(dir);
+        assert.equal(await b.listening, true, b.log());
+        const spend = (await b.get('/api/v1/spend')).body;
+        assert.equal(spend.agents['echo-agent'].month.usd, 9, `start ${start}`);
+        assert.notEqual((await echo(b)).state, 'PAUSED');
+        await b.stop();
+      }
+      const first = rows(dir)[0];
+      assert.equal(first.action, 'LEDGER_RECOVERY');
+      assert.deepEqual(first.carried.agents, { 'echo-agent': { dayUsd: 9, monthUsd: 9 } });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('an archive that cannot be verified: the agent with a budget starts paused with the reason, and stays resumed once resumed', async () => {
+    const dir = tempDir();
+    try {
+      const l = new FileLedger(join(dir, 'ledger.jsonl'));
+      llm(l, 1);
+      writeFileSync(join(dir, 'ledger.jsonl'), 'not a row\nnor this\n');
+      budget(dir);
+      let b = await boot(dir);
+      assert.equal(await b.listening, true, b.log());
+      const agent = await echo(b);
+      assert.equal(agent.state, 'PAUSED');
+      assert.equal(agent.pausedBy, 'recovery');
+      assert.equal((await b.send('POST', '/api/v1/agents/echo-agent/resume', {})).status, 200);
+      await b.stop();
+      b = await boot(dir);
+      assert.equal(await b.listening, true, b.log());
+      assert.notEqual((await echo(b)).state, 'PAUSED');
+      await b.stop();
+      assert.equal(rows(dir).filter((r) => r.action === 'LIMITS_NOT_RESTORED').length, 1);
+      assert.equal(rows(dir).find((r) => r.action === 'LIMITS_NOT_RESTORED')!.reason, 'spend_not_verified');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** Just enough of the Cloud Storage JSON API for the lease and the checkpoints: generations and their preconditions. */
+async function fakeStorage() {
+  const objects = new Map<string, { body: string; generation: number; updated: string }>();
+  let generation = 0;
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://storage');
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const reply = (status: number, body: unknown = {}) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      if (req.method === 'POST') {
+        const key = `${u.pathname.split('/')[5]}/${u.searchParams.get('name')}`;
+        const want = u.searchParams.get('ifGenerationMatch');
+        if (want !== null && Number(want) !== (objects.get(key)?.generation ?? 0)) return reply(412);
+        objects.set(key, { body: Buffer.concat(chunks).toString(), generation: ++generation, updated: new Date().toISOString() });
+        return reply(200, { generation: String(generation) });
+      }
+      const [, , , , bucket, , name] = u.pathname.split('/');
+      if (!name) {
+        const prefix = `${bucket}/${u.searchParams.get('prefix') ?? ''}`;
+        return reply(200, { items: [...objects.keys()].filter((k) => k.startsWith(prefix)).map((k) => ({ name: k.slice(bucket.length + 1) })) });
+      }
+      const o = objects.get(`${bucket}/${decodeURIComponent(name)}`);
+      if (!o) return reply(404);
+      if (u.searchParams.get('alt') === 'media') return res.end(o.body);
+      return reply(200, { generation: String(o.generation), updated: o.updated });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`, objects, close: () => (server.closeAllConnections(), server.close()) };
+}
+
+describe('LG1 two instances that share no disk', () => {
+  const leaseEnv = (gcs: string, data: string, release: string) => ({
+    GCS_API_ENDPOINT: gcs, GOOGLE_OAUTH_ACCESS_TOKEN: randomUUID(), FACTORY_DATA_DIR: data, K_REVISION: release, FACTORY_LEDGER_LEASE_TTL_MS: '3000',
+    FACTORY_LEDGER_WORM_URI: 'gcs://worm/ledger', FACTORY_LEDGER_LEASE_URI: 'gcs://state/control/ledger.lease',
+  });
+
+  it('the old one ships its last rows and hands over; the new one continues the same chain; the old release waits if started again', async () => {
+    const root = tempDir();
+    const gcs = await fakeStorage();
+    const running: Booted[] = [];
+    const start = async (name: string, release: string) => {
+      mkdirSync(join(root, name));
+      const b = await boot(join(root, name), leaseEnv(gcs.url, join(root, 'data'), release));
+      running.push(b);
+      return b;
+    };
+    const chain = (name: string) => readFileSync(join(root, name, 'ledger.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { seq: number; hash: string; action?: string });
+    try {
+      const a = await start('a', 'r1');
+      assert.equal(await a.listening, true, a.log());
+      assert.equal((await a.send('POST', '/api/v1/agents/echo-agent/pause', {})).status, 200);
+      const b = await start('b', 'r2');
+      assert.equal(await b.listening, true, b.log());
+      const [old, now] = [chain('a'), chain('b')];
+      assert.ok(old.some((r) => r.action === 'PAUSE'), 'a row no checkpoint had shipped yet');
+      assert.deepEqual(now.slice(0, old.length).map((r) => r.hash), old.map((r) => r.hash), 'every row of the old instance is in the new one\'s chain');
+      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
+      await assert.rejects(a.get('/healthz'), 'the old instance takes no more requests');
+      assert.equal(a.child.exitCode, null, 'and stays, so the platform does not start its release again');
+      const size = chain('a').length;
+
+      const again = await start('c', 'r1');
+      await sleep(4000);
+      assert.match(again.log(), /this release handed over already/);
+      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true, 'the successor still serves');
+      assert.equal(chain('a').length, size, 'the old instance wrote nothing more');
+      assert.equal(await a.stop(), null, 'it still ends when told to');
+      await b.stop();
+      assert.equal(await again.listening, true, 'it takes the lease once it is free');
+    } finally {
+      for (const p of running) p.child.kill('SIGKILL');
+      gcs.close();
+      await sleep(700);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a holder whose lease was taken stops, and ships nothing', async () => {
+    const root = tempDir();
+    const gcs = await fakeStorage();
+    try {
+      mkdirSync(join(root, 'a'));
+      const a = await boot(join(root, 'a'), leaseEnv(gcs.url, join(root, 'data'), 'r1'));
+      assert.equal(await a.listening, true, a.log());
+      const shipped = () => [...gcs.objects.keys()].filter((k) => k.startsWith('worm/')).length;
+      const before = shipped();
+      gcs.objects.set('state/control/ledger.lease', { body: '{"holder":"other"}', generation: 999, updated: new Date().toISOString() });
+      assert.equal(await a.exited, 4);
+      assert.equal(shipped(), before);
+    } finally {
+      gcs.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('R3 schedules across a restart', () => {
+  it('a due minute missed while stopped is caught up once and ledgered; an old one is ledgered only', async () => {
+    const dir = tempDir();
+    try {
+      const ago = (m: number) => new Date(Math.floor(Date.now() / 60_000) * 60_000 - m * 60_000);
+      const cron = (d: Date) => `${d.getUTCMinutes()} ${d.getUTCHours()} * * *`;
+      const s = (id: string, due: Date) => ({ id, agentId: 'echo-agent', name: id, cron: cron(due), timezone: 'UTC', prompt: 'private words', enabled: true, createdAt: '2026-01-01T00:00:00.000Z' });
+      writeFileSync(join(dir, 'schedules.json'), JSON.stringify([s('recent', ago(5)), s('old', ago(60))]));
+      writeFileSync(join(dir, 'timekeeper.json'), JSON.stringify({ minute: ago(90).toISOString() }));
+      for (const start of [1, 2]) {
+        const b = await boot(dir);
+        assert.equal(await b.listening, true, b.log());
+        await sleep(300);
+        await b.stop();
+        const text = readFileSync(join(dir, 'ledger.jsonl'), 'utf8');
+        const rows = text.trim().split('\n').map((l) => JSON.parse(l) as Record<string, any>).filter((r) => r.agentId === 'echo-agent' && /^SCHEDULE_(CAUGHT_UP|MISSED)$/.test(r.action));
+        assert.deepEqual(rows.map((r) => [r.action, r.requestId, r.agentId, r.dueCount]).sort(), [
+          ['SCHEDULE_CAUGHT_UP', `recent@${ago(5).toISOString()}`, 'echo-agent', 1],
+          ['SCHEDULE_MISSED', `old@${ago(60).toISOString()}`, 'echo-agent', 1],
+        ].map((r) => (start === 1 ? r : [r[0], rows.find((x) => x.action === r[0])!.requestId, r[2], r[3]])), `start ${start}`);
+        assert.ok(!text.includes('private words'));
+      }
+      const runs = readdirSync(join(dir, 'runs')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, 'runs', n), 'utf8')) as Record<string, any>);
+      assert.equal(runs.filter((r) => r.agentId === 'echo-agent').length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('LG2 segments sealed while the control plane runs', () => {
+  it('seals at the row limit, checkpoints each segment under its own prefix, and the next start agrees', async () => {
+    const dir = tempDir();
+    try {
+      const env = { FACTORY_LEDGER_SEGMENT_ROWS: '30', FACTORY_LEDGER_CHECKPOINT_SECONDS: '1', FACTORY_LEDGER_WORM_URI: `file://${join(dir, 'worm')}`, FACTORY_CRON: '0' };
+      const l = new FileLedger(join(dir, 'ledger.jsonl'));
+      for (let i = 0; i < 10; i++) l.append({ timestamp: new Date().toISOString(), agentId: 'echo-agent', type: 'llm', costUsd: 0.5 });
+      const b = await boot(dir, env);
+      assert.equal(await b.listening, true, b.log());
+      for (let i = 0; i < 20; i++) await b.send('POST', `/api/v1/agents/echo-agent/${i % 2 ? 'resume' : 'pause'}`, {});
+      for (let i = 0; i < 100 && !b.log().includes('sealed as'); i++) await sleep(50);
+      assert.match(b.log(), /ledger segment 1 sealed as ledger\.segment-1\.archived\.jsonl; recording continues in segment 2/);
+      assert.equal((await b.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
+      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
+      await b.stop();
+      assert.ok(readdirSync(join(dir, 'worm', 'segment-2')).length > 0);
+      const again = await boot(dir, env);
+      assert.equal(await again.listening, true, again.log());
+      assert.equal((await again.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
+      const rows = (await again.get('/api/v1/ledger')).body as Array<{ seq: number }>;
+      assert.deepEqual(rows.map((r) => r.seq), rows.map((_, i) => i + 1), 'one chain, every row once');
+      await sleep(5500);
+      assert.doesNotMatch(again.log(), /does not verify/);
+      await again.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('settings read at start', () => {
+  it('keeps the cache prices in FACTORY_MODEL_CATALOG', async () => {
+    const dir = tempDir();
+    try {
+      const price = { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3, cacheWritePerMTok: 3.75 };
+      const b = await boot(dir, { FACTORY_MODEL_CATALOG: JSON.stringify({ m1: { provider: 'anthropic', id: 'm1', price }, m2: { provider: 'anthropic', id: 'm2', price: { inputPerMTok: 1, outputPerMTok: 2, cacheReadPerMTok: -1 } } }) });
+      assert.equal(await b.listening, true, b.log());
+      await b.stop();
+      const { models } = JSON.parse(readFileSync(join(dir, 'models', 'catalog.json'), 'utf8')) as { models: Record<string, { price: unknown }> };
+      assert.deepEqual(models.m1.price, price);
+      assert.deepEqual(models.m2.price, { inputPerMTok: 1, outputPerMTok: 2 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a default policy it refuses stops the start, naming the setting and the value', async () => {
+    const dir = tempDir();
+    try {
+      for (const [value, says] of [['{"hosts":"example.com"}', /FACTORY_DEFAULT_POLICY is refused: hosts .*\(hosts is "example\.com"\)/], ['{', /FACTORY_DEFAULT_POLICY is not JSON/]] as const) {
+        const b = await boot(dir, { FACTORY_DEFAULT_POLICY: value });
+        assert.equal(await b.listening, false);
+        assert.match(b.log(), says);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

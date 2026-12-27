@@ -462,6 +462,48 @@ describe('PrincipalStore & multi-email canonical principals (S1 #350)', () => {
     }
   });
 
+  it('a reload reads current.json and the version it names, one more when that changed, and everything again after a failed write', async () => {
+    const objects = new Map<string, string>();
+    const calls: string[] = [];
+    const opts = {
+      maxAttempts: 1, retryDelayMs: 0, getAccessToken: async () => 't', apiEndpoint: 'http://gcs',
+      fetch: (async (url: string, init?: RequestInit) => {
+        const u = new URL(url);
+        if (init?.method === 'POST') {
+          const name = u.searchParams.get('name')!;
+          calls.push(`put ${name}`);
+          if (u.searchParams.get('ifGenerationMatch') === '0' && objects.has(name)) return new Response('', { status: 412 });
+          objects.set(name, String(init.body));
+          return Response.json({});
+        }
+        const name = u.pathname.split('/o/')[1];
+        if (name === undefined) return calls.push('list'), Response.json({ items: [...objects.keys()].map((n) => ({ name: n })) });
+        calls.push(`get ${decodeURIComponent(name)}`);
+        const body = objects.get(decodeURIComponent(name));
+        return body === undefined ? new Response('', { status: 404 }) : new Response(body);
+      }) as unknown as typeof fetch,
+    };
+    const open = () => PrincipalStore.open(new GcsDocBackend<PrincipalsDoc>('gs://b/p', opts));
+    const during = async (fn: () => Promise<unknown>) => ((calls.length = 0), await fn(), [...calls]);
+    const ours = await open();
+    await ours.create({ id: 'user:ada', displayName: 'Ada', emails: ['ada@example.com'], by: 'user:admin' });
+    assert.deepEqual(await during(() => ours.reload()), ['get p/current.json', 'get p/1.json']);
+    const theirs = await open();
+    await theirs.create({ id: 'user:bob', displayName: 'Bob', emails: ['bob@example.com'], by: 'user:admin' });
+    assert.deepEqual(await during(() => ours.reload()), ['get p/current.json', 'get p/1.json', 'get p/2.json']);
+    assert.equal(ours.get('user:bob')?.displayName, 'Bob', 'a change made elsewhere is seen on the next reload');
+
+    objects.set('p/3.json', 'left by a write that never finished');
+    await assert.rejects(ours.addEmail('user:ada', 'ada2@example.com', 'user:admin'));
+    assert.ok((await during(() => ours.reload())).includes('list'));
+    await ours.addEmail('user:ada', 'ada2@example.com', 'user:admin');
+    assert.ok(objects.has('p/4.json'));
+
+    objects.set('p/current.json', '{');
+    await assert.rejects(ours.reload(), 'a damaged pointer still fails closed');
+    assert.equal(ours.healthy, false);
+  });
+
   it('R2 & R8: S3CliDocBackend uses O(1) s3api list-objects-v2 + get-object, retries transient errors, and fails closed', async () => {
     const bucketDir = mkdtempSync(join(tmpdir(), 'principals-s3-sim-'));
     const calls: string[][] = [];

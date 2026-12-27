@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import type { AgentRecord } from './catalog.js';
 
 /** Where a failed write is reported; a failed write never fails the request that caused it. */
@@ -14,12 +15,17 @@ export type SharedRuntimePin = {
   updatedBy?: string;
 };
 
+/** R2: replace a record whole, keeping its previous copy; a record that cannot be read is left as it is and this throws. */
+function write(path: string, value: unknown): void {
+  const file = new StateFile<unknown>(path);
+  file.read();
+  file.write(value);
+}
+
 export function saveSharedRuntime(registryDir: string | undefined, pin: SharedRuntimePin): void {
   if (!registryDir) return;
   try {
-    mkdirSync(registryDir, { recursive: true });
-    const file = join(registryDir, '_runtime.json');
-    writeFileSync(file, JSON.stringify(pin, null, 2), 'utf8');
+    write(join(registryDir, '_runtime.json'), pin);
   } catch (err) {
     console.warn(`[registrar] failed to persist shared runtime:`, err);
   }
@@ -27,16 +33,9 @@ export function saveSharedRuntime(registryDir: string | undefined, pin: SharedRu
 
 export function loadSharedRuntime(registryDir: string | undefined, env: NodeJS.ProcessEnv = process.env): SharedRuntimePin | undefined {
   if (registryDir) {
-    const file = join(registryDir, '_runtime.json');
-    if (existsSync(file)) {
-      try {
-        const parsed = JSON.parse(readFileSync(file, 'utf8')) as SharedRuntimePin;
-        if (parsed && typeof parsed === 'object' && typeof parsed.repo === 'string' && typeof parsed.commit === 'string' && typeof parsed.image === 'string') {
-          return parsed;
-        }
-      } catch (err) {
-        console.warn(`[registrar] failed to parse ${file}:`, err);
-      }
+    const parsed = new StateFile<SharedRuntimePin>(join(registryDir, '_runtime.json')).read();
+    if (parsed && typeof parsed === 'object' && typeof parsed.repo === 'string' && typeof parsed.commit === 'string' && typeof parsed.image === 'string') {
+      return parsed;
     }
   }
   const image = env.FACTORY_RUNTIME_IMAGE || env.FACTORY_AGENT_RUNTIME_IMAGE;
@@ -55,7 +54,8 @@ export function loadSharedRuntime(registryDir: string | undefined, env: NodeJS.P
  * The agent registry's records on disk: one `<dir>/<agentId>.json` per registered agent, written as
  * `JSON.stringify(agent, null, 2)` so a record survives a restart (and, being a registry record, wins over the static
  * catalog; `loadDynamicRegistry` reads them back). With no directory every method does nothing. A failed write is
- * handed to `warn` and does not throw.
+ * handed to `warn` and does not throw. A record is replaced whole and its previous copy kept; one that cannot be read is
+ * left as it is and not written over (R2).
  */
 export class AgentRegistry {
   constructor(
@@ -67,8 +67,7 @@ export class AgentRegistry {
   save(agent: AgentRecord): void {
     if (!this.dir) return;
     try {
-      mkdirSync(this.dir, { recursive: true });
-      writeFileSync(join(this.dir, `${agent.id}.json`), JSON.stringify(agent, null, 2), 'utf8');
+      write(join(this.dir, `${agent.id}.json`), agent);
     } catch (err) {
       this.warn(`failed to persist dynamic agent ${agent.id}:`, err);
     }
@@ -79,7 +78,7 @@ export class AgentRegistry {
     if (!this.dir) return;
     try {
       const filePath = join(this.dir, `${agent.id}.json`);
-      if (existsSync(filePath)) writeFileSync(filePath, JSON.stringify(agent, null, 2), 'utf8');
+      if (existsSync(filePath) || existsSync(`${filePath}.prev`)) write(filePath, agent);
     } catch (err) {
       this.warn(`failed to persist dynamic agent state ${agent.id}:`, err);
     }
@@ -90,7 +89,10 @@ export class AgentRegistry {
     if (!this.dir) return;
     try {
       const filePath = join(this.dir, `${agentId}.json`);
-      if (existsSync(filePath)) unlinkSync(filePath);
+      if (!existsSync(filePath) && !existsSync(`${filePath}.prev`)) return;
+      const file = new StateFile(filePath);
+      file.read();
+      file.remove();
     } catch (err) {
       this.warn(`failed to delete dynamic agent file ${agentId}:`, err);
     }
