@@ -7,9 +7,20 @@ export type ZonedTimeParts = {
   weekday: number;
 };
 
+/** A schedule is asked about once a minute, and after a gap about every minute of it: split its expression once. */
+const split = new Map<string, readonly string[]>();
+function fieldsOf(schedule: string): readonly string[] {
+  let fields = split.get(schedule);
+  if (!fields) {
+    if (split.size >= 1000) split.clear();
+    split.set(schedule, (fields = schedule.trim().split(/\s+/)));
+  }
+  return fields;
+}
+
 /** Minimal 5-field cron: star, comma, range, or star-slash-n on each field. */
 export function cronMatches(schedule: string, dateOrParts: Date | ZonedTimeParts = new Date()): boolean {
-  const parts = schedule.trim().split(/\s+/);
+  const parts = fieldsOf(schedule);
   if (parts.length !== 5) return false;
   const [minute, hour, day, month, weekday] = parts;
   const time = 'minute' in dateOrParts && 'hour' in dateOrParts
@@ -60,6 +71,23 @@ export function agentsDueForCron<T extends { id: string; triggers: ReadonlyArray
   return due;
 }
 
+/** What one schedule owes after a gap (R3). `at` is the latest minute it came due. */
+export type Owed = { outcome: 'on-time' | 'late' | 'missed'; at: Date; count: number };
+
+/**
+ * What a cron owes at the end of `minutes` (oldest first, the last one being now). Due now: on time, whatever came
+ * before. Else due within `limitMs`: late, to run once. Else due earlier in the gap: missed.
+ */
+export function owed(minutes: readonly Date[], limitMs: number, isDue: (minute: Date) => boolean): Owed | undefined {
+  const now = minutes.at(-1);
+  if (!now) return undefined;
+  const due = minutes.slice(0, -1).filter(isDue);
+  const latest = due.at(-1);
+  if (isDue(now)) return latest && now.getTime() - latest.getTime() <= limitMs ? { outcome: 'late', at: now, count: due.length + 1 } : { outcome: 'on-time', at: now, count: 1 };
+  if (!latest) return undefined;
+  return { outcome: now.getTime() - latest.getTime() <= limitMs ? 'late' : 'missed', at: latest, count: due.length };
+}
+
 export const DEFAULT_TIMEZONE = 'America/Los_Angeles';
 
 const WEEKDAYS: Record<string, number> = {
@@ -72,9 +100,11 @@ const WEEKDAYS: Record<string, number> = {
   Sat: 6,
 };
 
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
 export function getZonedTimeParts(date = new Date(), timeZone = 'America/Los_Angeles'): ZonedTimeParts {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
+    const formatter = formatters.get(timeZone) ?? new Intl.DateTimeFormat('en-US', {
       timeZone,
       hourCycle: 'h23',
       year: 'numeric',
@@ -84,6 +114,7 @@ export function getZonedTimeParts(date = new Date(), timeZone = 'America/Los_Ang
       minute: 'numeric',
       weekday: 'short',
     });
+    formatters.set(timeZone, formatter);
     const parts = formatter.formatToParts(date);
     const map: Record<string, string> = {};
     for (const p of parts) {

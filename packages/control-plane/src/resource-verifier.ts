@@ -95,6 +95,34 @@ async function acceptLegacyKey(state: FactoryState, req: http.IncomingMessage, r
   return true;
 }
 
+type Reloads = { running?: Promise<void>; next?: Promise<void> };
+const reloads = new WeakMap<FactoryState, Reloads>();
+
+/**
+ * Read the five sign-in stores side by side, once for every request waiting. A request never settles for a read that
+ * began before it arrived (that read may be older than a revocation the caller has already been told of), so those that
+ * arrive during a read share the next one. Rejects when any store does.
+ */
+function reloadAuthStores(state: FactoryState): Promise<void> {
+  const r = reloads.get(state) ?? {};
+  reloads.set(state, r);
+  const read = () => {
+    r.next = undefined;
+    const running: Promise<void> = Promise.allSettled([state.revocations, state.mcpOAuthStore, state.grants, state.keys, state.principals].map(async (s) => s?.reload()))
+      .then((all) => {
+        const failed = all.find((x) => x.status === 'rejected');
+        if (failed) throw failed.reason;
+      })
+      .finally(() => {
+        if (r.running === running) r.running = undefined;
+      });
+    r.running = running;
+    return running;
+  };
+  if (!r.running) return read();
+  return (r.next ??= r.running.then(read, read));
+}
+
 async function acceptFactoryAccessJwt(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, bearer: string, isMcp: boolean): Promise<boolean> {
   const issuer = getOAuthIssuer(state, req), cfg = allowedIssuerOrigins(state), issuers = cfg.length > 0 ? cfg : [issuer];
   const bad = () => reject401(state, req, res, isMcp, 'invalid_token', 'Access token is invalid or expired');
@@ -110,11 +138,7 @@ async function acceptFactoryAccessJwt(state: FactoryState, req: http.IncomingMes
     return false as const;
   };
   try {
-    await state.revocations?.reload();
-    await state.mcpOAuthStore?.reload();
-    await state.grants?.reload();
-    await state.keys?.reload();
-    await state.principals?.reload();
+    await reloadAuthStores(state);
   } catch {
     return fail503();
   }
