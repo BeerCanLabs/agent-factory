@@ -343,6 +343,17 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     assert.deepEqual(client.policies['factory-prod-DISCORD_BOT_TOKEN'].bindings, [temporary, { role: accessor, members: [account('donna'), account('echo')] }]);
   });
 
+  it('§6.6 every agent has an account of its own, and an id that fits keeps its name', async () => {
+    policyEnv();
+    const ids = ['donna', 'customer-support-east', 'customer-support-west', 'a-b', 'a_b', 'A-b', 'a-b-', 'customer-support'];
+    const names = [];
+    for (const id of ids) names.push((await provisionAgentServiceAccount(id, [], { client: policyServer({}) })).split('@')[0]);
+    assert.equal(new Set(names).size, ids.length, names.join(' '));
+    for (const n of names) assert.match(n, /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/);
+    assert.deepEqual([names[0], names[3], names[7]], ['factory-agent-donna', 'factory-agent-a-b', 'factory-agent-customer-support']);
+    assert.ok(names.every((n, i) => [0, 3, 7].includes(i) || !n.startsWith('factory-agent-')), 'no id can spell another agent\'s derived name');
+  });
+
   it('S1 creates the agent account in the agent identity project when there is one, and nothing else there', async () => {
     process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
     process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT = 'bcl-agents';

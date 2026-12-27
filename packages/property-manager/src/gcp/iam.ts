@@ -3,6 +3,7 @@
  * Equivalent to packages/property-manager/src/aws/iam.ts.
  */
 
+import { createHash } from 'node:crypto';
 import { GoogleAuth } from 'google-auth-library';
 import { agentContainerSecrets } from '../aws/gatekeeper-held.js';
 import { resolveGcpSecretId } from './cloudrun.js';
@@ -23,6 +24,16 @@ async function getAuthClient(): Promise<GcpIamRequestClient> {
 }
 
 /**
+ * The agent's own account name (Google Cloud allows 30 characters: lowercase letters, digits and hyphens). An id that
+ * fits is used as it is; any other is hashed, never cut, under a prefix no fitting id can produce.
+ */
+function agentAccountId(agentId: string): string {
+  const name = `factory-agent-${agentId}`;
+  if (/^[a-z0-9-]{0,29}[a-z0-9]$/.test(name)) return name;
+  return `factory-agentx-${createHash('sha256').update(agentId).digest('hex').slice(0, 15)}`;
+}
+
+/**
  * Provisions a dedicated GCP Service Account for a dynamically-deployed agent
  * and grants it:
  * - roles/storage.objectAdmin on the mind bucket (scoped to its own prefix)
@@ -40,11 +51,7 @@ export async function provisionAgentServiceAccount(
     /^gcs:\/\/|^gs:\/\//,
     '',
   );
-  const saAccountId = `factory-agent-${agentId}`
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '-')
-    .slice(0, 30)
-    .replace(/-+$/, '');
+  const saAccountId = agentAccountId(agentId);
   // Agent accounts may live in a project of their own; buckets and secrets stay in the factory's.
   const identityProject = process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT || projectId;
   const saEmail = `${saAccountId}@${identityProject}.iam.gserviceaccount.com`;
