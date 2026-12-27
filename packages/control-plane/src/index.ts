@@ -25,7 +25,7 @@ import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -415,7 +415,7 @@ setInterval(archiveRuns, 86_400_000).unref();
 
 const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'), awsCli);
 
-const state: FactoryState = {
+const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
   agents: new Map(allAgents.map((a) => [a.id, a])),
   groups,
   principals,
@@ -505,6 +505,8 @@ const state: FactoryState = {
   idleMs: IDLE_MS,
   idleTimers: new Map(),
   mailboxes: new Map(),
+  // AM7: messages an agent has not confirmed are kept, so a restart loses none.
+  mailboxStore: new FileMailboxStore(join(DATA_DIR, 'mailboxes')),
   gatekeeperIngressUrl: process.env.GATEKEEPER_INGRESS_URL,
   addonsDir: process.env.FACTORY_ADDONS_DIR || join(DATA_DIR, 'addons'),
   // §6.20 (TSK-514): the add-on host. Docker on compose; ECS and Cloud Run follow (TSK-516, TSK-517). Off with FACTORY_ADDONS=off.
@@ -725,6 +727,9 @@ const sealWhenDue = async () => {
       await checkpointer?.drain();
       if (!acceptingRows) return;
       if (checkpointer && checkpointer.shippedTo < ledgerStore.head().seq) continue;
+      // One object for the whole segment: a start without this disk reads it for last month's spend.
+      await checkpointer?.merge().catch((err) => console.error(`[control-plane] ledger checkpoints were not merged: ${err instanceof Error ? err.message : String(err)}`));
+      if (!acceptingRows || (checkpointer && checkpointer.shippedTo < ledgerStore.head().seq)) continue;
       const record = ledgerStore.seal(next, DATA_DIR);
       opened.record = record;
       const sink = wormSinkOf(record);
@@ -809,6 +814,8 @@ await refreshAdmittedFinleySoulOnStart(state);
 await refreshAdmittedManagerSoulOnStart(state);
 
 const server = createFactoryServer(state);
+// AM7: before any request is served, and after everything a run needs is in place: it may wake agents.
+await restoreMailboxes(state);
 const stream = attachEventStream(server, state, inspector);
 startQueuePollers(state.agents.values(), (id, o) => createRun(state, id, o), awsCli);
 server.listen(PORT, '0.0.0.0', () => {

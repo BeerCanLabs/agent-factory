@@ -47,3 +47,17 @@ describe('agentsDueForCron', () => {
     assert.deepEqual(agentsDueForCron(new Set([twice, agents[1]]), date).map((a) => a.id), ['twice', 'twice']);
   });
 });
+
+describe('cronMatches', () => {
+  it('looked-up fields say what reading them says, on every form a field can take', () => {
+    const read = (f: string, v: number): boolean =>
+      f === '*' || (f.includes(',') ? f.split(',').some((x) => read(x.trim(), v)) : f.includes('-') ? v >= Number(f.split('-')[0]) && v <= Number(f.split('-')[1]) : f.startsWith('*/') ? Number(f.slice(2)) > 0 && v % Number(f.slice(2)) === 0 : Number(f) === v);
+    const forms = ['*', '0', '5', '1-5', '*/3', '0,6', '1-2,5', '*/0', 'x', '7'];
+    for (const f of forms) {
+      for (let v = 0; v < 60; v++) assert.equal(cronMatches(`${f} * * * *`, { minute: v, hour: 0, day: 1, month: 1, weekday: 0 }), read(f, v), `minute ${f} ${v}`);
+      for (let v = 1; v <= 12; v++) assert.equal(cronMatches(`* * ${f} ${f} *`, { minute: 0, hour: 0, day: v, month: v, weekday: 0 }), read(f, v), `day and month ${f} ${v}`);
+      for (let v = 0; v < 7; v++) assert.equal(cronMatches(`* * * * ${f}`, { minute: 0, hour: 0, day: 1, month: 1, weekday: v }), read(f, v) || (f === '7' && v === 0), `weekday ${f} ${v}`);
+    }
+    assert.equal(cronMatches('* * * *'), false);
+  });
+});

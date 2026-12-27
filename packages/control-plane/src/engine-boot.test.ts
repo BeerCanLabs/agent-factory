@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FileLedger } from '@beercanlabs/factory-ledger';
+import { FileMailboxStore } from '@beercanlabs/factory-property-manager';
 
 const ENTRY = fileURLToPath(new URL('./index.ts', import.meta.url));
 const AGENTS = fileURLToPath(new URL('../test-fixtures/agents', import.meta.url));
@@ -73,6 +74,11 @@ async function boot(dir: string, env: Record<string, string> = {}): Promise<Boot
     send: (m, p, b) => call(m, p, b),
     stop: async (signal = 'SIGTERM') => (child.kill(signal), exited),
   };
+}
+
+/** Waits for what a process does rather than for a time: a busy machine is slow, not wrong. */
+async function until(done: () => boolean, log: () => string, ms = 30_000) {
+  for (const end = Date.now() + ms; !done(); await sleep(50)) if (Date.now() > end) throw new Error(`timed out waiting; the log: ${log()}`);
 }
 
 const tempDir = () => mkdtempSync(join(tmpdir(), 'engine-boot-'));
@@ -219,8 +225,8 @@ describe('LG1 two instances that share no disk', () => {
       const size = chain('a').length;
 
       const again = await start('c', 'r1');
-      await sleep(4000);
-      assert.match(again.log(), /this release handed over already/);
+      await until(() => again.log().includes('this release handed over already'), again.log);
+      await sleep(2000);
       assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true, 'the successor still serves');
       assert.equal(chain('a').length, size, 'the old instance wrote nothing more');
       assert.equal(await a.stop(), null, 'it still ends when told to');
@@ -257,7 +263,8 @@ describe('R3 schedules across a restart', () => {
   it('a due minute missed while stopped is caught up once and ledgered; an old one is ledgered only', async () => {
     const dir = tempDir();
     try {
-      const ago = (m: number) => new Date(Math.floor(Date.now() / 60_000) * 60_000 - m * 60_000);
+      const base = Math.floor(Date.now() / 60_000) * 60_000; // once: the clock may pass a minute while this runs
+      const ago = (m: number) => new Date(base - m * 60_000);
       const cron = (d: Date) => `${d.getUTCMinutes()} ${d.getUTCHours()} * * *`;
       const s = (id: string, due: Date) => ({ id, agentId: 'echo-agent', name: id, cron: cron(due), timezone: 'UTC', prompt: 'private words', enabled: true, createdAt: '2026-01-01T00:00:00.000Z' });
       writeFileSync(join(dir, 'schedules.json'), JSON.stringify([s('recent', ago(5)), s('old', ago(60))]));
@@ -265,6 +272,7 @@ describe('R3 schedules across a restart', () => {
       for (const start of [1, 2]) {
         const b = await boot(dir);
         assert.equal(await b.listening, true, b.log());
+        await until(() => existsSync(join(dir, 'timekeeper.json')) && Date.parse((JSON.parse(readFileSync(join(dir, 'timekeeper.json'), 'utf8')) as { minute: string }).minute) > ago(2).getTime(), b.log);
         await sleep(300);
         await b.stop();
         const text = readFileSync(join(dir, 'ledger.jsonl'), 'utf8');
@@ -296,7 +304,7 @@ describe('LG2 segments sealed while the control plane runs', () => {
       const row = { agentId: 'echo-agent', type: 'action', action: 'NOTE', eventId: 'before-the-seal' };
       assert.equal((await b.send('POST', '/api/v1/ledger', row)).status, 201);
       for (let i = 0; i < 20; i++) await b.send('POST', `/api/v1/agents/echo-agent/${i % 2 ? 'resume' : 'pause'}`, {});
-      for (let i = 0; i < 100 && !b.log().includes('sealed as'); i++) await sleep(50);
+      await until(() => b.log().includes('sealed as'), b.log);
       assert.match(b.log(), /ledger segment 1 sealed as ledger\.segment-1\.archived\.jsonl; recording continues in segment 2/);
       assert.equal((await b.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
       assert.equal((await b.send('POST', '/api/v1/ledger', row)).status, 200);
@@ -305,6 +313,7 @@ describe('LG2 segments sealed while the control plane runs', () => {
       assert.deepEqual(verified.segments.map((s: { segment: number }) => s.segment), [1, 2], 'LG2: every segment is checked');
       await b.stop();
       assert.ok(readdirSync(join(dir, 'worm', 'segment-2')).length > 0);
+      assert.ok(readdirSync(join(dir, 'worm')).some((n) => n.startsWith('merged-')));
       const again = await boot(dir, env);
       assert.equal(await again.listening, true, again.log());
       assert.equal((await again.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
@@ -344,6 +353,23 @@ describe('settings read at start', () => {
         assert.equal(await b.listening, false);
         assert.match(b.log(), says);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('AM7 unread messages across a restart', () => {
+  it('a message kept from before the restart wakes its agent, once', async () => {
+    const dir = tempDir();
+    try {
+      new FileMailboxStore(join(dir, 'mailboxes')).save({ agentId: 'echo-agent', messages: [{ id: 'm1', timestamp: new Date().toISOString(), payload: { content: 'kept' } }], seen: [] });
+      const b = await boot(dir, { ECHO_WEBHOOK_SECRET: randomUUID() });
+      assert.equal(await b.listening, true, b.log());
+      await b.stop();
+      const runs = readdirSync(join(dir, 'runs')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, 'runs', n), 'utf8')) as Record<string, any>).filter((r) => r.agentId === 'echo-agent');
+      assert.equal(runs.length, 1);
+      assert.match(JSON.stringify(runs[0].input), /kept/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
