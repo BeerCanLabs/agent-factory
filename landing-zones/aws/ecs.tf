@@ -278,7 +278,7 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_TRACE_PROMPTS", value = var.trace_prompts ? "on" : "off" },
         { name = "FACTORY_TRACE_DIR", value = "/tmp/traces" },
         { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
-      ])
+      ], local.addon_gatekeeper_env)
       secrets = [
         { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_EGRESS"] },
         { name = "FACTORY_RUN_TOKEN_KEY", valueFrom = local.secret["FACTORY_RUN_TOKEN_KEY"] },

@@ -102,6 +102,11 @@ override_resource {
   values          = { id = "sg-gatekeeper_ingress0" }
 }
 override_resource {
+  target          = aws_security_group.addons
+  override_during = plan
+  values          = { id = "sg-addons0" }
+}
+override_resource {
   target          = aws_security_group.agents
   override_during = plan
   values          = { id = "sg-agents0" }
@@ -240,6 +245,55 @@ run "default_rules_use_security_group_references" {
   assert {
     condition     = alltrue([for k in ["alb", "cp", "gw", "dm"] : contains(keys(aws_vpc_security_group_egress_rule.service), "${k}_vpc")]) && !contains(keys(aws_vpc_security_group_egress_rule.service), "cp_vpc_1")
     error_message = "default mode keeps one *_vpc rule per tier under the original keys"
+  }
+}
+
+# §6.20 AS6 (GAP-540): an add-on is reached from the control-plane group and the gatekeeper-egress group, never the agents'.
+run "default_addons_are_reached_from_the_gatekeeper_egress_never_an_agent" {
+  command = plan
+
+  variables {
+    existing_vpc_id                  = null
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress[0].security_group_id == "sg-addons0" &&
+      aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress[0].referenced_security_group_id == "sg-gatekeeper_egress0" &&
+      aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress[0].cidr_ipv4 == null &&
+      length(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress_cidr) == 0
+    )
+    error_message = "the gatekeeper-egress reaches add-ons by security group reference"
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.addons_from_console[0].referenced_security_group_id == "sg-control_plane0"
+    error_message = "the console's rule is unchanged"
+  }
+  assert {
+    condition     = alltrue([for e in aws_security_group.agents.egress : !contains(coalesce(e.security_groups, []), "sg-addons0")])
+    error_message = "the agents' group has no way to an add-on"
+  }
+}
+
+run "addons_off_opens_nothing" {
+  command = plan
+
+  variables {
+    existing_vpc_id                  = null
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
+    enable_addon_services            = false
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress) == 0 && length(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress_cidr) == 0 && length(local.addon_gatekeeper_env) == 0
+    error_message = "with add-ons off nothing is opened or set"
   }
 }
 

@@ -758,3 +758,13 @@ describe('owner conversion fields (S18)', () => {
   });
 });
 
+describe('a call to an add-on in the ledger (§6.20 AS6, GAP-540)', () => {
+  it('keeps the method, the shape of the path and the assertion id, and drops what is not one', () => {
+    const base = { timestamp: '2026-01-01T00:00:00.000Z', agentId: 'flo', type: 'action', action: 'EGRESS' };
+    const good = { method: 'POST', pathShape: '/addons/fleet/api/reviews/{id}', assertionId: '0b7e4a0e-7d0e-4c39-9d6e-0f1e2d3c4b5a' };
+    const kept = toLedgerEvent({ ...base, ...good });
+    assert.deepEqual([kept.method, kept.pathShape, kept.assertionId], [good.method, good.pathShape, good.assertionId]);
+    const dropped = toLedgerEvent({ ...base, method: 'post it', pathShape: '/api?token=x', assertionId: 'eyJhbGciOi.x.y' });
+    assert.deepEqual([dropped.method, dropped.pathShape, dropped.assertionId], [undefined, undefined, undefined]);
+  });
+});

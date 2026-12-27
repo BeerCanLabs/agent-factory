@@ -1,6 +1,7 @@
 # Add-on services
 
-Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS4), Dale's decision on 2026-12-22. Gap: GAP-423. Tasks: TSK-514 to TSK-518.
+Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS6), Dale's decisions on 2026-12-22 and 2026-12-27. Gaps: GAP-423; GAP-540 for
+AS6. Tasks: TSK-514 to TSK-518; TSK-710 and TSK-711 for AS6.
 
 An add-on service is a web service that a product built for the factory needs, such as the BCL Fleet's Product
 Portal. The factory runs it, so the product brings no hosting or identity provider of its own.
@@ -227,9 +228,11 @@ the last two.
 | 403 | `addon_not_granted` | No grant for this add-on. The answer is the same whether or not it is installed |
 | 403 | `addon_action_not_granted` | The add-on is granted, but not this method and path |
 | 403 | `method_override` | The request asks to be treated as another method |
+| 403 | `role_not_allowed` | The run works for a person whose role does not reach this route (E12) |
 | 400 | `bad_path` | The path is malformed or climbs out of the add-on |
+| 400 | `upgrade_not_supported` | The request asks for a WebSocket |
 | 413 | `request_too_large` | The body is over the gatekeeper-egress limit |
-| 503 | `paused`, `unhealthy`, `ledger_unavailable` | As on every other route |
+| 503 | `paused`, `unhealthy`, `ledger_unavailable`, `access_unreadable`, `control_plane_unavailable` | As on every other route |
 | 503 | `addon_unavailable` | The add-on is installed but not running |
 | 503 | `assertion_unavailable` | The control plane could not sign. The call is never sent without an assertion |
 | 502 | `upstream_unreachable` | The add-on did not answer, or its answer broke off |
@@ -240,7 +243,7 @@ known but not allowed. The gatekeeper-egress passes both back unchanged.
 
 ### The ledger
 
-Each call from an identified run writes one row, allowed or refused:
+Each call from an identified run writes one row, allowed or refused. A held call also writes the usual approval rows:
 
 | Field | Value |
 |---|---|
@@ -249,6 +252,7 @@ Each call from an identified run writes one row, allowed or refused:
 | `action` | `EGRESS`, or `EGRESS_DENIED_<CODE>` |
 | `method`, `pathShape` | The method and the granted path pattern (`/api/products/{id}/epic-reviews`). For a refused action, the path with its variable parts removed |
 | `status` | The add-on's status, when it answered |
+| `reason` | Why there is no complete answer: `upstream_timeout`, `upstream_unreachable` or `caller_left` |
 | `assertionId` | The assertion's `jti`, when one was issued |
 
 A row never holds the assertion, a query string, a header or a body. A `401` from an add-on is recorded as `EGRESS` with its

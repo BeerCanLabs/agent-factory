@@ -218,6 +218,15 @@ curl -s "$CP/api/v1/addons/routes" | jq -e '.routes == [{"name":"hello","path":"
 v1="$(visits)" || die "add-on does not answer at its base path with the factory's variables"
 in_addons "fetch('https://api.github.com',{signal:AbortSignal.timeout(5000)}).then(()=>process.exit(1),()=>process.exit(0))" \
   || die "add-on network reached the internet"
+# AS6: an agent reaches an add-on only through the gatekeeper-egress, and only with its run's token.
+docker run --rm --network factory-agents --entrypoint node "$RT" -e \
+  "fetch('http://factory-addon-hello:8080/hello',{signal:AbortSignal.timeout(5000)}).then(()=>process.exit(1),()=>process.exit(0))" \
+  || die "an agent reached an add-on directly"
+"${DC[@]}" exec -T gatekeeper-egress node -e "fetch('http://factory-addon-hello:8080/hello/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" \
+  || die "the gatekeeper-egress cannot reach the add-on"
+docker run --rm --network factory-agents --entrypoint node "$RT" -e \
+  "fetch('http://gatekeeper-egress:8081/addons/hello/hello').then(r=>process.exit(r.status===401?0:1),()=>process.exit(1))" \
+  || die "the gatekeeper-egress served an add-on without a run token"
 [ "$(docker inspect factory-addon-hello --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')" = "factory-addons " ] || die "add-on container joined a network other than its own"
 docker inspect factory-addon-hello --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{.Config.User}}' | grep -qx 'true false factory-addons 1000:1000' || die "add-on container is not hardened on its own network"
 "${DC[@]}" restart control-plane >/dev/null

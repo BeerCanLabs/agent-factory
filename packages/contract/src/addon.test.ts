@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { addonOAuthClientId, validateAddon } from './addon.js';
+import { addonActionIssue, addonDeclarationSchema, addonGrantsIssue, addonOAuthClientId, addonOfRoute, addonRoute, addonUrlVariable, isAddonHost, validateAddon } from './addon.js';
+import { estimateFactoryEcsHeadroomBytes } from './ecs-env-budget.js';
 
 const image = `ghcr.io/example/portal@sha256:${'a'.repeat(64)}`;
 
@@ -55,5 +56,58 @@ describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret',
 
   it('unknown fields are refused', () => {
     assert.equal(validateAddon('fleet', { image, secrets: ['x'] }).ok, false);
+  });
+});
+
+describe('§6.20 AS6 an agent\'s grant at an add-on (GAP-540)', () => {
+  const ok = { method: 'POST', path: '/api/reviews/{id}', hold: false };
+
+  it('a route names one add-on, and never a reserved or malformed one', () => {
+    assert.equal(addonRoute('fleet'), 'addon:fleet');
+    assert.equal(addonOfRoute('addon:fleet'), 'fleet');
+    for (const r of ['fleet', 'addon:', 'addon:api', 'addon:Fleet', 'addon:../x', 'addon:fleet/x', 'Addon:fleet']) assert.equal(addonOfRoute(r), undefined, r);
+  });
+
+  it('an action is a method and a path of plain segments; no wildcard, query, encoding or dot segment', () => {
+    for (const path of ['/', '/api', '/api/products/{id}/reviews', '/a.b/c_d~e-f']) assert.equal(addonActionIssue('GET', path), undefined, path);
+    for (const path of ['', 'api', '/api/', '//api', '/api/*', '/api/**', '/api?x=1', '/api#x', '/api/%2e', '/api/..', '/./api', '/api/v{id}', '/api/{}', '/api\\x', '/api/{a b}', `/${'x'.repeat(512)}`]) {
+      assert.ok(addonActionIssue('GET', path), path);
+    }
+    for (const method of ['get', 'CONNECT', 'TRACE', '*', '', undefined]) assert.ok(addonActionIssue(method, '/api'), String(method));
+  });
+
+  it('a grant says whether a person approves each action, and lists each once', () => {
+    assert.equal(addonGrantsIssue({}), undefined);
+    assert.equal(addonGrantsIssue({ fleet: { actions: [ok] } }), undefined);
+    const bad: unknown[] = [
+      null, [], 'fleet',
+      { api: { actions: [ok] } },
+      { fleet: [ok] },
+      { fleet: { actions: [] } },
+      { fleet: { actions: [ok], hosts: ['x'] } },
+      { fleet: { actions: [{ method: 'POST', path: '/api' }] } },
+      { fleet: { actions: [{ ...ok, hold: 'no' }] } },
+      { fleet: { actions: [{ ...ok, note: 'x' }] } },
+      { fleet: { actions: [{ ...ok, path: '/api/*' }] } },
+      { fleet: { actions: [ok, { ...ok, path: '/api/reviews/{review}', hold: true }] } },
+      { fleet: { actions: Array.from({ length: 201 }, (_, i) => ({ ...ok, path: `/a${i}` })) } },
+    ];
+    for (const b of bad) assert.ok(addonGrantsIssue(b), JSON.stringify(b)?.slice(0, 80));
+  });
+
+  it('a cartridge declares actions; one it leaves unmarked is not held by the declaration', () => {
+    const d = addonDeclarationSchema.safeParse({ fleet: { actions: [{ method: 'GET', path: '/api' }] } });
+    assert.deepEqual(d.success && d.data, { fleet: { actions: [{ method: 'GET', path: '/api', hold: false }] } });
+    for (const b of [{ api: { actions: [ok] } }, { fleet: { actions: [] } }, { fleet: { actions: [{ ...ok, path: '/*' }] } }, { fleet: { actions: [ok], hosts: [] } }]) assert.equal(addonDeclarationSchema.safeParse(b).success, false, JSON.stringify(b));
+  });
+
+  it('knows an add-on\'s own address in every form it is written', () => {
+    for (const h of ['factory-addon-fleet', 'FACTORY-ADDON-fleet.factory.internal', '*.factory-addon-fleet', ' factory-addon-x ']) assert.equal(isAddonHost(h), true, h);
+    for (const h of ['factory.example', 'my-factory-addon-fleet.example', 'addon']) assert.equal(isAddonHost(h), false, h);
+  });
+
+  it('names the address variable, which counts towards the run\'s environment limit', () => {
+    assert.equal(addonUrlVariable('fleet-portal'), 'FACTORY_ADDON_FLEET_PORTAL_URL');
+    assert.ok(estimateFactoryEcsHeadroomBytes({ addons: ['fleet'] }) > estimateFactoryEcsHeadroomBytes({}) + 'FACTORY_ADDON_FLEET_URL'.length);
   });
 });

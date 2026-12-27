@@ -931,6 +931,12 @@ describe('§6.20 AS3 add-on front door', () => {
     stripFactoryCredentials(headers);
     assert.deepEqual(headers, {});
   });
+
+  it('§6.20 AS6 (GAP-540): a caller cannot bring an agent assertion through the front door, however it is spelled', () => {
+    const headers: http.OutgoingHttpHeaders = { 'x-factory-agent-assertion': 'a', X_Factory_Agent_Assertion: 'b', 'X-Factory-Agent-Assertion': 'c', accept: 'text/html' };
+    stripFactoryCredentials(headers);
+    assert.deepEqual(headers, { accept: 'text/html' });
+  });
 });
 
 describe('§6.20 AS3 add-on front door is off without an upstream', () => {

@@ -4,7 +4,8 @@
 # removes an add-on (L1).
 #
 # An add-on task runs in the agent subnets (no internet) in its own security group: reachable only from the console and
-# the control plane (the control-plane group), and reaching only the control plane, the gatekeeper-egress, the AWS
+# the control plane (the control-plane group) and from the gatekeeper-egress, which brings the agents' calls (AS6); never
+# from an agent itself. It reaches only the control plane, the gatekeeper-egress, the AWS
 # endpoints, the VPC resolver, the task metadata address and its own file system.
 
 variable "enable_addon_services" {
@@ -32,8 +33,13 @@ locals {
   addon_console_env = local.addons_on ? [
     { name = "FACTORY_CONSOLE_ADDON_UPSTREAM", value = "http://factory-addon-{name}.${local.ns}:{port}" },
   ] : []
+  # AS6: where the gatekeeper-egress finds an add-on an agent may call. Unset (add-ons off): it answers addon_unavailable.
+  addon_gatekeeper_env = local.addons_on ? [
+    { name = "FACTORY_GATEKEEPER_ADDON_UPSTREAM", value = "http://factory-addon-{name}.${local.ns}:{port}" },
+  ] : []
 }
 
+# The description is not changed for AS6: AWS replaces a group whose description changes, and running add-ons are in this one.
 resource "aws_security_group" "addons" {
   count       = local.addons_on ? 1 : 0
   name        = "${local.name}-addons"
@@ -102,6 +108,29 @@ resource "aws_vpc_security_group_ingress_rule" "addons_from_console" {
   to_port                      = 65535
   referenced_security_group_id = aws_security_group.control_plane.id
   description                  = "add-on from console and control plane"
+}
+
+# §6.20 AS6 (GAP-540): an agent's call reaches an add-on only through the gatekeeper-egress, which checks it and signs it.
+# Its own egress already covers every VPC address, so only this side opens. The agents' group is never named here (E1).
+resource "aws_vpc_security_group_ingress_rule" "addons_from_gatekeeper_egress" {
+  count                        = local.addons_on && !local.island_option_b ? 1 : 0
+  security_group_id            = aws_security_group.addons[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = 1024
+  to_port                      = 65535
+  referenced_security_group_id = aws_security_group.gatekeeper_egress.id
+  description                  = "agent calls to add-ons from gatekeeper-egress"
+}
+
+# Island option B: the gatekeeper-egress is in the operator VPC, so its egress subnets are named by CIDR, as for 8088.
+resource "aws_vpc_security_group_ingress_rule" "addons_from_gatekeeper_egress_cidr" {
+  for_each          = local.addons_on && local.island_option_b ? { for i, c in local.island_egress_subnet_cidrs : "addons_from_gw_${i}" => c } : {}
+  security_group_id = aws_security_group.addons[0].id
+  ip_protocol       = "tcp"
+  from_port         = 1024
+  to_port           = 65535
+  cidr_ipv4         = each.value
+  description       = "agent calls to add-ons from gatekeeper-egress"
 }
 
 # The add-on's own server calls to the factory API (sign-in discovery, token, whoami) land on the control plane on 8088.

@@ -57,7 +57,8 @@ services:
       FACTORY_RUNTIME: docker
       DOCKER_HOST: tcp://docker-proxy:2375
       FACTORY_DOCKER_NETWORK: factory-agents
-      # §6.20 AS4: add-on services get a network of their own; only the control plane is beside them.
+      # §6.20 AS4, AS6: add-on services get a network of their own; only the control plane and the gatekeeper-egress are
+      # beside them. An agent reaches one only through the gatekeeper-egress.
       FACTORY_DOCKER_ADDON_NETWORK: factory-addons
       FACTORY_DOCKER_MIND_VOLUME: factory-mind
       FACTORY_DOCKER_IMAGES: echo-agent=factory-agent-echo:dev,llm-summarizer=factory-agent-llm-summarizer:dev
@@ -95,10 +96,12 @@ services:
       FACTORY_GATEKEEPER_EGRESS_TOKEN: ${DEV_GATEKEEPER_EGRESS_KEY:-unset-mint-a-key}
       FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS: ANTHROPIC_API_KEY,OPENAI_API_KEY
       FACTORY_GATEKEEPER_EGRESS_CONFIG: /config/gatekeeper-egress.json
+      # §6.20 AS6: where an add-on an agent may call is found.
+      FACTORY_GATEKEEPER_ADDON_UPSTREAM: http://factory-addon-{name}:{port}
     volumes:
       - ./gatekeeper-egress.json:/config/gatekeeper-egress.json:ro
       - ../docker-secrets.env:/run/factory.secrets:ro
-    networks: [agents, egress]
+    networks: [agents, addons, egress]
     depends_on:
       control-plane: { condition: service_healthy }
     restart: unless-stopped

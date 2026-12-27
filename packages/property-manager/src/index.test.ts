@@ -685,6 +685,16 @@ describe('activation check beside a busy agent (#759)', () => {
     assert.equal(envs.get((own.body as { runId: string }).runId)?.FACTORY_MEMORY, undefined);
   });
 
+  it('§6.20 AS6 (GAP-540) a run is given the address of each add-on its agent is granted; an activation check is given none', async () => {
+    const { state, envs } = setup(true);
+    state.gatekeeperEgressUrl = 'http://gw:8081';
+    state.policies = { get: () => ({ routes: [], models: [], addons: { fleet: { actions: [] } } }), has: () => true };
+    const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    assert.equal(envs.get((own.body as { runId: string }).runId)?.FACTORY_ADDON_FLEET_URL, 'http://gw:8081/addons/fleet');
+    assert.equal(envs.get((smoke.body as { runId: string }).runId)?.FACTORY_ADDON_FLEET_URL, undefined);
+  });
+
   it('starts the activation check at once, ahead of the agent\'s queue, when every task is its own compute', async () => {
     const { state, started } = setup(true);
     const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });

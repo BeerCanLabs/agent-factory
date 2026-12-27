@@ -142,6 +142,16 @@ run "default_is_empty" {
   }
 }
 
+# §6.20 AS6 (GAP-540): the gatekeeper-egress is told where add-ons are; the agents are not.
+run "gatekeeper_egress_knows_the_addon_address" {
+  command = plan
+
+  assert {
+    condition     = [for e in jsondecode(aws_ecs_task_definition.gatekeeper_egress[0].container_definitions)[0].environment : e.value if e.name == "FACTORY_GATEKEEPER_ADDON_UPSTREAM"] == ["http://factory-addon-{name}.${local.ns}:{port}"]
+    error_message = "the gatekeeper-egress task has the add-on address, as the console has"
+  }
+}
+
 run "tfvars_systems_import_still_imported" {
   command = plan
 

@@ -173,6 +173,16 @@ run "option_b_control_plane_8088_from_egress_subnet_cidrs" {
   }
 }
 
+# §6.20 AS6 (GAP-540): add-ons are in the island and the gatekeeper-egress is not, so its egress subnets are named by CIDR.
+run "option_b_addons_from_egress_subnet_cidrs" {
+  command = plan
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress) == 0 && toset([for r in values(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress_cidr) : r.cidr_ipv4]) == toset(["10.0.30.0/24", "10.0.31.0/24"])
+    error_message = "agent calls reach add-ons from the egress subnet CIDRs only"
+  }
+}
+
 run "option_b_island_service_table_routes_to_egress_subnets_over_the_peering" {
   command = plan
 

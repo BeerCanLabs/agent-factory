@@ -261,3 +261,14 @@ describe('skill data classification for personal assistants (#770)', () => {
   });
 });
 
+describe('§6.20 AS6 a skill that calls an add-on (GAP-540)', () => {
+  const act = { id: 'review', route: 'addon:fleet', method: 'POST', path: '/api/reviews/{id}', hold: false };
+  it('declares its actions on the add-on\'s route, under the add-on action rules', () => {
+    assert.deepEqual(skillDesignIssues(parse({ requires: { routes: ['addon:fleet'] }, actions: [act] })), []);
+    assert.ok(skillDesignIssues(parse({ requires: { routes: ['addon:fleet'] }, actions: [{ ...act, path: '/api/*' }] })).some((i) => /AS6/.test(i.message)));
+    const undeclared = validateSkillManifest({ ...base, requires: { routes: ['discord'] }, actions: [act] });
+    assert.ok(!undeclared.ok || skillDesignIssues(undeclared.manifest).length, 'the route must be required');
+    const reserved = validateSkillManifest({ ...base, requires: { routes: ['addon:api'] } });
+    assert.ok(!reserved.ok || skillDesignIssues(reserved.manifest).length, 'a reserved name is no add-on');
+  });
+});
