@@ -39,6 +39,11 @@ let _ledgerUp = true;
 let _lastLedgerFailure = 0;
 const LEDGER_PROBE_INTERVAL_MS = 5_000;
 
+function markLedgerDown(): void {
+  _ledgerUp = false;
+  _lastLedgerFailure = Date.now();
+}
+
 const control: ControlClient = {
   ledgerAvailable() {
     if (_ledgerUp) return true;
@@ -214,22 +219,24 @@ const control: ControlClient = {
       };
     }
   },
+  /** E5: resolves only when the control plane accepted the row. Anything else throws, so the caller keeps the spend pending. */
   async ledger(event) {
+    let res: Response;
     try {
-      const res = await call('POST', '/api/v1/ledger', event);
-      if (!res.ok) {
-        console.error(`[gatekeeper-egress] ledger write rejected: ${res.status}`);
-        _ledgerUp = false;
-        _lastLedgerFailure = Date.now();
-        return;
-      }
+      res = await call('POST', '/api/v1/ledger', event);
+    } catch (err) {
+      markLedgerDown();
+      throw err;
+    }
+    await res.body?.cancel();
+    if (res.ok) {
       if (!_ledgerUp) console.log('[gatekeeper-egress] ledger connection recovered');
       _ledgerUp = true;
-    } catch (err) {
-      console.error(`[gatekeeper-egress] ledger write failed: ${err instanceof Error ? err.message : String(err)}`);
-      _ledgerUp = false;
-      _lastLedgerFailure = Date.now();
+      return;
     }
+    // A 5xx is the ledger failing, for everyone. A 4xx is this one row refused: it pauses nobody else.
+    if (res.status >= 500) markLedgerDown();
+    throw new Error(`control plane refused the ledger row: ${res.status}`);
   },
 };
 

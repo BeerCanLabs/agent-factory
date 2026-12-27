@@ -194,6 +194,7 @@ export type ControlClient = {
     | { connection: string; action: 'open'; kind: 'plan-limit' | 'tier-refused'; code: string; resetAt?: string }
     | { connection: string; action: 'close'; by: 'reset' | 'probe' }
     | { connection: string; action: 'probe' }): Promise<{ opened?: boolean; closed?: boolean; granted?: boolean; window?: LimitWindowView }>;
+  /** Resolves once the control plane has accepted the row; rejects when it was refused, failed or never arrived (E5). */
   ledger(event: Record<string, unknown>): Promise<void>;
   /** Circuit breaker: returns false when the ledger endpoint is known-unreachable. */
   ledgerAvailable?(): boolean;
@@ -474,6 +475,55 @@ function tryJson(buf: Buffer): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** Longest model name a request may carry, and the longest tool or method name a ledger row or progress event keeps. */
+const MAX_NAME_CHARS = 128;
+/** Backstop for every other string in a ledger row, so no row can outgrow what the control plane accepts. */
+const MAX_ROW_STRING_CHARS = 512;
+
+function clip(s: string, max = MAX_NAME_CHARS): string {
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** E3: the row with every string bounded. */
+function boundedRow(event: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(event, (_key, value) => (typeof value === 'string' ? clip(value, MAX_ROW_STRING_CHARS) : value))) as Record<string, unknown>;
+}
+
+type JsonWithSource = {
+  parse(text: string, reviver: (key: string, value: unknown, context?: { source?: string }) => unknown): unknown;
+  rawJSON?(text: string): unknown;
+};
+
+/**
+ * E4: a request body read as plain JSON (strict UTF-8, no byte-order mark), and the bytes to forward: that value
+ * serialised again, so the upstream reads exactly what was checked. A number JavaScript would write differently (a long
+ * id, `1.0`) keeps its digits: `exact` is the value to serialise, `value` the one to read. Undefined when the body is not plain JSON.
+ */
+function readPlainJson(raw: Buffer): { value: unknown; exact: unknown; body: Buffer } | undefined {
+  const json = JSON as unknown as JsonWithSource;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+    const value = JSON.parse(text) as unknown;
+    const exact = json.parse(text, (_key, v, context) =>
+      typeof v === 'number' && context?.source !== undefined && context.source !== String(v) && json.rawJSON ? json.rawJSON(context.source) : v,
+    );
+    return { value, exact, body: Buffer.from(JSON.stringify(exact)) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** E5: what a provider-native route serves. Each one is metered, or lists models; anything else is refused. */
+const NATIVE_MODEL_LIST = /^\/v1\/models(?:\/(?!\.+$)[A-Za-z0-9._:-]+)?$/;
+const NATIVE_ANTHROPIC_POSTS = new Set(['/v1/messages']);
+const NATIVE_OPENAI_POSTS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/embeddings']);
+
+function nativeEndpointServed(provider: string, method: string | undefined, rest: string): boolean {
+  const path = rest.split('?')[0];
+  if (method === 'GET') return NATIVE_MODEL_LIST.test(path);
+  return method === 'POST' && (provider === 'anthropic' ? NATIVE_ANTHROPIC_POSTS : NATIVE_OPENAI_POSTS).has(path);
 }
 
 type JsonRpc = { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: unknown; arguments?: unknown } };
@@ -959,6 +1009,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         requests: opts.meter.createCounter('factory.gatekeeper-egress.requests', { description: 'Egress requests by route and outcome' }),
         latency: opts.meter.createHistogram('factory.gatekeeper-egress.upstream.duration', { unit: 's' }),
         tokens: opts.meter.createCounter('factory.gatekeeper-egress.tokens', { description: 'Metered LLM tokens' }),
+        rowsLost: opts.meter.createCounter('factory.gatekeeper-egress.ledger.unaccepted', { description: 'Ledger rows the control plane did not accept' }),
         cost: opts.meter.createCounter('factory.gatekeeper-egress.cost', { unit: 'USD' }),
       }
     : undefined;
@@ -1148,23 +1199,37 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS', connection: route.connection, host, status });
   }
 
+  /** Every ledger row leaves through here, so none is unbounded. */
+  const writeRow = (event: Record<string, unknown>): Promise<void> => opts.control.ledger(boundedRow(event));
+
   /** Resolves true once the control plane has accepted the event. */
   function ledger(ctx: RunContext, route: Route, event: Record<string, unknown>): Promise<boolean> {
-    return opts.control
-      .ledger({
+    return writeRow({
         agentId: ctx.run.agentId,
         runId: ctx.run.runId,
         actor: `run:${ctx.run.agentId}`,
         route: route.id,
         ...event,
-      })
-      .then(
+      }).then(
         () => true,
         (err) => {
-          console.error(`[gatekeeper-egress] ledger write failed: ${err instanceof Error ? err.message : String(err)}`);
+          m?.rowsLost.add(1, { route: route.id, agent: ctx.run.agentId });
+          console.error(`[gatekeeper-egress] ledger write failed for ${ctx.run.runId}: ${err instanceof Error ? err.message : String(err)}`);
           return false;
         },
       );
+  }
+
+  /** Why this run may send nothing at all right now, or undefined. */
+  function haltedReason(ctx: RunContext): 'isolated' | 'paused' | 'unhealthy' | undefined {
+    if (ctx.agentState === 'ISOLATED') return 'isolated';
+    if (ctx.agentState === 'PAUSED') return 'paused';
+    return ctx.run.state === 'BLOCKED_UNHEALTHY' ? 'unhealthy' : undefined;
+  }
+
+  /** The row for a halted run refused on a proxied host, which has no route. */
+  function recordHalted(ctx: RunContext, reason: string, host: string | undefined): void {
+    void writeRow({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: `EGRESS_DENIED_${reason.toUpperCase()}`, host }).catch(() => {});
   }
 
   function deny(res: http.ServerResponse, ctx: RunContext, route: Route, status: number, reason: string, extra: Record<string, unknown> = {}) {
@@ -1172,6 +1237,18 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     m?.requests.add(1, { route: route.id, outcome: reason, agent: ctx.run.agentId });
     ledger(ctx, route, { type: 'action', action: `EGRESS_DENIED_${reason.toUpperCase()}` });
     send(res, status, { error: reason, ...extra });
+  }
+
+  /**
+   * E4: the checked JSON of a model or MCP request, or undefined after refusing it. Sets the content type that is
+   * forwarded with the body, so the upstream reads it the way it was read here.
+   */
+  function plainJson(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, raw: Buffer): { value: object; exact: object; body: Buffer } | undefined {
+    if (req.headers['content-encoding'] !== undefined) return void deny(res, ctx, route, 415, 'content_encoding_not_supported');
+    const read = readPlainJson(raw);
+    if (!read || typeof read.value !== 'object' || read.value === null) return void deny(res, ctx, route, 400, 'invalid_json');
+    req.headers['content-type'] = 'application/json';
+    return { value: read.value, exact: read.exact as object, body: read.body };
   }
 
   function resolveUpstreamTarget(
@@ -1484,10 +1561,22 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   async function handleLlm(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer) {
     const provider = route.provider ?? 'openai';
-    const parsed = tryJson(raw) as Record<string, unknown> | undefined;
+    if (!nativeEndpointServed(provider, req.method, rest)) return deny(res, ctx, route, 403, 'endpoint_not_allowed');
+    let body = raw;
+    let parsed: Record<string, unknown> | undefined;
+    let exact: object | undefined;
+    if (req.method === 'POST') {
+      const plain = plainJson(req, res, ctx, route, raw);
+      if (!plain) return;
+      if (Array.isArray(plain.value)) return deny(res, ctx, route, 400, 'invalid_json');
+      parsed = plain.value as Record<string, unknown>;
+      exact = plain.exact;
+      body = plain.body;
+    } else if (raw.length) return deny(res, ctx, route, 400, 'body_not_allowed');
     const model = typeof parsed?.model === 'string' ? parsed.model : undefined;
+    if (model && model.length > MAX_NAME_CHARS) return deny(res, ctx, route, 400, 'model_name_too_long', { limit: MAX_NAME_CHARS });
     calls.get(res)?.start(model);
-    if (req.method === 'POST' && parsed) {
+    if (parsed) {
       // AP3: provider-native answers are not recorded, so this run's replies are never labelled "no model".
       replies.sawNativeModelCall(ctx.run.runId);
       if (!model) return deny(res, ctx, route, 400, 'model_required');
@@ -1501,10 +1590,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
     if (throttled(ctx)) return deny(res, ctx, route, 429, 'throttled');
 
-    let body = raw;
     const streaming = parsed?.stream === true;
     if (streaming && provider === 'openai' && parsed && typeof parsed.input === 'undefined') {
-      body = Buffer.from(JSON.stringify({ ...parsed, stream_options: { ...(parsed.stream_options as object), include_usage: true } }));
+      body = Buffer.from(JSON.stringify({ ...exact, stream_options: { ...(parsed.stream_options as object), include_usage: true } }));
     }
 
     const cred = await credential(route, ctx);
@@ -1517,7 +1605,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     let respBody: Buffer | undefined;
 
     const beforeEnd = () => {
-      if (req.method !== 'POST' || !parsed) return;
+      if (!parsed) return;
       respBody = meter ? undefined : Buffer.concat(jsonChunks);
       let usage: Usage | null = meter ? meter.result() : usageFromJson(provider, tryJson(respBody!));
       let action: string | undefined;
@@ -1551,7 +1639,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       ledger(ctx, route, { type: 'action', action: 'RUNTIME_AUTH_FAILURE' });
       return;
     }
-    if (req.method !== 'POST' || !parsed) return;
+    if (!parsed) {
+      ledger(ctx, route, { type: 'action', action: 'EGRESS' });
+      return;
+    }
 
     if (!recordedUsage && !meter && jsonChunks.length) {
       respBody = Buffer.concat(jsonChunks);
@@ -1581,12 +1672,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
    * name the image model; current and primary chat slots are not applied. A run pin still binds via checkModel.
    */
   async function handleModelImages(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, raw: Buffer) {
-    const parsed = tryJson(raw) as Record<string, unknown> | undefined;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
+    const parsed = plainJson(req, res, ctx, route, raw)?.value as Record<string, unknown> | undefined;
+    if (!parsed) return;
+    if (Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
     const prompt = parsed.prompt;
     if (typeof prompt !== 'string' || !prompt.trim()) return deny(res, ctx, route, 400, 'missing_prompt');
     const requestedName = typeof parsed.model === 'string' && parsed.model ? parsed.model : undefined;
     if (!requestedName) return deny(res, ctx, route, 400, 'model_required');
+    if (requestedName.length > MAX_NAME_CHARS) return deny(res, ctx, route, 400, 'model_name_too_long', { limit: MAX_NAME_CHARS });
     const check = checkModel(modelPolicyOf(ctx), requestedName);
     if (!check.allowed) return deny(res, ctx, route, check.status, check.code, check.detail);
 
@@ -1736,11 +1829,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       });
     }
     if (req.method === 'POST' && path === '/v1/images/generations') return handleModelImages(req, res, ctx, route, raw);
-    if (req.method !== 'POST' || path !== '/v1/chat/completions') return send(res, 404, { error: 'unknown_endpoint' });
+    if (req.method !== 'POST' || path !== '/v1/chat/completions') return deny(res, ctx, route, 404, 'unknown_endpoint');
 
-    const parsed = tryJson(raw) as Record<string, unknown> | undefined;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
+    const parsed = plainJson(req, res, ctx, route, raw)?.value as Record<string, unknown> | undefined;
+    if (!parsed) return;
+    if (Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
     if (parsed.stream === true) return deny(res, ctx, route, 400, 'streaming_not_supported');
+    if (typeof parsed.model === 'string' && parsed.model.length > MAX_NAME_CHARS) return deny(res, ctx, route, 400, 'model_name_too_long', { limit: MAX_NAME_CHARS });
     // AP3: this process saw the run use the factory model API (answered or not).
     replies.sawModelApiCall(ctx.run.runId);
     // AP3.2: only reads made before this request can be in its prompt.
@@ -1752,8 +1847,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // result once, as the request that first carries it arrives: a progress event (counted by the Discord and Buzz
     // turn summaries) and a ledger row with the tool's name, never its arguments or result.
     for (const ran of newToolResults(parsed.messages, ['factory_get_models', 'factory_set_models'])) {
-      if (progress) new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tool:${ran.name}`).end(ran.ok ? 200 : 500);
-      ledger(ctx, route, { type: 'action', action: ran.ok ? 'AGENT_TOOL_RESULT' : 'AGENT_TOOL_ERROR', mcpName: ran.name });
+      if (progress) new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tool:${clip(ran.name)}`).end(ran.ok ? 200 : 500);
+      ledger(ctx, route, { type: 'action', action: ran.ok ? 'AGENT_TOOL_RESULT' : 'AGENT_TOOL_ERROR', mcpName: clip(ran.name) });
     }
     // M2 (GAP-181): agents never choose. The factory serves the pin, the policy's first model or the default, whatever
     // model name the call carries; a differing name is recorded as `requestedModel`.
@@ -2337,15 +2432,18 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const tool = typeof call.params?.name === 'string' ? call.params.name : '';
     const rule = ctx.policy.tools?.[route.id];
     if (!rule || (rule.allow !== '*' && !rule.allow.includes(tool))) {
-      ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: tool, action: 'TOOL_DENIED' });
+      ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: clip(tool), action: 'TOOL_DENIED' });
       return { ok: false, code: -32001, message: `tool not allowed: ${tool}` };
     }
     if (!checkToolApproval({ requireApproval: rule.requireApproval, tool }).approvalRequired) return { ok: true };
     const argsSha256 = payloadHash(call.params?.arguments ?? {});
     const approval = await opts.control.requestApproval({ runId: ctx.run.runId, route: route.id, tool, argsSha256 });
     if (approval.state === 'approved') return { ok: true, consume: approval.approvalId };
-    if (approval.state === 'rejected') return { ok: false, code: -32002, message: `tool call rejected by approver: ${tool}`, data: { approvalId: approval.approvalId } };
-    ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: tool, action: 'TOOL_APPROVAL_REQUIRED', approvalId: approval.approvalId });
+    if (approval.state === 'rejected') {
+      ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: clip(tool), action: 'TOOL_REJECTED', approvalId: approval.approvalId });
+      return { ok: false, code: -32002, message: `tool call rejected by approver: ${tool}`, data: { approvalId: approval.approvalId } };
+    }
+    ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: clip(tool), action: 'TOOL_APPROVAL_REQUIRED', approvalId: approval.approvalId });
     ctxCache.delete(ctx.run.runId);
     return {
       ok: false,
@@ -2398,8 +2496,20 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer) {
-    const parsed = tryJson(raw) as JsonRpc | JsonRpc[] | undefined;
+    // MCP over HTTP is POST with JSON-RPC, plus GET (listen) and DELETE (end the session), which carry no body.
+    if (req.method !== 'POST' && req.method !== 'GET' && req.method !== 'DELETE') return deny(res, ctx, route, 405, 'method_not_allowed');
+    let parsed: JsonRpc | JsonRpc[] | undefined;
+    let body = raw;
+    if (req.method === 'POST') {
+      const plain = plainJson(req, res, ctx, route, raw);
+      if (!plain) return;
+      parsed = plain.value as JsonRpc | JsonRpc[];
+      body = plain.body;
+    } else if (raw.length) return deny(res, ctx, route, 400, 'body_not_allowed');
     const calls = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+    const readable = (c: unknown) => typeof c === 'object' && c !== null && !Array.isArray(c) && ['string', 'undefined'].includes(typeof (c as JsonRpc).method);
+    if (parsed && (!calls.length || !calls.every(readable))) return deny(res, ctx, route, 400, 'invalid_json');
+    if (route.upstream && !resolveUpstreamTarget(route.upstream, rest).ok) return deny(res, ctx, route, 400, 'bad_path');
     const toolCalls = calls.filter((c) => c && c.method === 'tools/call');
     const decisions = await Promise.all(toolCalls.map((c) => checkTool(ctx, route, c)));
     const blocked = decisions.some((d) => !d.ok);
@@ -2414,6 +2524,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
     for (const d of decisions) {
       if (d.ok && d.consume && !(await opts.control.consumeApproval(d.consume))) {
+        ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_APPROVAL_ALREADY_USED', approvalId: d.consume });
         return send(res, 200, { jsonrpc: '2.0', id: (parsed as JsonRpc)?.id ?? null, error: { code: -32003, message: 'approval already used' } });
       }
     }
@@ -2422,7 +2533,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // AP3.2: a tool call counts as consulting only when its result is not an error (MCP reports failures inside a 200).
     const answer: Buffer[] = [];
     let answerBytes = 0;
-    const status = await forward(req, res, route, rest, raw, cred, () => ({
+    const status = await forward(req, res, route, rest, body, cred, () => ({
       chunk: (b) => {
         if (answerBytes < 256 * 1024) answer.push(b);
         answerBytes += b.length;
@@ -2437,12 +2548,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (!c?.method) continue;
       ledger(ctx, route, {
         type: 'mcp',
-        mcpMethod: c.method,
-        mcpName: typeof c.params?.name === 'string' ? c.params.name : undefined,
+        mcpMethod: clip(c.method),
+        mcpName: typeof c.params?.name === 'string' ? clip(c.params.name) : undefined,
         action: c.method === 'tools/call' ? 'TOOL_CALL' : undefined,
         payloadSha256: payloadHash(c.params ?? {}),
       });
     }
+    // A GET, a DELETE or a bare JSON-RPC response names no method; it is still a request that left (E3).
+    if (!calls.some((c) => c.method)) ledger(ctx, route, { type: 'action', action: 'EGRESS' });
   }
 
   const server = http.createServer(async (req, res) => {
@@ -2699,10 +2812,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return send(res, 401, { error: 'run_not_live' });
         const proxyCall = track(res, ctx, `proxy-${parsed.hostname}`);
         proxyCall?.start();
-        if (ctx.agentState === 'ISOLATED' || ctx.agentState === 'PAUSED' || ctx.run.state === 'BLOCKED_UNHEALTHY') markOutcome(res, 'denied');
-        if (ctx.agentState === 'ISOLATED') return send(res, 403, { error: 'isolated' });
-        if (ctx.agentState === 'PAUSED') return send(res, 503, { error: 'paused' });
-        if (ctx.run.state === 'BLOCKED_UNHEALTHY') return send(res, 503, { error: 'unhealthy' });
+        const halted = haltedReason(ctx);
+        if (halted) {
+          markOutcome(res, 'denied');
+          recordHalted(ctx, halted, parsed.hostname);
+          return send(res, halted === 'isolated' ? 403 : 503, { error: halted });
+        }
 
         if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) {
           await ensureRoutes();
@@ -2711,13 +2826,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         // E12 item 4: a skill route's own host is not a way around the route's refusal.
         if (roleDeniedHost(readRoleAccess(ctx.access), routes, parsed.hostname)) {
           markOutcome(res, 'denied');
-          void opts.control.ledger({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: parsed.hostname }).catch(() => {});
+          void writeRow({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: parsed.hostname }).catch(() => {});
           return send(res, 403, { error: 'role_not_allowed', host: parsed.hostname });
         }
 
         if (ctx.helperOf || !isHostAllowed(ctx.policy, routes, parsed.hostname)) {
           markOutcome(res, 'denied');
-          void opts.control.ledger({
+          void writeRow({
             agentId: ctx.run.agentId,
             runId: ctx.run.runId,
             actor: `run:${ctx.run.agentId}`,
@@ -2730,7 +2845,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const raw = await readBody(req, limit);
         const routeStub: Route = { id: `proxy-${parsed.hostname}`, kind: 'http', upstream: `${parsed.protocol}//${parsed.host}` };
         const status = await forward(req, res, routeStub, parsed.pathname + parsed.search, raw, undefined);
-        void opts.control.ledger({
+        void writeRow({
           agentId: ctx.run.agentId,
           runId: ctx.run.runId,
           actor: `run:${ctx.run.agentId}`,
@@ -2827,7 +2942,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!standing.inGoodStanding) return deny(res, ctx, route, 402, budgetError(ctx), { window: standing.window });
       }
 
-      let raw = await readBody(req, limit);
+      let raw: Buffer;
+      try {
+        raw = await readBody(req, limit);
+      } catch (err) {
+        if ((err as { status?: number }).status === 413) return deny(res, ctx, route, 413, 'request_too_large');
+        throw err;
+      }
       // E3.2 (#299): a helper is read-only on every route but the factory model API, whatever its parent may do, and
       // reaches no connection route.
       if (ctx.helperOf && route.connection) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
@@ -3056,7 +3177,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         clientSocket.write(`HTTP/1.1 ${line}\r\n\r\n`);
         clientSocket.destroy();
       };
-      if (ctx.agentState === 'ISOLATED' || ctx.agentState === 'PAUSED' || ctx.run.state === 'BLOCKED_UNHEALTHY') return refuse('403 Forbidden', 403);
+      const halted = haltedReason(ctx);
+      if (halted) {
+        recordHalted(ctx, halted, destHost);
+        return refuse('403 Forbidden', 403);
+      }
 
       if (!destHost || isNaN(destPort)) return refuse('400 Bad Request', 400);
 
@@ -3065,13 +3190,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
 
       if (roleDeniedHost(readRoleAccess(ctx.access), routes, destHost)) {
-        void opts.control.ledger({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: destHost }).catch(() => {});
+        void writeRow({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: destHost }).catch(() => {});
         return refuse('403 Forbidden', 403);
       }
 
       if (ctx.helperOf || !isHostAllowed(ctx.policy, routes, destHost)) {
 
-        void opts.control.ledger({
+        void writeRow({
           agentId: ctx.run.agentId,
           runId: ctx.run.runId,
           actor: `run:${ctx.run.agentId}`,
@@ -3086,7 +3211,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (head && head.length) upstreamSocket.write(head);
         upstreamSocket.pipe(clientSocket);
         clientSocket.pipe(upstreamSocket);
-        void opts.control.ledger({
+        void writeRow({
           agentId: ctx.run.agentId,
           runId: ctx.run.runId,
           actor: `run:${ctx.run.agentId}`,

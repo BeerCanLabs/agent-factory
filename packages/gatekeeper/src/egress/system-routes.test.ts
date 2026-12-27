@@ -174,7 +174,7 @@ describe('gatekeeper-egress refuses unsafe factory systems (E10, E5)', () => {
   });
 
   it('a factory system never replaces a landing-zone route (E10)', async () => {
-    const res = await call(egressPort, '/anthropic/v1/x', token);
+    const res = await call(egressPort, '/anthropic/v1/models', token);
     assert.equal(res.status, 200);
     assert.match(JSON.parse(res.text).path, /^\/static/);
     assert.equal(modelHits, 1);
