@@ -6,6 +6,7 @@
 import { JobsClient, protos } from '@google-cloud/run';
 import { toGcpSecretId } from '@beercanlabs/factory-secrets-bind';
 import { agentContainerSecrets, secretName } from '../aws/gatekeeper-held.js';
+import { pinnedArImage, type GcpRegistryClient } from './image-digest.js';
 
 type Job = protos.google.cloud.run.v2.IJob;
 type EnvVar = protos.google.cloud.run.v2.IEnvVar;
@@ -58,7 +59,7 @@ export async function registerAgentJob(
   serviceAccountEmail: string,
   memoryPrefix: string = agentId,
   launchEnv: Record<string, string> = {},
-  opts: { client?: Pick<JobsClient, 'createJob' | 'updateJob'> } = {},
+  opts: { client?: Pick<JobsClient, 'createJob' | 'updateJob'>; registry?: GcpRegistryClient } = {},
 ): Promise<string> {
   const projectId = process.env.FACTORY_GCP_PROJECT;
   if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
@@ -66,6 +67,8 @@ export async function registerAgentJob(
   const region = process.env.FACTORY_GCP_REGION;
   if (!region) throw new Error('FACTORY_GCP_REGION environment variable is not set');
 
+  // L4: the job names the image by digest.
+  const image = await pinnedArImage(imageUri, { client: opts.registry });
   const client = opts.client ?? new JobsClient();
   const parent = `projects/${projectId}/locations/${region}`;
   const jobName = `factory-agent-${agentId}`;
@@ -111,6 +114,7 @@ export async function registerAgentJob(
                   {
                     network: vpcNetwork,
                     subnetwork: agentsSubnet,
+                    tags: ['factory-agent'], // the landing zone's agent firewall rules target this tag
                   },
                 ],
                 egress: 'ALL_TRAFFIC' as const,
@@ -119,7 +123,7 @@ export async function registerAgentJob(
           : {}),
         containers: [
           {
-            image: imageUri,
+            image,
             name: 'worker',
             resources: {
               limits: {

@@ -1,22 +1,23 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { read, repoRoot } from './support.js';
 
-const root = join(import.meta.dirname, '..', '..', '..');
-const read = (p: string) => readFileSync(join(root, p), 'utf8');
+describe('console image carries everything server.ts imports at run time (#925)', () => {
+  const docker = read('packages/console/Dockerfile');
+  const bundle = /^RUN npx --no-install esbuild (packages\/console\/server\.ts .*) --outfile=packages\/console\/server\.js$/m.exec(docker)?.[1];
 
-describe('console image carries every source file server.ts imports at run time (#925)', () => {
-  it("the runtime stage COPYs each './src/*.js' import of packages/console/server.ts", () => {
-    const server = read('packages/console/server.ts');
-    const docker = read('packages/console/Dockerfile');
-    const imports = [...server.matchAll(/from '\.\/(src\/[^']+)\.js'/g)].map((m) => `${m[1]}.ts`);
-    assert.ok(imports.length > 0, 'server.ts imports at least one local source file');
-    for (const f of imports) {
-      assert.ok(
-        docker.includes(`COPY packages/console/${f} ./packages/console/${f}`),
-        `packages/console/Dockerfile must COPY packages/console/${f}: server.ts imports it and tsx runs it from source (the image crashed with ERR_MODULE_NOT_FOUND without it)`,
-      );
-    }
+  it('the image runs one bundled file, and copies it', () => {
+    assert.ok(bundle, 'the builder stage bundles server.ts');
+    assert.match(docker, /^COPY --from=builder \/app\/packages\/console\/server\.js \.\/server\.js$/m);
+    assert.match(docker, /^CMD \["node", "server\.js"\]$/m);
+  });
+
+  it('BR2 the bundle, made with the image’s own command, imports nothing but Node itself', () => {
+    const out = execFileSync(join(repoRoot, 'node_modules/.bin/esbuild'), bundle!.split(/\s+/), { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const imports = [...out.matchAll(/^import\b[^;]*?from\s+"([^"]+)";/gm)].map((m) => m[1]);
+    assert.ok(imports.length > 0);
+    assert.deepEqual(imports.filter((i) => !i.startsWith('node:')), [], 'the image crashed with ERR_MODULE_NOT_FOUND when an import was missing from it');
   });
 });

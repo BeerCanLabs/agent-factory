@@ -572,7 +572,7 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     assert.ok(entries.some((e) => e.action === 'AGENT_DEPLOYED'));
   });
 
-  it('allows owner/admin converting agent to adopt unapproved own-use spec: 1 package with tests: passed, refuses non-owner (H7, A7, A12)', async () => {
+  it('SK1 converting an agent gives it an own-use package only once a person has approved the version, and never a non-owner (GAP-465, A12)', async () => {
     const reg = skillRegistry(state);
     reg.save({
       id: 'own-use-skill',
@@ -618,11 +618,15 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     registryOf(state).save(repoAlienAgent);
     state.policies.set('repo-alien', { routes: ['models'], models: ['gemini-2.0-flash'] });
 
-    const alienRes = await call('/api/v1/agents/repo-alien/convert', 'POST', ADMIN, {
+    const convertAlien = () => call('/api/v1/agents/repo-alien/convert', 'POST', ADMIN, {
       soul: 'Alien soul',
       memory: { archetype: 'personal-assistant' },
       skills: [{ id: 'own-use-skill', version: '1.0.0' }],
     });
+    assert.equal((await convertAlien()).status, 403, 'a non-owner is told only that it is private');
+    const approve = () => reg.save({ ...reg.get('own-use-skill', '1.0.0')!, status: 'approved' });
+    approve();
+    const alienRes = await convertAlien();
     assert.equal(alienRes.status, 403);
     assert.equal(alienRes.body?.error, 'skill_private');
 
@@ -649,11 +653,16 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     registryOf(state).save(repoOperatorAgent);
     state.policies.set('repo-operator', { routes: ['models'], models: ['gemini-2.0-flash'] });
 
-    const operatorRes = await call('/api/v1/agents/repo-operator/convert', 'POST', OPERATOR, {
+    const convertOperator = () => call('/api/v1/agents/repo-operator/convert', 'POST', OPERATOR, {
       soul: 'Operator soul',
       memory: { archetype: 'personal-assistant' },
       skills: [{ id: 'own-use-skill', version: '1.0.0' }],
     });
+    reg.save({ ...reg.get('own-use-skill', '1.0.0')!, status: 'pending' });
+    const early = await convertOperator();
+    assert.deepEqual([early.status, early.body?.error], [409, 'skill_unavailable']);
+    approve();
+    const operatorRes = await convertOperator();
     assert.equal(operatorRes.status, 200, JSON.stringify(operatorRes.body));
     assert.equal(operatorRes.body?.ok, true);
     assert.equal(operatorRes.body?.createdFrom, 'configuration');

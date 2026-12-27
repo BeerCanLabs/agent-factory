@@ -20,6 +20,11 @@ jobs:
           python-version: '3.12'
       # npm ci installs exactly the lockfile and never rewrites it (GAP-172).
       - run: npm ci
+      # BR2: a new high or critical advisory in a production dependency fails the build, on a pull request or nightly.
+      - name: Production dependency audit
+        run: |
+          node --test .github/scripts/audit-production.test.mjs
+          node .github/scripts/audit-production.mjs
       # Terraform for the landing-zone mock-provider tests. main.tf only needs >= 1.10.0, but the
       # tftest files use override_during (added in Terraform 1.11), so CI must run 1.11 or newer.
       - uses: hashicorp/setup-terraform@v3

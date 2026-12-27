@@ -45,13 +45,15 @@ export async function provisionAgentServiceAccount(
     .replace(/[^a-z0-9-]/g, '-')
     .slice(0, 30)
     .replace(/-+$/, '');
-  const saEmail = `${saAccountId}@${projectId}.iam.gserviceaccount.com`;
+  // Agent accounts may live in a project of their own; buckets and secrets stay in the factory's.
+  const identityProject = process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT || projectId;
+  const saEmail = `${saAccountId}@${identityProject}.iam.gserviceaccount.com`;
 
   const client = opts.client ?? (await getAuthClient());
 
   try {
     await client.request({
-      url: `https://iam.googleapis.com/v1/projects/${projectId}/serviceAccounts`,
+      url: `https://iam.googleapis.com/v1/projects/${identityProject}/serviceAccounts`,
       method: 'POST',
       data: {
         accountId: saAccountId,

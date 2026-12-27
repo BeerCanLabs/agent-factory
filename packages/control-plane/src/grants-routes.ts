@@ -463,6 +463,10 @@ export function checkAuthz(
         },
       };
     }
+    // SK1 (GAP-465): no role gets past a version nobody has approved, so the answer names none. Deciding it is a separate privilege.
+    if (targetPrivilege === 'skills.adopt.request' && !adoptVerdict.ok && adoptVerdict.error === 'skill_not_approved') {
+      return { status: 200, body: { allowed: false, requiredRole: null, reason: adoptVerdict.message } };
+    }
   }
 
   return {

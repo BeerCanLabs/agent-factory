@@ -106,6 +106,9 @@ describe('cloudRunRuntime', () => {
   });
 });
 
+/** Stand-in for the bucket between build stages. */
+const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => `https://write.example/${k}`, put: async () => undefined };
+
 describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
   const C = 'e3410b53beb5bfb037ff1444e1778acd32c39530';
   const AR = 'us-central1-docker.pkg.dev/bcl-factory/factory-prod-agents/dynamic';
@@ -113,6 +116,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
   afterEach(() => {
     delete process.env.FACTORY_GCP_PROJECT;
     delete process.env.FACTORY_ARTIFACT_REGISTRY;
+    delete process.env.FACTORY_BUILDER_SA;
     delete process.env.FACTORY_SECRETS_GCP_PREFIX;
     delete process.env.FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS;
   });
@@ -139,32 +143,38 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     }
   });
 
-  it('starts the pinned Cloud Build with clone/test/build/push steps and returns the immutable image URI', async () => {
+  it('starts the pinned Cloud Build as three stages and returns the image by digest', async () => {
     process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
     process.env.FACTORY_ARTIFACT_REGISTRY = AR;
-    let created: GcpBuild | undefined;
+    process.env.FACTORY_BUILDER_SA = 'factory-prod-cb@bcl-factory.iam.gserviceaccount.com';
+    const created: GcpBuild[] = [];
     let polls = 0;
     const client = {
       async createBuild(req: { projectId?: string; build?: GcpBuild }) {
-        created = req.build;
-        return [{ metadata: { build: { id: 'cb-1' } } }] as any;
+        created.push(req.build!);
+        return [{ metadata: { build: { id: `cb-${created.length}` } } }] as any;
       },
       async getBuild() {
         polls += 1;
-        return [{ id: 'cb-1', status: polls < 2 ? 'WORKING' : 'SUCCESS' }] as any;
+        return [{ status: polls < 2 ? 'WORKING' : 'SUCCESS' }] as any;
+      },
+    };
+    const DIGEST = `sha256:${'d'.repeat(64)}`;
+    let asked = 0;
+    const registry = {
+      async request() {
+        if (asked++ === 0) throw Object.assign(new Error('no such tag'), { code: 404 });
+        return { data: { version: `projects/p/locations/l/repositories/r/packages/i/versions/${DIGEST}` } };
       },
     };
     const uri = await buildAgentImage(
       'donna',
       { repo: 'https://github.com/BeerCanLabs/donna-agent.git', commit: C },
-      { client, pollMs: 1 },
+      { client, registry, handoff, pollMs: 1 },
     );
-    assert.equal(uri, `${AR}:donna-e3410b53beb5`);
-    assert.deepEqual(
-      created?.steps?.map((s) => s.id),
-      ['clone', 'test', 'build', 'push'],
-    );
-    assert.equal(polls, 2);
+    assert.equal(uri, `${AR}@${DIGEST}`);
+    assert.deepEqual(created.map((b) => b.steps?.map((s) => s.id)), [['clone', 'scan', 'store'], ['source', 'build', 'upload', 'test'], ['image', 'seal', 'push']]);
+    assert.equal(polls, 4);
   });
 
   it('registers Cloud Run Job with S1 secret filtering, prefix encoding, and gcs:// mind store', async () => {
@@ -194,7 +204,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     let capturedJob: any;
     const jobName = await registerAgentJob(
       'donna',
-      `${AR}:donna-e3410b53beb5`,
+      `${AR}@sha256:${"d".repeat(64)}`,
       ['ANTHROPIC_API_KEY', 'DISCORD_BOT_TOKEN'],
       'factory-agent-donna@bcl-factory.iam.gserviceaccount.com',
       'donna',
@@ -258,5 +268,31 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     const secretPost = requests.filter((r) => r.url.endsWith(':setIamPolicy'));
     assert.equal(secretPost.length, 1);
     assert.ok(secretPost[0].url.includes('secrets/factory-prod-DISCORD_BOT_TOKEN'));
+  });
+
+  it('S1 creates the agent account in the agent identity project when there is one, and nothing else there', async () => {
+    process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
+    process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT = 'bcl-agents';
+    process.env.FACTORY_MIND_BUCKET = 'mind';
+    try {
+      const urls: string[] = [];
+      const email = await provisionAgentServiceAccount('donna', ['DISCORD_BOT_TOKEN'], { client: { async request(r) { urls.push(r.url); return { data: {} }; } } });
+      assert.equal(email, 'factory-agent-donna@bcl-agents.iam.gserviceaccount.com');
+      assert.deepEqual(urls.filter((u) => u.includes('bcl-agents')), ['https://iam.googleapis.com/v1/projects/bcl-agents/serviceAccounts']);
+      assert.ok(urls.some((u) => u.includes('projects/bcl-factory/secrets/')));
+    } finally {
+      delete process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT;
+    }
+  });
+
+  it('BR1 an agent job on the agents subnet carries the tag its firewall rules target', async () => {
+    Object.assign(process.env, { FACTORY_GCP_PROJECT: 'p', FACTORY_GCP_REGION: 'r', FACTORY_GCP_VPC_NETWORK: 'n', FACTORY_GCP_AGENTS_SUBNET: 's' });
+    try {
+      let job: any;
+      await registerAgentJob('donna', `${AR}@sha256:${'d'.repeat(64)}`, [], 'sa', 'donna', {}, { client: { async createJob(r: any) { job = r.job; return [{ promise: async () => {} }] as any; }, async updateJob() { throw new Error('no'); } } });
+      assert.deepEqual(job.template.template.vpcAccess.networkInterfaces, [{ network: 'n', subnetwork: 's', tags: ['factory-agent'] }]);
+    } finally {
+      for (const k of ['FACTORY_GCP_REGION', 'FACTORY_GCP_VPC_NETWORK', 'FACTORY_GCP_AGENTS_SUBNET']) delete process.env[k];
+    }
   });
 });

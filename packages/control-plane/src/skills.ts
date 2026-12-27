@@ -368,9 +368,12 @@ export function adoptContextForAgent(
         state.groups!.getUserRoles(o).length > 0 ? state.groups!.listUserGroups(o).map((g) => g.id) : [],
       )
     : [];
+  // A removed agent's configuration history is not something a new agent of the same id already has.
+  const current = state.agents.has(agentId) ? state.configs?.current(agentId)?.skills : undefined;
   return {
     agentOwners: normalizedActors,
     userGroups: [...new Set(userGroups)],
+    ...(current?.length ? { current } : {}),
     ...(state.grants
       ? {
           resolveSkillOwner: (skillId: string, rec: SkillVersionRecord) =>
@@ -1154,10 +1157,16 @@ async function checkerFor(state: FactoryState): Promise<SkillChecker | undefined
   return checker;
 }
 
+/** The deployment's test stage for a package that is not registered (a Skill Builder dry run), when it has one. */
+export async function packageTester(state: FactoryState): Promise<{ start: NonNullable<SkillChecker['dryRun']>; result: SkillChecker['result'] } | undefined> {
+  const checker = await checkerFor(state);
+  return checker?.dryRun ? { start: checker.dryRun.bind(checker), result: checker.result.bind(checker) } : undefined;
+}
+
 /** Waits for a run in the background (the checker polls its build service, never an API request) and records it. */
 function watchSkillChecks(state: FactoryState, checker: SkillChecker, id: string, version: string, runId: string): void {
   void checker
-    .result(runId)
+    .result(runId, skillRegistry(state).get(id, version)?.manifest)
     .catch((err): SkillCheckOutcome => ({ passed: false, failures: [`checks: the check run could not be followed (${err instanceof Error ? err.message : String(err)})`] }))
     .then((outcome) => recordSkillChecks(state, id, version, { ...outcome, run: runId }))
     .catch((err) => console.warn(`[control-plane] failed to record skill checks for ${id}@${version}:`, err));
