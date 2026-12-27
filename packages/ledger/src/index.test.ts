@@ -106,6 +106,23 @@ describe('toLedgerEvent', () => {
     assert.ok(!('cacheReadTokens' in bad) && !('cacheWriteTokens' in bad) && !('thinkingTokens' in bad));
   });
 
+  it('keeps the method and path shape of an undeclared write, on those rows only and in their own form only', () => {
+    const row = (action: string, method: unknown, pathShape: unknown) => {
+      const e = toLedgerEvent({ agentId: 'a', type: 'action', action, method, pathShape });
+      return [e.method, e.pathShape];
+    };
+    for (const action of ['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED']) {
+      assert.deepEqual(row(action, 'POST', '/v1.0/me/messages/{}'), ['POST', '/v1.0/me/messages/{}']);
+      assert.deepEqual(row(action, 'DELETE', '/'), ['DELETE', '/']);
+      assert.deepEqual(row(action, 'POST', '/users/a@b.example/x%20y/{id}'), ['POST', '/users/{}/{}/{}'], 'a part of another form is not kept');
+      assert.deepEqual(row(action, 'some text', 'some text'), [undefined, undefined]);
+      assert.deepEqual(row(action, 'post', '/a?q=b c'), [undefined, '/{}']);
+      assert.deepEqual(row(action, 7, ['/a']), [undefined, undefined]);
+      assert.deepEqual(row(action, 'PUT', '/a'.repeat(13)), ['PUT', '/a'.repeat(12)]);
+    }
+    assert.deepEqual(row('EGRESS_ALLOWED', 'POST', '/v1.0/me'), [undefined, undefined]);
+  });
+
   it('size is the row count, before and after reopening', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ledger-size-'));
     const l = new FileLedger(join(dir, 'l.jsonl'));
