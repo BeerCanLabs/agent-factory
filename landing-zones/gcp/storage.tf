@@ -98,3 +98,26 @@ resource "google_storage_bucket" "config" {
     environment = var.environment
   }
 }
+
+# Dedicated add-on data bucket (§6.20 AS4): mounted by Cloud Run add-on services with zero access to factory state or secrets.
+resource "google_storage_bucket" "addons" {
+  lifecycle {
+    prevent_destroy = true
+  }
+
+  name                        = "${local.name}-addons-${var.project_id}"
+  location                    = var.region
+  force_destroy               = false
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  versioning {
+    enabled = true
+  }
+
+  labels = {
+    component   = "addons"
+    environment = var.environment
+  }
+}
+

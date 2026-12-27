@@ -21,8 +21,9 @@ locals {
   # Sign-in hosts (mirrors the AWS landing zone). A sign-in started on the console host finishes there, so its session
   # cookie lands where people browse; the console proxies /api/v1/* to the control plane.
   console_origin        = local.console_enabled ? "https://${var.console_hostname}" : ""
+  console_extra_origins = [for h in var.console_extra_hostnames : "https://${h}"]
   login_base_url        = var.factory_login_base_url != "" ? var.factory_login_base_url : (local.auth_hostname != "" ? "https://${local.auth_hostname}" : "")
-  login_allowed_origins = length(var.factory_login_allowed_origins) > 0 ? var.factory_login_allowed_origins : compact([local.auth_hostname != "" ? "https://${local.auth_hostname}" : "", local.console_origin])
+  login_allowed_origins = length(var.factory_login_allowed_origins) > 0 ? var.factory_login_allowed_origins : distinct(compact(concat([local.auth_hostname != "" ? "https://${local.auth_hostname}" : "", local.console_origin], local.console_extra_origins)))
 }
 
 # ---- control plane -----------------------------------------------------------
@@ -140,6 +141,54 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         name  = "FACTORY_AGENT_SOURCE_TOKEN_SECRET"
         value = var.agent_source_token_secret_name
+      }
+      env {
+        name  = "FACTORY_RUNTIME_IMAGE"
+        value = var.shared_runtime_image
+      }
+      env {
+        name  = "FACTORY_RUNTIME_COMMIT"
+        value = var.shared_runtime_commit
+      }
+      env {
+        name  = "FACTORY_RUNTIME_REPO"
+        value = var.shared_runtime_repo
+      }
+      env {
+        name  = "FACTORY_REPOSITORY_AGENT_IDS"
+        value = var.repository_agent_ids
+      }
+      env {
+        name  = "FACTORY_SKILL_PACKAGES_URI"
+        value = "gcs://${google_storage_bucket.config.name}/skill-packages"
+      }
+      env {
+        name  = "FACTORY_ADDON_HOST"
+        value = "cloudrun"
+      }
+      env {
+        name  = "FACTORY_ADDON_FAMILY"
+        value = local.name
+      }
+      env {
+        name  = "FACTORY_GCP_PROJECT_NUMBER"
+        value = tostring(data.google_project.current.number)
+      }
+      env {
+        name  = "FACTORY_GCP_SERVICES_SUBNET"
+        value = google_compute_subnetwork.services.id
+      }
+      env {
+        name  = "FACTORY_ADDON_SA"
+        value = google_service_account.addon.email
+      }
+      env {
+        name  = "FACTORY_ADDON_DATA_BUCKET"
+        value = google_storage_bucket.addons.name
+      }
+      env {
+        name  = "FACTORY_ADDON_INVOKERS"
+        value = "allUsers"
       }
       env {
         name  = "FACTORY_PUBLIC_BASE_URL"
@@ -488,6 +537,10 @@ resource "google_cloud_run_v2_service" "console" {
         name  = "FACTORY_API_ORIGIN"
         value = local.api_hostname != "" ? "https://${local.api_hostname}" : ""
       }
+      env {
+        name  = "FACTORY_CONSOLE_ADDON_UPSTREAM"
+        value = "https://${local.name}-addon-{name}-${data.google_project.current.number}.${var.region}.run.app"
+      }
     }
   }
 }
@@ -581,8 +634,42 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
           }
         }
       }
+      env {
+        name  = "BUZZ_RELAY_URL"
+        value = var.buzz_relay_url
+      }
+      env {
+        name  = "BUZZ_GROUPS"
+        value = var.buzz_groups
+      }
+      env {
+        name  = "MAX_A2A_HOPS"
+        value = tostring(var.buzz_max_a2a_hops)
+      }
+      dynamic "env" {
+        for_each = var.buzz_invite_code_secret_name != "" ? [var.buzz_invite_code_secret_name] : []
+        content {
+          name = "BUZZ_INVITE_CODE"
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
     }
   }
+}
+
+# Internal-only ingress prevents internet access; invoker allows VPC callers (control-plane webhook forwarding) to reach gatekeeper-ingress without an extra OIDC hop.
+resource "google_cloud_run_v2_service_iam_member" "gatekeeper_ingress_internal_invoker" {
+  count    = local.images_ready ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.gatekeeper_ingress[0].name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
 }
 
 # ---- static cartridge agents (Cloud Run Jobs, scale to 0) --------------------
