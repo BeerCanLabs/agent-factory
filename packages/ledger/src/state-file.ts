@@ -40,6 +40,11 @@ export function writeFileAtomic(path: string, text: string, { keepPrevious = fal
   replace(path, text, sync, mode);
 }
 
+/** The documents in a directory listing, one whose replacement was interrupted included. */
+export function stateFileNames(names: readonly string[]): string[] {
+  return [...new Set(names.map((n) => n.replace(/\.json\.prev$/, '.json')))].filter((n) => n.endsWith('.json'));
+}
+
 export class StateFileDamagedError extends Error {
   readonly code = 'state_file_damaged';
   constructor(readonly path: string, readonly detail: string) {
@@ -72,7 +77,17 @@ export class StateFile<T> {
   /** The stored value; the previous copy when the file is damaged; undefined when there is neither. */
   read(): T | undefined {
     this.problem = undefined;
-    if (!existsSync(this.path)) return undefined;
+    if (!existsSync(this.path)) {
+      // Not every disk replaces a file in one step: gone with its previous copy still there is an interrupted write.
+      if (!existsSync(`${this.path}.prev`)) return undefined;
+      (this.opts.report ?? ((m: string) => console.error(m)))(`[state] ${this.path} is missing; using the previous copy (remove ${this.path}.prev too if it was removed on purpose)`);
+      try {
+        return this.load(`${this.path}.prev`);
+      } catch (err) {
+        this.problem = `it is missing, and its previous copy: ${err instanceof Error ? err.message : String(err)}`;
+        return undefined;
+      }
+    }
     try {
       return this.load(this.path);
     } catch (err) {
@@ -97,9 +112,10 @@ export class StateFile<T> {
 
   /** Removes the document and its previous copy. A damaged document is kept aside as `<file>.damaged`. */
   remove(): void {
-    if (this.problem !== undefined) renameSync(this.path, `${this.path}.damaged`);
-    else rmSync(this.path, { force: true });
+    // The previous copy first: left alone, it would bring the record back.
     rmSync(`${this.path}.prev`, { force: true });
+    if (this.problem !== undefined && existsSync(this.path)) renameSync(this.path, `${this.path}.damaged`);
+    else rmSync(this.path, { force: true });
     this.problem = undefined;
   }
 

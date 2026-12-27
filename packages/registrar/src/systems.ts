@@ -14,7 +14,7 @@
  */
 import { mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { StateFile, StateFileDamagedError, payloadHash, writeFileAtomic } from '@beercanlabs/factory-ledger';
+import { StateFile, StateFileDamagedError, payloadHash, stateFileNames, writeFileAtomic } from '@beercanlabs/factory-ledger';
 import { validateSystemProposal, type SystemDefinition, type SystemProposal } from '@beercanlabs/factory-contract';
 
 export type SystemSummary = {
@@ -80,7 +80,7 @@ export class SystemsStore {
     for (const ent of entries) {
       if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
       const sysDir = join(dir, ent.name);
-      const files = readdirSync(sysDir).filter((f) => f.endsWith('.json') && f !== 'current.json');
+      const files = stateFileNames(readdirSync(sysDir)).filter((f) => f !== 'current.json');
       const defs: SystemDefinition[] = [];
       for (const f of files) {
         const file = new StateFile<SystemDefinition>(join(sysDir, f));

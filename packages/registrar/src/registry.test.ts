@@ -129,6 +129,25 @@ describe('agent registry store', () => {
 });
 
 describe('R2 a damaged agent record', () => {
+  it('one lost while it was being replaced is read from its previous copy', () => {
+    const dir = tmp();
+    const error = mock.method(console, 'error', () => {});
+    try {
+      const registry = new AgentRegistry(dir);
+      registry.save(agent());
+      registry.update(agent({ state: 'PAUSED' }));
+      rmSync(join(dir, 'ada.json'));
+      assert.deepEqual(loadDynamicRegistry(dir).map((a) => a.id), ['ada']);
+      registry.update(agent({ state: 'ISOLATED' }));
+      assert.equal(loadDynamicRegistry(dir)[0].state, 'ISOLATED');
+      registry.remove('ada');
+      assert.deepEqual(loadDynamicRegistry(dir), []);
+    } finally {
+      error.mock.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('is kept, served from its previous copy, and not written over', () => {
     const dir = tmp();
     const warnings: string[] = [];

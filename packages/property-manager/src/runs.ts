@@ -3,7 +3,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rea
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
-import { StateFile, writeFileAtomic } from '@beercanlabs/factory-ledger';
+import { StateFile, stateFileNames, writeFileAtomic } from '@beercanlabs/factory-ledger';
 
 export const TERMINAL_STATES = [
   'DONE',
@@ -181,13 +181,13 @@ export class FileRunStore extends MemoryRunStore {
   constructor(private readonly dir: string, load = true) {
     super();
     mkdirSync(dir, { recursive: true });
-    if (load) for (const name of readdirSync(dir)) if (name.endsWith('.json')) this.take(name);
+    if (load) for (const name of stateFileNames(readdirSync(dir))) this.take(name);
   }
 
   /** Open the store reading many documents at once: on a network disk each one is a wait. */
   static async open(dir: string): Promise<FileRunStore> {
     const store = new FileRunStore(dir, false);
-    const names = readdirSync(dir).filter((n) => n.endsWith('.json'));
+    const names = stateFileNames(readdirSync(dir));
     const found: Array<Run | undefined> = [];
     let next = 0;
     const reader = async () => {
