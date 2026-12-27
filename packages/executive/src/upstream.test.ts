@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { callProvider, refused, retryAfterMs } from './upstream.js';
 import { SseMeter } from './meter.js';
@@ -8,6 +8,10 @@ const hang: typeof fetch = (_u, init) => new Promise((_r, x) => init!.signal!.ad
 const thrown = async (p: Promise<unknown>) => p.then(() => assert.fail('no error'), (e) => e as ModelUpstreamError);
 
 describe('E3 a provider call says how it ended', () => {
+  // AbortSignal.timeout does not keep the process alive.
+  let alive: NodeJS.Timeout;
+  before(() => void (alive = setInterval(() => {}, 1000)));
+  after(() => clearInterval(alive));
   it('a timeout is a 504 that may be billed; a cancelled call is not a timeout; no connection is not billed', async () => {
     const t = await thrown(callProvider('http://x', {}, { fetch: hang, timeoutMs: 20 }));
     assert.deepEqual([t.status, t.code, t.detail.mayBeBilled], [504, 'upstream_timeout', true]);

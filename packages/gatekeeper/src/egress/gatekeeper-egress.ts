@@ -636,9 +636,21 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const cachedPlatformCredentials = new Set<string>();
   /** Hosts each platform credential may be sent to: the upstreams of the approved systems that hold it (GAP-182). */
   const cachedCredentialHosts = new Map<string, Set<string>>();
-  /** Refresh factory systems when stale or on an unknown id; concurrent callers share one fetch. */
+  let lastRouteFailure = 0;
+  /**
+   * Refresh factory systems when stale or on an unknown id; concurrent callers share one fetch. A call waits for it only
+   * when the systems it would be judged on are well out of date; a refresh that has just failed is not waited for again.
+   */
   async function ensureRoutes(targetRouteId?: string): Promise<void> {
     if (!opts.control.systemRoutes) return;
+    const now = Date.now();
+    const known = lastRouteRefresh > 0 && (!targetRouteId || routes.has(targetRouteId));
+    if (known && now - lastRouteFailure < MISS_REFRESH_INTERVAL_MS) return;
+    if (known && now - lastRouteRefresh < 2 * ROUTE_REFRESH_INTERVAL_MS) return void refreshShared(targetRouteId);
+    return refreshShared(targetRouteId);
+  }
+
+  async function refreshShared(targetRouteId?: string): Promise<void> {
     if (inflight) return inflight;
     inflight = refreshRoutes(targetRouteId).finally(() => (inflight = undefined));
     return inflight;
@@ -657,6 +669,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // Keep the last known systems: a control-plane restart must not cut every agent off.
       console.error(`[gatekeeper-egress] system routes refresh: ${err instanceof Error ? err.message : String(err)}`);
       routesFailed = true;
+      lastRouteFailure = Date.now();
       return;
     }
     const remote = Array.isArray(remotePayload) ? remotePayload : remotePayload?.routes;
@@ -1136,7 +1149,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   async function loadContext(runId: string): Promise<RunContext | null> {
     const asOf = Date.now();
-    const ctx = await opts.control.runContext(runId);
+    let ctx: RunContext | null;
+    try {
+      ctx = await opts.control.runContext(runId);
+    } catch (err) {
+      console.error(`[gatekeeper-egress] run ${runId}: ${err instanceof Error ? err.message : String(err)}`);
+      throw Object.assign(new Error('control_plane_unavailable'), { status: 503, retryAfter: 2 });
+    }
     if (ctx) {
       contextAsOf.set(ctx, asOf);
       ctxCache.set(runId, { at: Date.now(), ctx });
@@ -3122,6 +3141,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // Circuit breaker: refuse to proxy if the ledger is unreachable.
       // Agents must not egress without an audit trail.
       if (opts.control.ledgerAvailable?.() === false) {
+        res.setHeader('retry-after', '2');
         return send(res, 503, { error: 'ledger_unavailable' });
       }
 
@@ -3453,7 +3473,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (status === 401) evictCredential(route, ctx);
     } catch (err) {
       if (err instanceof AddressRefusedError && asked) return refuseAddress(res, asked.ctx, asked.route, err);
-      const status = (err as { status?: number }).status ?? 500;
+      const { status = 500, retryAfter } = err as { status?: number; retryAfter?: number };
+      if (retryAfter && !res.headersSent) res.setHeader('retry-after', String(retryAfter));
       send(res, status, { error: redactSecrets(err instanceof Error ? err.message : String(err), secretValues) });
     }
   });
@@ -3605,8 +3626,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         else clientSocket.destroy();
       });
       clientSocket.on('error', () => upstreamSocket.destroy());
-    } catch {
-      clientSocket.destroy();
+    } catch (err) {
+      if ((err as { status?: number }).status === 503 && clientSocket.writable) clientSocket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\n\r\n');
+      else clientSocket.destroy();
     }
   });
 

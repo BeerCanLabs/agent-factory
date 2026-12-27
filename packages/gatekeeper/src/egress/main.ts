@@ -10,6 +10,7 @@ import { installGracefulShutdown } from '../shutdown.js';
 import { createBuzzExchangeClient } from '../buzz-exchange.js';
 import { gcpBillingProjectFromEnv } from './gcp-billing.js';
 import { controlFetch } from './control-fetch-error.js';
+import { LedgerQueue } from './ledger-queue.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -24,34 +25,30 @@ const config = process.env.FACTORY_GATEKEEPER_EGRESS_CONFIG
   : { routes: JSON.parse(process.env.FACTORY_GATEKEEPER_EGRESS_ROUTES ?? '[]') as Route[], prices: JSON.parse(process.env.FACTORY_PRICES ?? '{}') as Record<string, Price> };
 // Offered models (§6.9 M3): FACTORY_MODEL_CATALOG wins over a config file's `models`.
 const modelCatalog = process.env.FACTORY_MODEL_CATALOG ? parseModelCatalog(process.env.FACTORY_MODEL_CATALOG) : parseModelCatalog(JSON.stringify(config.models ?? {}));
-async function call(method: string, path: string, body?: unknown): Promise<Response> {
+/** What a call may wait for before it is answered: its run and the routes. A control plane that hangs must not hold every call. */
+const LOOKUP_MS = 2_000;
+async function call(method: string, path: string, body?: unknown, timeoutMs = 10_000): Promise<Response> {
   return controlFetch(FACTORY_URL, `${FACTORY_URL}${path}`, {
     method,
     headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
-// Circuit breaker: track Control Plane ledger health so the gatekeeper-egress can refuse
-// to proxy when the audit trail is unreachable, rather than crashing.
-let _ledgerUp = true;
-let _lastLedgerFailure = 0;
-const LEDGER_PROBE_INTERVAL_MS = 5_000;
-
-function markLedgerDown(): void {
-  _ledgerUp = false;
-  _lastLedgerFailure = Date.now();
-}
+// E3: rows that could not be delivered wait and are sent again; new calls are refused meanwhile.
+const ledgerQueue = new LedgerQueue({
+  async send(row) {
+    const res = await call('POST', '/api/v1/ledger', row);
+    const answer = (await res.json().catch(() => undefined)) as { eventId?: unknown } | undefined;
+    return { status: res.status, eventId: answer?.eventId };
+  },
+});
 
 const control: ControlClient = {
-  ledgerAvailable() {
-    if (_ledgerUp) return true;
-    // Half-open: allow a probe attempt after cooldown so recovery is automatic.
-    return Date.now() - _lastLedgerFailure > LEDGER_PROBE_INTERVAL_MS;
-  },
+  ledgerAvailable: () => ledgerQueue.available(),
   async runContext(runId) {
-    const res = await call('GET', `/api/v1/gatekeeper-egress/runs/${encodeURIComponent(runId)}`);
+    const res = await call('GET', `/api/v1/gatekeeper-egress/runs/${encodeURIComponent(runId)}`, undefined, LOOKUP_MS);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`control plane ${res.status}`);
     return res.json() as never;
@@ -131,7 +128,7 @@ const control: ControlClient = {
     await res.body?.cancel();
   },
   async systemRoutes() {
-    const res = await call('GET', '/api/v1/gatekeeper-egress/routes');
+    const res = await call('GET', '/api/v1/gatekeeper-egress/routes', undefined, LOOKUP_MS);
     if (!res.ok) throw new Error(`control plane system routes ${res.status}`);
     const body = (await res.json()) as { routes?: Route[]; platformCredentials?: string[]; platformCredentialHosts?: Record<string, string[]> };
     return { routes: body.routes ?? [], platformCredentials: body.platformCredentials ?? [], platformCredentialHosts: body.platformCredentialHosts ?? {} };
@@ -220,24 +217,7 @@ const control: ControlClient = {
     }
   },
   /** E5: resolves only when the control plane accepted the row. Anything else throws, so the caller keeps the spend pending. */
-  async ledger(event) {
-    let res: Response;
-    try {
-      res = await call('POST', '/api/v1/ledger', event);
-    } catch (err) {
-      markLedgerDown();
-      throw err;
-    }
-    await res.body?.cancel();
-    if (res.ok) {
-      if (!_ledgerUp) console.log('[gatekeeper-egress] ledger connection recovered');
-      _ledgerUp = true;
-      return;
-    }
-    // A 5xx is the ledger failing, for everyone. A 4xx is this one row refused: it pauses nobody else.
-    if (res.status >= 500) markLedgerDown();
-    throw new Error(`control plane refused the ledger row: ${res.status}`);
-  },
+  ledger: (event) => ledgerQueue.write(event),
 };
 
 const maxA2aHopsRaw = process.env.MAX_A2A_HOPS?.trim();
