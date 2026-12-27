@@ -10,11 +10,17 @@
       "default": "./dist/index.js"
     }
   },
+  "imports": {
+    "#signing": {
+      "types": "./dist/executive/sigv4.d.ts",
+      "default": "./dist/executive/sigv4.js"
+    }
+  },
   "bin": {
     "factory-hydrate": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.signing.json && tsc",
     "test": "tsx --test src/index.test.ts src/mind.test.ts src/shim.test.ts src/gatekeeper-egress-env.test.ts"
   },
   "devDependencies": {

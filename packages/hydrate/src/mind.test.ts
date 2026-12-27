@@ -294,14 +294,13 @@ for (const kind of ['s3', 'gcs'] as const) {
 describe('requests to S3 are signed as AWS documents', () => {
   const creds = { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' };
   const at = new Date('2013-05-24T00:00:00Z');
-  const empty = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-  const signature = (method: string, path: string, headers: Record<string, string>, bodySha256 = empty) =>
-    signS3({ method, url: `https://examplebucket.s3.amazonaws.com${path}`, headers, bodySha256 }, creds, 'us-east-1', at).authorization.split('Signature=')[1];
+  const signature = (method: string, path: string, headers: Record<string, string>, body = '') =>
+    signS3({ method, url: `https://examplebucket.s3.amazonaws.com${path}`, headers, body }, creds, 'us-east-1', at).authorization.split('Signature=')[1];
 
   it('matches the published examples for a read, a write and a listing', () => {
     assert.equal(signature('GET', '/test.txt', { Range: 'bytes=0-9' }), 'f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41');
     assert.equal(
-      signature('PUT', '/test%24file.text', { Date: 'Fri, 24 May 2013 00:00:00 GMT', 'x-amz-storage-class': 'REDUCED_REDUNDANCY' }, '44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072'),
+      signature('PUT', '/test%24file.text', { Date: 'Fri, 24 May 2013 00:00:00 GMT', 'x-amz-storage-class': 'REDUCED_REDUNDANCY' }, 'Welcome to Amazon S3.'),
       '98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd',
     );
     assert.equal(signature('GET', '/?max-keys=2&prefix=J', {}), '34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7');
