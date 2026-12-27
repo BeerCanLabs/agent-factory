@@ -503,7 +503,7 @@ days.
 15. **Workload-identity token exchange for gatekeeper ingress/egress, ingest and probes; remove `FACTORY_TOKEN`.**
 16. **Stop issuing non-expiring person `fk_` keys** — `POST /api/v1/keys` → device flow; admin override during migration.
 17. **Remove Cloudflare Access JWT and external OIDC bearer from `identify()`.**
-18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.** Control-plane mint and verify is #601 (`FACTORY_RUN_TOKEN_ALG`, default off). Egress verify is #764 and must land before the flag is turned on.
+18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.** Control-plane mint and verify is #601 (`FACTORY_RUN_TOKEN_ALG`, default off). The verifier a service without the private key uses is `PublicRunTokenVerifier` in `packages/auth`: it reads `/jwks` from the control plane and, while `FACTORY_RUN_TOKEN_KEY` is still set, also accepts the older kind. Three things must hold before the default changes: every landing zone keeps a permanent AS signing key (the control plane refuses `ES256` without one), the gatekeeper-egress uses that verifier, and it has rolled out before the control plane switches.
 19. **Turnstile on `/login` and `/device` with server-side Siteverify.**
 20. **Cloudflare: one rate-limit rule on auth endpoints** *(live config — needs Dale's yes).*
 21. **Cloudflare: BIC off for factory hosts, delete `/mcp` BIC rule `807657c1…`** *(live config — needs Dale's yes).*

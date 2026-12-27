@@ -1,7 +1,7 @@
 // DESIGN_AUTHORITY.md §6.15 (Gatekeeper), A1, A2: a run token speaks for exactly one live run of the agent it names.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { RunTokens } from '@beercanlabs/factory-auth';
+import { PublicRunTokenVerifier, RunTokens, loadAsKeySet, publicJwksOf } from '@beercanlabs/factory-auth';
 import { verifyRun, type VerifyRunInput } from './index.js';
 
 type Run = { agentId: string; state: 'WORKING' | 'DONE' | 'TIMED_OUT' };
@@ -47,6 +47,15 @@ describe('verifyRun', () => {
     const token = await mint('r1');
     assert.deepEqual(await verifyRun({ ...base(token), runId: 'r1b' }), { kind: 'refused' });
     assert.equal((await verifyRun({ ...base(token), runId: 'r1' })).kind, 'ok');
+  });
+
+  it('A2: gives the same verdicts when it holds only the public key', async () => {
+    const keys = await loadAsKeySet({});
+    const signer = new RunTokens(undefined, { alg: 'ES256', asKeys: keys });
+    const publicOnly = new PublicRunTokenVerifier({ fetchJwks: async () => publicJwksOf(keys) });
+    const verdict = async (runId: string, agentId = 'castle') => (await verifyRun({ ...base(await signer.mint({ runId, agentId })), tokens: publicOnly })).kind;
+    assert.deepEqual([await verdict('r1'), await verdict('r2'), await verdict('r4')], ['ok', 'refused', 'refused']);
+    assert.equal((await verifyRun({ ...base(await mint('r1')), tokens: publicOnly })).kind, 'not_a_run_token');
   });
 
   it('honors an ended run only where the caller says so, and only for what it says', async () => {
