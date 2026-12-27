@@ -304,10 +304,11 @@ export function isDeclaredAction(req: { actions?: readonly DeclaredAction[]; rou
   return same.some((a) => a.hold && matchPatternInAnyCase(a.path, candidates)) || candidates.every((c) => same.some((a) => matchPatternAgainstCandidates(a.path, [c])));
 }
 
-/** The shape of a path for the record: every segment that could name a person or a thing becomes `{}`. */
-export function pathShape(path: string): string {
+/** The shape of a path for the record: only words the route's own declared actions use are kept. Anything else could name a person or a thing, and becomes `{}`. */
+export function pathShape(path: string, actions: readonly DeclaredAction[], route: string): string {
+  const words = new Set(actions.filter((a) => a.route === route).flatMap((a) => a.path.split('/')).filter((s) => s && !/[{}*]/.test(s)));
   const segs = (path.split(/[?#]/, 1)[0] ?? '').split('/').filter(Boolean).slice(0, 12);
-  return `/${segs.map((s) => (/^[A-Za-z$][A-Za-z.$_-]{0,31}$|^v\d+(\.\d+)?$/.test(s) ? s : '{}')).join('/')}`;
+  return `/${segs.map((s) => (words.has(s) ? s : '{}')).join('/')}`;
 }
 
 /** Matches an HTTP request path against a skill action path pattern (exact segments and `{param}` templates). */

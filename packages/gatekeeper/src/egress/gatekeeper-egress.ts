@@ -3540,7 +3540,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         route.kind === 'http' &&
         !isDeclaredAction({ actions: ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])], route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath })
       ) {
-        const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest) };
+        const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest, ctx.grantedActions ?? [], route.id) };
         if (opts.enforceDeclaredActions) {
           ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_DECLARED', ...what });
           markOutcome(res, 'denied');
