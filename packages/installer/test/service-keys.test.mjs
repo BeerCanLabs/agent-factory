@@ -22,7 +22,8 @@ test('fresh install: creates both keys through a private file that is gone after
       const f = args[args.indexOf('--cli-input-json') + 1].replace(/^file:\/\//, '');
       assert.equal(statSync(f).mode & 0o777, 0o600);
       const body = JSON.parse(readFileSync(f, 'utf8'));
-      assert.match(body.SecretString, /FACTORY_KEY_/.test(body.Name) ? /^fk_[A-Za-z0-9_-]{43}$/ : /FACTORY_AS_SIGNING_KEY$/.test(body.Name) ? /^-----BEGIN PRIVATE KEY-----\n[\s\S]+-----END PRIVATE KEY-----\n$/ : /^[A-Za-z0-9_-]{43}$/);
+      if (/FACTORY_AS_SIGNING_KEY$/.test(body.Name)) assert.equal(createPrivateKey(body.SecretString).asymmetricKeyType, 'ec');
+      else assert.match(body.SecretString, /FACTORY_KEY_/.test(body.Name) ? /^fk_[A-Za-z0-9_-]{43}$/ : /^[A-Za-z0-9_-]{43}$/);
       files.push({ f, value: body.SecretString });
       return { code: 0, out: JSON.stringify({ ARN: arn(body.Name) }), err: '' };
     }
