@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { CHECK_STATE_CLAIM_MS, CheckStateLog, checkCompletedKey, checkStateOf, conductorEventFor, DeliveryLog, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
+import { CHECK_STATE_CLAIM_MS, CheckStateLog, checkCompletedKey, checkStateOf, conductorEventFor, DeliveryLog, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun, UNNAMED_DELIVERY_KEEP_MS } from './github-webhooks.js';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
@@ -193,6 +193,29 @@ describe('DeliveryLog survives a restart and releases a failed claim', () => {
   });
 });
 
+describe('A1: how long a delivery counts as handled (GAP-526)', () => {
+  it('a named delivery for 30 days, an unnamed one for 10 minutes, also after a restart', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'deliveries-'));
+    try {
+      let t = 1_000_000;
+      const open = () => new DeliveryLog(dir, () => t);
+      open().claim('a', 'named');
+      open().done('a', 'named', 'r1');
+      open().claim('a', 'unnamed', UNNAMED_DELIVERY_KEEP_MS);
+      open().done('a', 'unnamed', 'r2');
+      t += UNNAMED_DELIVERY_KEEP_MS - 1;
+      assert.equal(open().claim('a', 'unnamed', UNNAMED_DELIVERY_KEEP_MS)?.runId, 'r2');
+      t += 1;
+      assert.equal(open().claim('a', 'unnamed', UNNAMED_DELIVERY_KEEP_MS), undefined);
+      assert.equal(open().claim('a', 'named')?.runId, 'r1');
+      t += 30 * 24 * 60 * 60 * 1000;
+      assert.equal(open().claim('a', 'named'), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('/hooks/:agentId with GitHub App deliveries (GAP-258)', { concurrency: false }, () => {
   let cp: http.Server;
   let port = 0;
@@ -309,6 +332,23 @@ describe('/hooks/:agentId with GitHub App deliveries (GAP-258)', { concurrency: 
     const again = await hook('hooked', 'push', '11111111-aaaa-bbbb-cccc-000000000005', { ref: 'refs/heads/main' }, HOOK_SECRET);
     assert.equal(again.body.duplicate, true);
   });
+  it('A1 d7.1: a signed delivery starts one run, whatever id it comes back with, and per hook', async () => {
+    const body = { ref: 'refs/heads/repeat' };
+    const count = () => runsOf('hooked').length;
+    const before = count();
+    const first = await hook('hooked', 'push', '33333333-aaaa-bbbb-cccc-000000000001', body, HOOK_SECRET);
+    assert.equal(first.status, 202);
+    for (const id of ['33333333-aaaa-bbbb-cccc-000000000002', undefined]) {
+      const again = await hook('hooked', 'push', id, body, HOOK_SECRET);
+      assert.deepEqual([again.status, again.body.duplicate, again.body.runId], [200, true, first.body.runId]);
+    }
+    assert.equal(count(), before + 1);
+    assert.equal((await hook('hooked', 'push', '33333333-aaaa-bbbb-cccc-000000000003', { ref: 'refs/heads/other' }, HOOK_SECRET)).status, 202, 'another body is another delivery');
+    // The plain shared secret says nothing about the body: such a hook may send the same one every time.
+    const plain = () => fetch(`http://127.0.0.1:${port}/hooks/hooked`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-factory-secret': HOOK_SECRET }, body: JSON.stringify(body) });
+    assert.deepEqual([(await plain()).status, (await plain()).status], [202, 202]);
+  });
+
   it('the legacy header never maps an event; a conductor with a cartridge trigger still gets its own app\'s events', async () => {
     const payload = { action: 'created', repository: repo, issue: { number: 7 }, comment: { id: 5, body: '/approve cap $2,500' } };
     const body = JSON.stringify(payload);

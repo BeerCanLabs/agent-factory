@@ -243,7 +243,7 @@
      "intro": "Some tool calls need a person to say yes first.",
      "steps": [
       {
-       "t": "dispatchGated receives a call marked as needing approval."
+       "t": "The gatekeeper asks for a credential marked as needing approval."
       },
       {
        "t": "The Keymaster consults the Bouncer’s approval record. Only an approved, unused approval releases the credential; it is consumed on use.",

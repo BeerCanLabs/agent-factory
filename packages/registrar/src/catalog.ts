@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { StateFile, stateFileNames } from '@beercanlabs/factory-ledger';
 import { validateCartridge, classifySecrets, canonicalArchetype, type Archetype, connectionSchema, secretDeclarations, AGENT_KINDS, parseAgentKind, ROLE_NAME, ROUTE_ID, type AgentKind, type Surface, type Cartridge, type SecretsManifest, type Connection, type SecretDeclaration } from '@beercanlabs/factory-contract';
 
 export { AGENT_KINDS, parseAgentKind };
@@ -495,10 +496,11 @@ export function loadDynamicRegistry(registryDir: string): AgentRecord[] {
   if (!existsSync(registryDir)) return [];
   const records: AgentRecord[] = [];
   try {
-    for (const f of readdirSync(registryDir)) {
-      if (!f.endsWith('.json') || f.startsWith('_')) continue;
+    for (const f of stateFileNames(readdirSync(registryDir))) {
+      if (f.startsWith('_')) continue;
       try {
-        const data = JSON.parse(readFileSync(join(registryDir, f), 'utf8')) as AgentRecord;
+        // R2: a damaged record is kept, reported, and read from its previous copy.
+        const data = new StateFile<AgentRecord>(join(registryDir, f)).read();
         if (data && data.id) {
           const legacyBuiltinRow = FORMER_BUILTIN_IDS.has(data.id) && Boolean(data.isBuiltin || data.category === 'builtin');
           if (SYSTEM_SERVICE_IDS.has(data.id) || legacyBuiltinRow) {

@@ -36,9 +36,14 @@ export type CheckoutParams = {
   approvalId: string;
   gatedSecret: string;
   turnId: string;
+  /** The hash the approval was given for. Required: an approval releases only the exact request approved (S1). */
   proofHash?: string;
   actor?: string;
 };
+
+/** S1: the one approval that releases a gated secret names the Keymaster and that secret. */
+export const CHECKOUT_ROUTE = 'keymaster';
+export const checkoutTool = (gatedSecret: string): string => `checkout:${gatedSecret}`;
 
 export type EphemeralLease = {
   leaseId: string;
@@ -51,19 +56,6 @@ export type EphemeralLease = {
 
 export type CheckoutOutcome =
   | { ok: true; status: 200; lease: EphemeralLease }
-  | { ok: false; status: number; error: string; details?: unknown };
-
-export type GatedDispatchParams = CheckoutParams & {
-  targetUrl: string;
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string;
-  authHeaderName?: string;
-  authHeaderPrefix?: string;
-};
-
-export type GatedDispatchOutcome =
-  | { ok: true; status: number; body: string; headers: Record<string, string>; leaseId: string }
   | { ok: false; status: number; error: string; details?: unknown };
 
 export class Keymaster {
@@ -88,7 +80,7 @@ export class Keymaster {
   }
 
   /**
-   * Request verification and checkout of a gated secret.
+   * Request verification and checkout of a gated secret, for the gatekeeper-egress only (S1): no route gives the value to an agent.
    * Atomically burns approval, commits transaction to ledger (zero-knowledge), and dispenses ephemeral lease.
    */
   async checkout(params: CheckoutParams): Promise<CheckoutOutcome> {
@@ -96,7 +88,7 @@ export class Keymaster {
       return { ok: false, status: 400, error: 'missing_required_fields' };
     }
 
-    // The caller is authenticated before this is called (the Gatekeeper's `verifyRun`, GAP-137); the Keymaster does not check a run token.
+    // The caller is authenticated before this is called: the gatekeeper-egress, by its own credential.
 
     // 1. Verify run status if getRun provided
     let run: RunInfo | undefined;
@@ -115,16 +107,14 @@ export class Keymaster {
     // 2. Verify cartridge gated classification if getAgent provided
     if (run && this.getAgent) {
       const agent = await this.getAgent(run.agentId);
-      if (agent?.gated) {
-        if (!agent.gated.includes(params.gatedSecret)) {
-          await this.recordDenied(params, 'secret_not_gated', params.actor ?? `run:${run.agentId}`);
-          return {
-            ok: false,
-            status: 403,
-            error: 'secret_not_gated',
-            details: `Secret "${params.gatedSecret}" is not classified as gated for agent "${agent.id}"`,
-          };
-        }
+      if (!agent?.gated?.includes(params.gatedSecret)) {
+        await this.recordDenied(params, 'secret_not_gated', params.actor ?? `run:${run.agentId}`);
+        return {
+          ok: false,
+          status: 403,
+          error: 'secret_not_gated',
+          details: `Secret "${params.gatedSecret}" is not classified as gated for agent "${run.agentId}"`,
+        };
       }
     }
 
@@ -144,8 +134,17 @@ export class Keymaster {
       return { ok: false, status: 403, error: 'approval_scope_mismatch' };
     }
 
-    // 5. Verify authorization proof hash if provided or present
-    if (params.proofHash && approval.argsSha256 && params.proofHash !== approval.argsSha256) {
+    if (approval.kind !== undefined || approval.route !== CHECKOUT_ROUTE || approval.tool !== checkoutTool(params.gatedSecret)) {
+      await this.recordDenied(params, 'approval_scope_mismatch', actor, agentId);
+      return { ok: false, status: 403, error: 'approval_scope_mismatch', details: 'the approval is not for this secret' };
+    }
+
+    // 5. The caller proves it is asking for exactly what was approved
+    if (!params.proofHash) {
+      await this.recordDenied(params, 'proof_hash_required', actor, agentId);
+      return { ok: false, status: 403, error: 'proof_hash_required' };
+    }
+    if (!approval.argsSha256 || params.proofHash !== approval.argsSha256) {
       await this.recordDenied(params, 'proof_hash_mismatch', actor, agentId);
       return { ok: false, status: 403, error: 'proof_hash_mismatch' };
     }
@@ -220,54 +219,6 @@ export class Keymaster {
       status: 200,
       lease,
     };
-  }
-
-  /**
-   * Execute a gated dispatch directly on behalf of the agent.
-   * Checks out the secret, performs the request with the secret injected, and zeros the lease.
-   */
-  async dispatchGated(params: GatedDispatchParams): Promise<GatedDispatchOutcome> {
-    const checkout = await this.checkout(params);
-    if (!checkout.ok) {
-      return checkout;
-    }
-
-    const { lease } = checkout;
-    const authHeader = params.authHeaderName ?? 'Authorization';
-    const authPrefix = params.authHeaderPrefix ?? (authHeader.toLowerCase() === 'authorization' ? 'Bearer ' : '');
-    const headers = {
-      ...(params.headers ?? {}),
-      [authHeader]: `${authPrefix}${lease.value}`,
-    };
-
-    try {
-      const resp = await fetch(params.targetUrl, {
-        method: params.method ?? 'POST',
-        headers,
-        body: params.body,
-      });
-
-      const text = await resp.text();
-      const resHeaders: Record<string, string> = {};
-      resp.headers.forEach((v, k) => {
-        resHeaders[k] = v;
-      });
-
-      return {
-        ok: true,
-        status: resp.status,
-        body: text,
-        headers: resHeaders,
-        leaseId: lease.leaseId,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        status: 502,
-        error: 'dispatch_failed',
-        details: err instanceof Error ? err.message : String(err),
-      };
-    }
   }
 
   /**

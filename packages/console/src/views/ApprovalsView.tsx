@@ -616,6 +616,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                     ? `${nameOf(selected.agentId)} asks to send something through ${connectionName(selected.route)}. Nothing is sent until you decide.`
                     : `${nameOf(selected.agentId)} wants to use one of its tools. Its run is paused until you decide.`}
                 </div>
+                {selected.contentHidden && <div data-content-hidden>Only the people who can decide this, the agent's owners and the person who asked can see the message.</div>}
                 {showRaw && <div className="font-mono text-[10px] text-slate-400" data-raw-request>{selected.tool} · {selected.argsSha256}</div>}
               </div>
             )}

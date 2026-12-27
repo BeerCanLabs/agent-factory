@@ -274,7 +274,7 @@ export const factoryApi = {
     return request<Record<string, any>>(`/agents/${id}/updates/check`, { method: 'POST' });
   },
 
-  async installAgentUpdate(id: string, options: { mode?: 'drain' | 'restart_now'; version?: string; commit?: string } = {}): Promise<Record<string, any>> {
+  async installAgentUpdate(id: string, options: { version?: string; commit?: string } = {}): Promise<Record<string, any>> {
     return request<Record<string, any>>(`/agents/${id}/updates/install`, {
       method: 'POST',
       body: JSON.stringify(options),

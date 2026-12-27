@@ -98,6 +98,26 @@ describe('toLedgerEvent', () => {
     assert.equal(event.payloadSha256, payloadHash('SSN 123-45-6789 and a long secret thought'));
   });
 
+  it('keeps cache and thinking token counts and connection sizes, and only whole counts', () => {
+    const e = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 7, bytesSent: 10, bytesReceived: 0 });
+    assert.deepEqual([e.cacheReadTokens, e.cacheWriteTokens, e.thinkingTokens, e.bytesSent, e.bytesReceived], [5, 0, 7, 10, 0]);
+    const bad = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: '5', cacheWriteTokens: -1, thinkingTokens: 1.5, bytesSent: 'text' });
+    assert.ok(!('bytesSent' in bad));
+    assert.ok(!('cacheReadTokens' in bad) && !('cacheWriteTokens' in bad) && !('thinkingTokens' in bad));
+  });
+
+  it('size is the row count, before and after reopening', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-size-'));
+    const l = new FileLedger(join(dir, 'l.jsonl'));
+    const m = new MemoryLedger();
+    assert.equal(l.size + m.size, 0);
+    for (const x of [l, m]) for (let i = 0; i < 3; i++) x.append({ agentId: 'a', type: 'action' });
+    assert.equal(l.size, 3);
+    assert.equal(m.size, 3);
+    assert.equal(new FileLedger(join(dir, 'l.jsonl')).size, l.query().length);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('redacts known secret strings before flush', () => {
     const event = toLedgerEvent(
       { agentId: 'echo', type: 'action', action: 'used sk-live-super-secret' },

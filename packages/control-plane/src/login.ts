@@ -2,7 +2,7 @@
 import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import type { AuthResult } from '@beercanlabs/factory-auth';
+import { PendingTable, clientAddress, type AuthResult } from '@beercanlabs/factory-auth';
 import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
@@ -63,7 +63,7 @@ const earliest = (a?: number, b?: number): number | undefined => (a === undefine
  */
 export class SessionStore {
   private readonly sessions = new Map<string, StoredSession>();
-  private readonly pending = new Map<string, Pending>();
+  private readonly pending: PendingTable<Pending>;
   private readonly dirty = new Set<string>();
   private docVersion = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -73,7 +73,9 @@ export class SessionStore {
   constructor(
     private readonly now: () => number = Date.now,
     private readonly backend?: VersionedDocBackend<SessionsDoc>,
-  ) {}
+  ) {
+    this.pending = new PendingTable<Pending>(undefined, undefined, now);
+  }
 
   static async open(
     backend: VersionedDocBackend<SessionsDoc> = new MemoryDocBackend<SessionsDoc>(),
@@ -301,11 +303,10 @@ export class SessionStore {
   }
 
   /** OAuth state: one-time, short-lived, bound to its IdP and PKCE verifier. */
-  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string, setupTest?: { returnOrigin: string; mode: SetupTestMode }): { state: string; challenge: string } {
-    for (const [k, p] of this.pending) if (p.expiresAt <= this.now()) this.pending.delete(k);
+  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string, setupTest?: { returnOrigin: string; mode: SetupTestMode }, client = 'unknown'): { state: string; challenge: string } {
     const state = b64url(randomBytes(24));
     const verifier = b64url(randomBytes(32));
-    this.pending.set(state, { idp, verifier, expiresAt: this.now() + STATE_TTL_MS, ...(cli ? { cli } : {}), ...(oauthReq ? { oauthReq } : {}), ...(setupTest ? { setupTest } : {}) });
+    this.pending.set(state, { idp, verifier, expiresAt: this.now() + STATE_TTL_MS, ...(cli ? { cli } : {}), ...(oauthReq ? { oauthReq } : {}), ...(setupTest ? { setupTest } : {}) }, client);
     return { state, challenge: b64url(sha256(verifier)) };
   }
   /** #942: whether an OAuth state belongs to a setup test sign-in, without spending it. */
@@ -322,7 +323,7 @@ export class SessionStore {
   /** S13: a one-time code the CLI trades, with the verifier for `challenge`, for its key. */
   cliCode(owner: string, challenge: string): string {
     const code = b64url(randomBytes(24));
-    this.pending.set(code, { idp: 'cli', verifier: challenge, owner, expiresAt: this.now() + CLI_CODE_TTL_MS });
+    this.pending.set(code, { idp: 'cli', verifier: challenge, owner, expiresAt: this.now() + CLI_CODE_TTL_MS }, owner);
     return code;
   }
 }
@@ -692,7 +693,7 @@ async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: 
   if (!r) return true;
   const { p, ep } = r;
   {
-    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined);
+    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined, clientAddress(req));
     const u = new URL(ep.authorize);
     u.search = new URLSearchParams({ response_type: 'code', client_id: p.clientId, redirect_uri: callbackUrl(state, req, p.id), scope: ep.scope, state: st, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     res.writeHead(302, { location: u.toString(), 'cache-control': 'no-store', 'set-cookie': `${STATE_COOKIE}=${st}; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=${STATE_TTL_MS / 1000}` });
