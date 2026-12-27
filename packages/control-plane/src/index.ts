@@ -4,7 +4,6 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { Checkpointer, type CheckpointRef, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SharedLease, checkpointSinkFromEnv, dataDirFromEnv, finishArchive, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, readLedgerHistory, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
@@ -88,10 +87,6 @@ const IDLE_MS = parseInt(process.env.FACTORY_IDLE_MS || '3600000', 10);
 // R1: the factory's own state is kept apart from the ledger when FACTORY_DATA_DIR is set.
 const DATA_DIR = dataDirFromEnv();
 const RUNS_DIR = process.env.FACTORY_RUNS_DIR || join(DATA_DIR, 'runs');
-/** Answers 503 on the main port until the process that started it is gone. */
-const STANDBY = `const [port, parent] = process.argv.slice(1).map(Number);
-require('node:http').createServer((q, r) => r.writeHead(503, { 'content-type': 'application/json', 'retry-after': '2' }).end('{"error":"handed_over","message":"Another instance has taken over; try again"}')).listen(port, '0.0.0.0');
-setInterval(() => process.ppid === parent || process.exit(0), 500);`;
 const REGISTRY_DIR = process.env.FACTORY_REGISTRY_DIR || join(DATA_DIR, 'registry');
 
 // GAP-288 (fast start): where start-up time goes is logged, and the slow reads are not left to the AWS CLI.
@@ -783,9 +778,8 @@ handOver = () => {
     await releaseLease();
     console.log('[control-plane] ledger lease handed over; standing by');
     for (const sig of ['SIGTERM', 'SIGINT'] as const) process.removeAllListeners(sig);
-    // This process is held here, so no timer of its own can write again, while a child tells callers to try again.
-    spawnSync(process.execPath, ['-e', STANDBY, String(PORT), String(process.pid)], { stdio: ['ignore', 'inherit', 'inherit'] });
-    process.exit(0);
+    // Held here until the platform ends the process: its port is closed and no timer of its own can write again.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   })();
 };
 if (handOverAsked) handOver();

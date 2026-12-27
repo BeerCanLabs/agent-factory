@@ -213,8 +213,8 @@ describe('LG1 two instances that share no disk', () => {
       assert.ok(old.some((r) => r.action === 'PAUSE'), 'a row no checkpoint had shipped yet');
       assert.deepEqual(now.slice(0, old.length).map((r) => r.hash), old.map((r) => r.hash), 'every row of the old instance is in the new one\'s chain');
       assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
-      const refused = await a.get('/healthz');
-      assert.deepEqual([refused.status, refused.body.error], [503, 'handed_over']);
+      await assert.rejects(a.get('/healthz'), 'the old instance takes no more requests');
+      assert.equal(a.child.exitCode, null, 'and stays, so the platform does not start its release again');
       const size = chain('a').length;
 
       const again = await start('c', 'r1');
@@ -222,6 +222,7 @@ describe('LG1 two instances that share no disk', () => {
       assert.match(again.log(), /this release handed over already/);
       assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true, 'the successor still serves');
       assert.equal(chain('a').length, size, 'the old instance wrote nothing more');
+      assert.equal(await a.stop(), null, 'it still ends when told to');
       await b.stop();
       assert.equal(await again.listening, true, 'it takes the lease once it is free');
     } finally {
