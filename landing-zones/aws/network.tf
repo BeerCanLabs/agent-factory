@@ -796,10 +796,10 @@ locals {
   startup_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "secretsmanager"]
 
   # Default (no existing VPC), vpc_endpoints_mode = all: the full historical set in the agents subnets (ECR, logs, secretsmanager,
-  # bedrock-runtime, sts, ecs, ssm, monitoring); minimal: startup_endpoint_services only. Island placement (S17): the E0-final set from
+  # bedrock-runtime, sts, ecs); minimal: startup_endpoint_services only. Island placement (S17): the E0-final set from
   # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: startup_endpoint_services.
   interface_endpoint_services = var.existing_vpc_id == null && var.vpc_endpoints_mode != "all" ? local.startup_endpoint_services : var.existing_vpc_id == null ? [
-    "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
+    "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs",
     ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : local.startup_endpoint_services
 
   # Island placement (S17): the E0-final set from docs/island-privatelink-investigation.md. secretsmanager is

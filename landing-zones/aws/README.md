@@ -115,12 +115,10 @@ The agents' subnets carry these interface endpoints (`aws_vpc_endpoint.interface
 | `bedrock-runtime` | Interface |
 | `sts` | Interface |
 | `ecs` | Interface |
-| `ssm` | Interface |
-| `monitoring` | Interface |
 | `s3` (mind bucket and ECR layers only) | Gateway endpoint, no hourly charge |
 | `s3` and `dynamodb` for the service tables | Gateway endpoint, no hourly charge |
 
-**Price.** An interface endpoint bills per hour for each AZ it spans, and per GB processed. At an approximate AWS list price of $0.01 per endpoint-hour per AZ (about $7.30 a month), the nine interface endpoints cost about $0.09 an hour, roughly $66 a month, for each AZ they span. Going from 2 AZs to 3 adds that amount plus data processing. These are approximate list prices. They vary by region, so check the AWS pricing page for your region before you budget.
+**Price.** An interface endpoint bills per hour for each AZ it spans, and per GB processed. At an approximate AWS list price of $0.01 per endpoint-hour per AZ (about $7.30 a month), the seven interface endpoints cost about $0.07 an hour, roughly $51 a month, for each AZ they span. Going from 2 AZs to 3 adds that amount plus data processing. These are approximate list prices. They vary by region, so check the AWS pricing page for your region before you budget.
 
 **NAT gateways** (`nat` mode) bill hourly per NAT gateway and per GB processed. Three AZs mean three NAT gateways' hourly charges.
 
@@ -572,4 +570,4 @@ Every task image comes from a variable (`control_plane_image`, `gatekeeper_egres
 
 ## Cost notes
 
-At the defaults (`dual_homed`) there are no NAT gateways. Fixed costs are the ALB, the nine interface endpoints (billed hourly per AZ, two AZs; see [Interface endpoints and their cost](#interface-endpoints-and-their-cost)), EFS, and the always-on control plane, gatekeeper-egress and gatekeeper-ingress tasks. Agents cost nothing while idle.
+At the defaults (`dual_homed`) there are no NAT gateways. Fixed costs are the ALB, the seven interface endpoints (billed hourly per AZ, two AZs; see [Interface endpoints and their cost](#interface-endpoints-and-their-cost)), EFS, and the always-on control plane, gatekeeper-egress and gatekeeper-ingress tasks. Agents cost nothing while idle.

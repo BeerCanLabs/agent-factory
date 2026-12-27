@@ -167,7 +167,7 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const net = lz('network.tf');
     const iface = net.slice(net.indexOf('resource "aws_vpc_endpoint" "interface"')).split(/\nresource /)[0];
     assert.match(iface, /for_each\s*=\s*toset\(local\.interface_endpoint_services\)/);
-    // Every placement and endpoint mode has at least the start-up set (E6, GAP-480); the default list keeps all nine.
+    // Every placement and endpoint mode has at least the start-up set (E6, GAP-480); the default list keeps all seven.
     assert.match(net, /\n  startup_endpoint_services = \["ecr\.api", "ecr\.dkr", "logs", "secretsmanager"\]\n/);
     const svc = net.slice(net.indexOf('\n  interface_endpoint_services = ')).split(/\n\n/)[0];
     assert.match(svc, /var\.vpc_endpoints_mode != "all" \? local\.startup_endpoint_services :/, 'minimal is the start-up set');
@@ -180,7 +180,7 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.equal(net.split(islandDef).length - 1, 1, 'one island service list definition');
     const islandList = net.slice(islandAt + islandDef.length).split(']')[0];
     assert.deepEqual([...islandList.matchAll(/"([^"]+)"/g)].map((m) => m[1]), ['ecr.api', 'ecr.dkr', 'logs', 'ecs', 'sts', 'secretsmanager', 'ec2', 'iam', 'codebuild', 'events', 'sqs', 'ce'], 'placement island carries the E0-final set (S17) plus the X1208 additions');
-    for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs', 'ssm', 'monitoring']) {
+    for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs']) {
       assert.match(defBranch, new RegExp(`"${n.replace('.', '\\.')}"`), `default list keeps ${n}`);
     }
     assert.match(iface, /private_dns_enabled\s*=\s*true/);

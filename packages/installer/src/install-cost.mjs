@@ -43,7 +43,7 @@ export const PRICE = {
 };
 
 export const AWS_ENDPOINTS = [
-  'ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', ['bedrock', 'runtime'].join('-'), 'ecs', 'monitoring', 'ssm', 'sts',
+  'ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', ['bedrock', 'runtime'].join('-'), 'ecs', 'sts',
 ];
 
 /** The interface endpoints every install has: what an agent task needs to start and log. Agent subnets have no other path. */
@@ -96,19 +96,34 @@ function replacesPublicIngress(state) {
   return cloudflareOn(state) && state.tier !== 'enterprise';
 }
 
+/** The billed resources Terraform makes for a choice. landing-zones/aws/tests/tier_resources.json holds the same counts, checked on both sides. */
+export function awsResources(state) {
+  const alb = !replacesPublicIngress(state);
+  return {
+    zones: state.az,
+    interfaceEndpoints: (state.endpoints ? AWS_ENDPOINTS : AWS_STARTUP_ENDPOINTS).length,
+    natPerZone: state.egress === 'nat' ? state.az : 0,
+    outboundHosts: state.egress === 'nat' ? 0 : 1,
+    loadBalancers: alb ? 1 : 0,
+    // One public address per zone; AWS puts a load balancer in two zones at least.
+    albAddresses: alb ? Math.max(2, state.az) : 0,
+    webAcls: state.waf && alb ? 1 : 0,
+  };
+}
+
 export function awsCost(state) {
   const p = PRICE.aws;
+  const r = awsResources(state);
   const az = state.az;
   const compute = awsCompute(state.compute);
   const lines = [];
   const add = (id, label, amount, keepZero = false) => lines.push({ id, label, amount, keepZero });
 
   if (cloudflareOn(state)) add('cloudflare', 'Cloudflare Free (Tunnel + basic WAF)', 0, true);
-  if (!replacesPublicIngress(state)) add('alb', 'Application Load Balancer and public addresses', p.albMonth + (az === 2 ? p.albLcuMonth : 0) + az * p.ipv4Month);
-  add('compute', compute.label + ', console, and ingress', compute.cp + fargateMonth(0.5, 1) + fargateMonth(0.25, 0.5));
-  const endpoints = (state.endpoints ? AWS_ENDPOINTS : AWS_STARTUP_ENDPOINTS).length;
-  add('endpoints', endpoints + ' interface VPC endpoints × ' + az + ' zone' + (az > 1 ? 's' : ''), endpoints * az * p.endpointMonth);
-  if (state.egress === 'nat') add('egress', 'NAT gateway in each zone, plus Fargate gatekeeper-egress', az * p.natMonth + fargateMonth(0.5, 1));
+  if (!replacesPublicIngress(state)) add('alb', 'Application Load Balancer and public addresses', p.albMonth + p.albLcuMonth + r.albAddresses * p.ipv4Month);
+  add('compute', compute.label + ', console, and ingress', compute.cp + fargateMonth(0.5, 1) + (cloudflareOn(state) ? fargateMonth(0.5, 1) : fargateMonth(0.25, 0.5)));
+  add('endpoints', r.interfaceEndpoints + ' interface VPC endpoints × ' + az + ' zone' + (az > 1 ? 's' : ''), r.interfaceEndpoints * az * p.endpointMonth);
+  if (state.egress === 'nat') add('egress', 'NAT gateway in each zone, plus Fargate gatekeeper-egress', r.natPerZone * (p.natMonth + p.ipv4Month) + fargateMonth(0.5, 1));
   else add('egress', 'Dual-homed gatekeeper host; no NAT fee', p.t3SmallMonth + p.ebsMonth + p.ipv4Month);
   if (state.waf && !replacesPublicIngress(state)) add('waf', 'WAF on the load balancer', p.wafMonth);
   if (state.insights) add('insights', 'CloudWatch Container Insights', p.insightsMonth);

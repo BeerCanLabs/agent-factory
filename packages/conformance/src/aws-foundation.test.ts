@@ -109,4 +109,10 @@ describe('AWS foundation: every install tier', () => {
     assert.match(all, /AWS-RunPatchBaseline/);
     assert.match(block(all, 'aws_ecs_service', 'gatekeeper_egress'), /capacity_provider = "FARGATE"\s*\n\s*base\s*=\s*1/, 'at least one gatekeeper-egress task is on demand');
   });
+  it('R1: old memory versions are bounded, and no lifecycle rule can delete a deployed image (GAP-485)', () => {
+    assert.match(block(all, 'aws_s3_bucket_lifecycle_configuration', 'mind'), /noncurrent_days\s*=\s*90\s*\n\s*newer_noncurrent_versions = 10/);
+    // Platform images are deployed by digest, without a tag, so only the tag-addressed agent repository may expire images.
+    assert.deepEqual([...all.matchAll(/resource "aws_ecr_lifecycle_policy" "([^"]+)"/g)].map((m) => m[1]), ['dynamic_agents']);
+    assert.doesNotMatch(block(all, 'aws_ecr_lifecycle_policy', 'dynamic_agents'), /imageCountMoreThan|"any"|"tagged"/);
+  });
 });

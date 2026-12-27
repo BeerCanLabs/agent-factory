@@ -396,7 +396,7 @@ export function tradeoffs(cloud, tier, cloudflare) {
       'Only the four interface VPC endpoints agents need to start; per-zone NAT stays off.',
     ],
     enterprise: [
-      'Three availability zones, nine interface VPC endpoints per zone, a NAT gateway per zone, WAF, full observability, larger control plane (2 vCPU).',
+      'Three availability zones, seven interface VPC endpoints per zone, a NAT gateway per zone, WAF, full observability, larger control plane (2 vCPU).',
       'The dual-homed gatekeeper host is replaced by per-zone NAT gateways.',
     ],
   };

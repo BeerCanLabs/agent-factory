@@ -7,7 +7,7 @@ They carry `prevent_destroy` (or live outside the module), `factory plan` fails 
 | Resource | Holds | Protection |
 | --- | --- | --- |
 | `aws_efs_file_system.ledger` (+ mount targets, access point) | the ledger: agents, conversations, schedules, grants, approvals, runs | `prevent_destroy`; daily EFS backup (35 days) |
-| `aws_s3_bucket.mind` | agent memory and personalities (mind prefixes) | `prevent_destroy`, versioned |
+| `aws_s3_bucket.mind` | agent memory and personalities (mind prefixes) | `prevent_destroy`, versioned; old versions kept 90 days, the newest 10 always |
 | `aws_s3_bucket.ledger_worm` | Object Lock ledger checkpoints | `prevent_destroy`, Object Lock |
 | `aws_s3_bucket.config` | factory configuration documents (sessions, keys, settings) | `prevent_destroy`, versioned |
 | `aws_s3_bucket.skill_packages`, `aws_s3_bucket.data_exports` | skill packages, exports | `prevent_destroy`, versioned |

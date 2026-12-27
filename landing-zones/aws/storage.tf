@@ -30,6 +30,25 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "mind" {
   }
 }
 
+# R1 (GAP-485): a replaced or deleted version of an agent's memory is kept for 90 days, and the newest 10 of each file always.
+# The current version is never touched.
+resource "aws_s3_bucket_lifecycle_configuration" "mind" {
+  bucket = aws_s3_bucket.mind.id
+  rule {
+    id     = "old-memory-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days           = 90
+      newer_noncurrent_versions = 10
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+  depends_on = [aws_s3_bucket_versioning.mind]
+}
+
 # Write-once ledger copy. COMPLIANCE-mode Object Lock: no principal, including root, can delete or
 # overwrite a checkpoint before its retention date. This bucket cannot be destroyed while locked.
 resource "aws_s3_bucket" "ledger_worm" {
@@ -356,4 +375,20 @@ resource "aws_ecr_repository" "dynamic_agents" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# GAP-485: agent images are named by tag in every task definition, so an image that lost its tag to a rebuild is unused.
+# Never by count or age of a tagged image: a deployed agent may name an old tag. Only this repository: the platform's own
+# images are deployed by digest and carry no tag (packages/installer/src/mirror.mjs), so the same rule there would delete
+# images that are running.
+resource "aws_ecr_lifecycle_policy" "dynamic_agents" {
+  repository = aws_ecr_repository.dynamic_agents.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Images without a tag, 14 days after they were pushed"
+      selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 14 }
+      action       = { type = "expire" }
+    }]
+  })
 }

@@ -1,0 +1,82 @@
+{
+  "starter": {
+    "knobs": {
+      "az_count": 1,
+      "egress_mode": "dual_homed",
+      "vpc_endpoints_mode": "minimal",
+      "enable_public_alb": true,
+      "enable_waf": false,
+      "enable_cloudflare_tunnel": false
+    },
+    "cloudflare": false,
+    "resources": {
+      "zones": 1,
+      "interfaceEndpoints": 4,
+      "natPerZone": 0,
+      "outboundHosts": 1,
+      "loadBalancers": 1,
+      "albAddresses": 2,
+      "webAcls": 0
+    }
+  },
+  "starter_tunnel": {
+    "knobs": {
+      "az_count": 1,
+      "egress_mode": "dual_homed",
+      "vpc_endpoints_mode": "minimal",
+      "enable_public_alb": false,
+      "enable_waf": false,
+      "enable_cloudflare_tunnel": true
+    },
+    "cloudflare": true,
+    "resources": {
+      "zones": 1,
+      "interfaceEndpoints": 4,
+      "natPerZone": 0,
+      "outboundHosts": 1,
+      "loadBalancers": 0,
+      "albAddresses": 0,
+      "webAcls": 0
+    }
+  },
+  "standard": {
+    "knobs": {
+      "az_count": 2,
+      "egress_mode": "dual_homed",
+      "vpc_endpoints_mode": "minimal",
+      "enable_public_alb": true,
+      "enable_waf": true,
+      "enable_cloudflare_tunnel": false
+    },
+    "cloudflare": false,
+    "resources": {
+      "zones": 2,
+      "interfaceEndpoints": 4,
+      "natPerZone": 0,
+      "outboundHosts": 1,
+      "loadBalancers": 1,
+      "albAddresses": 2,
+      "webAcls": 1
+    }
+  },
+  "enterprise": {
+    "knobs": {
+      "az_count": 3,
+      "egress_mode": "nat",
+      "vpc_endpoints_mode": "all",
+      "enable_public_alb": true,
+      "enable_waf": true,
+      "enable_cloudflare_tunnel": false
+    },
+    "cloudflare": false,
+    "resources": {
+      "zones": 3,
+      "interfaceEndpoints": 7,
+      "natPerZone": 3,
+      "outboundHosts": 0,
+      "loadBalancers": 1,
+      "albAddresses": 3,
+      "webAcls": 1
+    }
+  }
+}

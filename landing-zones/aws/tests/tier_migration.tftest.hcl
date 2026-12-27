@@ -88,7 +88,7 @@ run "existing_two_az_nat_install" {
   command = plan
 
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 9 && length(aws_nat_gateway.egress) == 2 && length(aws_lb.factory) == 1
+    condition     = length(aws_vpc_endpoint.interface) == 7 && length(aws_nat_gateway.egress) == 2 && length(aws_lb.factory) == 1
     error_message = "the existing 2-AZ nat install plans Interface endpoints, two NAT gateways and the public ALB"
   }
   assert {

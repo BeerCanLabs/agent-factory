@@ -23,10 +23,10 @@ test('itemized lines sum to the displayed total for every cloud, tier, and Cloud
 });
 
 test('AWS interface endpoints match the landing-zone list and $7.30 per endpoint per AZ', () => {
-  assert.deepEqual(AWS_ENDPOINTS, ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'ecs', 'monitoring', 'ssm', 'sts']);
+  assert.deepEqual(AWS_ENDPOINTS, ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'ecs', 'sts']);
   assert.equal(PRICE.aws.endpointMonth, 7.3);
   const bill = awsCost(AWS_PRESETS.enterprise);
-  assert.equal(bill.lines.find((l) => l.id === 'endpoints').amount, 197.1);
+  assert.equal(bill.lines.find((l) => l.id === 'endpoints').amount, 153.3);
   // Starter and Standard pay for the four a task needs to start (GAP-480).
   assert.deepEqual(AWS_STARTUP_ENDPOINTS, ['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager']);
   assert.equal(awsCost(AWS_PRESETS.starter).lines.find((l) => l.id === 'endpoints').amount, 29.2);
@@ -36,9 +36,9 @@ test('AWS interface endpoints match the landing-zone list and $7.30 per endpoint
 test('tier totals land near the published planning figures when Cloudflare is off', () => {
   const aws = Object.fromEntries(Object.entries(AWS_PRESETS).map(([k, v]) => [k, awsCost(v).total]));
   const gcp = Object.fromEntries(Object.entries(GCP_PRESETS).map(([k, v]) => [k, gcpCost(v).total]));
-  assert.ok(Math.abs(aws.starter - 127) <= 5, 'aws starter ' + aws.starter);
+  assert.ok(Math.abs(aws.starter - 138) <= 5, 'aws starter ' + aws.starter);
   assert.ok(Math.abs(aws.standard - 219) <= 5, 'aws standard ' + aws.standard);
-  assert.ok(Math.abs(aws.enterprise - 483) <= 8, 'aws enterprise ' + aws.enterprise);
+  assert.ok(Math.abs(aws.enterprise - 460) <= 8, 'aws enterprise ' + aws.enterprise);
   assert.ok(Math.abs(gcp.starter - 53) <= 5, 'gcp starter ' + gcp.starter);
   assert.ok(Math.abs(gcp.standard - 80) <= 5, 'gcp standard ' + gcp.standard);
   assert.ok(Math.abs(gcp.enterprise - 151) <= 5, 'gcp enterprise ' + gcp.enterprise);
@@ -64,7 +64,8 @@ test('Cloudflare Free is a $0 line and replaces public ingress on Starter and St
         } else {
           assert.ok(on.lines.some((l) => l.id === 'frontdoor'));
         }
-        assert.equal(on.total, off.total);
+        // On AWS the tunnel runs beside gatekeeper-ingress, which doubles that task's size (GAP-485).
+        assert.equal(Math.round((on.total - off.total) * 100) / 100, cloud === 'aws' ? 9.01 : 0);
       }
     }
   }

@@ -26,7 +26,7 @@ variables {
   gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
 }
 
-# No-tier default: today's knobs, nine Interface endpoints, Insights on, public ALB on, tunnel off.
+# No-tier default: today's knobs, seven Interface endpoints, Insights on, public ALB on, tunnel off.
 run "no_tier_default_unchanged" {
   command = plan
 
@@ -35,8 +35,8 @@ run "no_tier_default_unchanged" {
     error_message = "no-tier defaults must stay az_count 2, dual_homed, endpoints all, Insights/ALB/WAF/flow logs on, tunnel off"
   }
   assert {
-    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring"])
-    error_message = "no-tier default keeps the nine Interface endpoints"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs"])
+    error_message = "no-tier default keeps the seven Interface endpoints"
   }
   assert {
     condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
@@ -243,8 +243,8 @@ run "enterprise" {
     error_message = "Enterprise spans 3 AZs with 3 NAT gateways"
   }
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 9 && length(aws_subnet.agents) == 3
-    error_message = "Enterprise plans 9 Interface endpoints across 3 AZs"
+    condition     = length(aws_vpc_endpoint.interface) == 7 && length(aws_subnet.agents) == 3
+    error_message = "Enterprise plans 7 Interface endpoints across 3 AZs"
   }
   assert {
     condition     = length(aws_wafv2_web_acl.alb) == 1 && one([for s in aws_ecs_cluster.factory.setting : s.value if s.name == "containerInsights"]) == "enabled" && length(aws_flow_log.vpc) == 1
@@ -445,7 +445,7 @@ run "composable_mixed_options" {
   }
 
   assert {
-    condition     = length(aws_subnet.service) == 1 && length(aws_vpc_endpoint.interface) == 9 && length(aws_nat_gateway.egress) == 1 && length(aws_wafv2_web_acl.alb) == 1 && var.enable_cloudflare_tunnel && !var.enable_container_insights && var.enable_flow_logs
+    condition     = length(aws_subnet.service) == 1 && length(aws_vpc_endpoint.interface) == 7 && length(aws_nat_gateway.egress) == 1 && length(aws_wafv2_web_acl.alb) == 1 && var.enable_cloudflare_tunnel && !var.enable_container_insights && var.enable_flow_logs
     error_message = "option variables compose independently: 1 AZ, endpoints on, NAT, AWS WAF, tunnel, Insights off, flow logs on"
   }
 }
