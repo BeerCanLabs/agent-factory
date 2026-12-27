@@ -25,8 +25,10 @@ export type { Run, RunState, RunStore } from './runs.js';
 export { pollQueueOnce, startQueuePollers } from './queues.js';
 export type { AwsCli, CreateRun, QueueAgent } from './queues.js';
 export {
-  SYSTEM, activeRun, applyKillSwitch, blockRun, bumpSecretGeneration, checkHealth, createRun, deliverToMailbox, finishRun, haltUnhealthy, reconcileRuns, resetAgent,
+  SYSTEM, activeRun, applyKillSwitch, blockRun, bumpSecretGeneration, checkHealth, createRun, deliverToMailbox, finishRun, nextFromMailbox, restoreMailboxes, haltUnhealthy, reconcileRuns, resetAgent,
   routeEvents, scheduleTimeout, markRunReady, secretGeneration, unblockRun,
 } from './lifecycle.js';
 export type { CreateRunOptions, PropertyManagerPolicies, PropertyManagerState, SecretGenerationState, MailboxMessage, MailboxQueue, Outcome } from './lifecycle.js';
 export { runtimeSecretPrefix, runtimeSecretName, isUnderRuntimePrefix, isHeldSecret } from './aws/gatekeeper-held.js';
+export { START_STAGES, noteStartStages, stageSeconds, startStages, type StartStage, type StartStages } from './start-timing.js';
+export { FileMailboxStore, type MailboxStore, type StoredMailbox, type StoredMessage } from './mailbox-store.js';

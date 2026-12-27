@@ -51,6 +51,19 @@ export class UnauthorizedCallerError extends Error {
   }
 }
 
+/** RT6: the agent could not be started for this message, after the factory tried for as long as it does. */
+export class NotStartedError extends Error {
+  constructor() {
+    super('the agent could not be started');
+    this.name = 'NotStartedError';
+  }
+}
+
+/** One sentence for the channel when the agent could not be started. */
+export function notStartedText(agentName: string): string {
+  return `⚠️ *${agentName} could not be started just now, so your message was not handled. Please send it again in a few minutes.*`;
+}
+
 /** The error for a wake the control plane did not accept; budget and authorization refusals are typed. */
 export function wakeFailure(status: number, body: string, kind: RefusedKind = 'wake'): Error {
   if (status === 402) {
@@ -168,7 +181,8 @@ export function createWakePath(opts: { factoryUrl: string; token?: string; fetch
     async wake(agentId, msg, requester) {
       const res = await post(agentId, 'wake', wakeBody(msg, requester), msg);
       if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
-      const body = (await res.json().catch(() => ({}))) as { runId?: unknown };
+      const body = (await res.json().catch(() => ({}))) as { runId?: unknown; state?: unknown; error?: unknown };
+      if (body.state === 'FAILED' && typeof body.error === 'string' && body.error.startsWith('start failed')) throw new NotStartedError();
       return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
     },
     async handoff(agentId, msg, requester) {

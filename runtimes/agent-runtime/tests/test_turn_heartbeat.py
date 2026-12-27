@@ -28,7 +28,8 @@ class TurnHeartbeat(Base):
         self.assertEqual(code, 0)
         during = [b for _, p, b, _ in fake.requests[at["from"] : at["to"]] if p == BEAT]
         self.assertGreaterEqual(len(during), 3)
-        self.assertTrue(all(b == {"busy": True} for b in during))
+        self.assertTrue(all(b["busy"] is True for b in during))
+        self.assertEqual([list(b["stages"]) for b in during if "stages" in b], [["firstModelCall"]], "RT4: told once")
         after = [b for _, p, b, _ in fake.requests[at["to"] :] if p == BEAT]
         self.assertEqual(after, [{"busy": True}], "one more as the turn ends, then none")
 

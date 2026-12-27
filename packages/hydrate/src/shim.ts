@@ -238,6 +238,8 @@ export async function serveVolumeRequests(mind: Pick<Mind, 'fetchVolume'>, dir: 
 }
 
 export async function main(argv: string[]): Promise<number> {
+  // RT4: what only the container can say about its start. Sent with the heartbeat until the factory has it.
+  let stages: Record<string, string> | undefined = { shimStarted: new Date().toISOString() };
   const cmd = argv[0] === '--' ? argv.slice(1) : argv;
   if (!cmd.length) {
     console.error('usage: factory-shim [--] <worker command...>');
@@ -266,6 +268,8 @@ export async function main(argv: string[]): Promise<number> {
     if (status === undefined || status >= 300) console.error(`[shim] result was not accepted: ${status ?? 'no response'}`);
     return 1;
   }
+
+  if (syncsMind && mind) stages.memoryLoaded = new Date().toISOString();
 
   // Prefetch run input to bridge it via FACTORY_INPUT and FACTORY_INPUT_FILE for decoupled workers
   const runId = process.env.FACTORY_RUN_ID;
@@ -314,9 +318,12 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   const beatEvery = Number(process.env.FACTORY_HEARTBEAT_SECONDS || '15') * 1000;
-  const beat = () => void post('heartbeat', { rssMb: rssMb(child.pid) });
-  beat();
-  const hb = setInterval(beat, beatEvery);
+  const beat = async () => {
+    const status = await post('heartbeat', { rssMb: rssMb(child.pid), ...(stages ? { stages } : {}) });
+    if (status !== undefined && status < 300) stages = undefined;
+  };
+  void beat();
+  const hb = setInterval(() => void beat(), beatEvery);
   // AM6: a conflict is reported at once, for the ledger. The run goes on; its saves go to a copy of their own.
   const saver = syncsMind && mind ? new Saver(mind, () => void post('heartbeat', { rssMb: rssMb(child.pid), mindConflict: true })) : undefined;
   saver?.start();

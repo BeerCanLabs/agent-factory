@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { gatekeeperEgressEnv, openMind, type Mind, type MindStore } from '@beercanlabs/factory-hydrate';
+import type { StartStages } from './start-timing.js';
 import { canonicalJson, type AgentRecord } from '@beercanlabs/factory-registrar';
 
 /** `runEnv` is non-secret run metadata (FACTORY_RUN_ID, FACTORY_URL, ...) plus the short-lived run token. */
@@ -14,9 +15,10 @@ export type RunContext = {
   abandoned?: () => boolean;
 };
 
+/** `stages` (RT4): when the cloud says the image was pulled and the container started. */
 export type TaskStatus =
-  | { state: 'running' }
-  | { state: 'stopped'; exitCode: number | null; reason?: string }
+  | { state: 'running'; stages?: StartStages }
+  | { state: 'stopped'; exitCode: number | null; reason?: string; stages?: StartStages }
   | { state: 'unknown' };
 
 export type Runtime = {

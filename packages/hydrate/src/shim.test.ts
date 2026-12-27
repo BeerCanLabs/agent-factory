@@ -104,6 +104,10 @@ describe('shim process', () => {
     const beats = calls.filter((c) => c.path === '/api/v1/runs/run-9/heartbeat');
     assert.ok(beats.length >= 2, `beats=${beats.length}`);
     assert.equal(beats[0].auth, 'Bearer run-token-9');
+    // RT4: the container's own part of the start timing, once.
+    assert.deepEqual(Object.keys(beats[0].body.stages), ['shimStarted', 'memoryLoaded']);
+    assert.ok(beats[0].body.stages.shimStarted <= beats[0].body.stages.memoryLoaded);
+    assert.equal(beats.at(-1)!.body.stages, undefined);
     assert.equal(calls.some((c) => c.path.endsWith('/result')), false, 'a clean exit leaves reporting to the agent');
   });
 

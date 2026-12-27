@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { WakeRefusedError, UnauthorizedCallerError, createWakePath, wakeBody, wakeFailure, wakeRefusedText, unauthorizedCallerText, wakeRequester } from './wake.js';
+import { NotStartedError, WakeRefusedError, UnauthorizedCallerError, createWakePath, wakeBody, wakeFailure, wakeRefusedText, unauthorizedCallerText, wakeRequester } from './wake.js';
 
 describe('wake refusal', () => {
   it('a 402 budget_exceeded body becomes a typed refusal carrying the window', () => {
@@ -221,5 +221,14 @@ describe('RT3 a message rides through a control-plane restart', () => {
     const refused = fakeFactory({ status: 402, body: { error: 'budget_exceeded', window: 'perDay' } });
     await assert.rejects(createWakePath({ factoryUrl: 'http://f', fetch: refused.fakeFetch, retry }).wake('castle', msg('m1')), WakeRefusedError);
     assert.equal(refused.calls.length, 1);
+  });
+});
+
+describe('RT6 the person is told when the agent could not be started', () => {
+  it('RT6 a wake whose start failed is a typed error; a run that ended for another reason is not', async () => {
+    const failed = fakeFactory({ status: 202, body: { runId: 'r1', state: 'FAILED', error: 'start failed: RunTask failed: Capacity is unavailable' } });
+    await assert.rejects(createWakePath({ factoryUrl: 'http://f', fetch: failed.fakeFetch }).wake('a', { c: 1 }), NotStartedError);
+    const other = fakeFactory({ status: 202, body: { runId: 'r1', state: 'FAILED', error: 'exit 1' } });
+    assert.deepEqual(await createWakePath({ factoryUrl: 'http://f', fetch: other.fakeFetch }).wake('a', { c: 1 }), { runId: 'r1', woke: true });
   });
 });

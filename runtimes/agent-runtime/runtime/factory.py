@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 # One model reply in a runtime turn. 2048 cut off tool calls whose arguments are a few KB (an SDLC hand-off re-emits the
@@ -77,6 +78,8 @@ class Factory:
         self.discord_base = (env.get("DISCORD_BASE_URL") or "").rstrip("/")
         self.buzz_base = (env.get("BUZZ_BASE_URL") or "").rstrip("/")
         self.model = env.get("FACTORY_MODEL") or ""
+        self._stages: dict[str, str] = {}  # RT4: what the factory has not been told yet
+        self._called_model = False
 
     def _origins(self) -> set[str]:
         out = set()
@@ -133,6 +136,9 @@ class Factory:
             body["model"] = self.model
         if tools:
             body["tools"] = tools
+        if not self._called_model:
+            self._called_model = True
+            self._stages["firstModelCall"] = datetime.now(timezone.utc).isoformat()
         out = self._call("POST", f"{self.model_base}/chat/completions", body)
         choice = out["choices"][0]
         message = dict(choice["message"])
@@ -211,8 +217,12 @@ class Factory:
     def heartbeat(self, busy: bool = False) -> None:
         """`busy`: background work is running, so the factory keeps the run open past its idle window (bounded by the
         operator's run cap)."""
+        stages = dict(self._stages)
+        body: dict[str, Any] = {**({"busy": True} if busy else {}), **({"stages": stages} if stages else {})}
         try:
-            self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/heartbeat", {"busy": True} if busy else {}, timeout=10)
+            self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/heartbeat", body, timeout=10)
+            for k in stages:
+                self._stages.pop(k, None)
         except Exception:
             pass
 
