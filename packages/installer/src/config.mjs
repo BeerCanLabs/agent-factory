@@ -104,7 +104,9 @@ export function validate(rec) {
     if (rec.cloud === 'gcp') req(/^(sm|gcpsm):\/\/|^projects\/[^/]+\/secrets\//.test(v), `secrets.${k} must be a Secret Manager reference (sm://name or projects/<p>/secrets/<name>), never a value`);
     else req(/^arn:aws:secretsmanager:/.test(v), `secrets.${k} must be a Secrets Manager ARN, never a value`);
   }
-  for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
+  for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image', 'shared_runtime_digest'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
+  // The release manifest signs the shared runtime's digest beside its commit tag; the landing zone keeps the tag (RT1).
+  if (rec.images?.shared_runtime_digest) req(/^sha256:[0-9a-f]{64}$/.test(rec.images.shared_runtime_digest), 'images.shared_runtime_digest must be sha256:<64 hex>');
   for (const [k, a] of Object.entries(rec.images?.agents || {})) req(/@sha256:[0-9a-f]{64}$/.test(a?.image || ''), `images.agents.${k}.image must be pinned by digest`);
   // RT1: the shared runtime is pinned by a tag naming its commit (never a digest or :latest).
   if (rec.images?.shared_runtime_image) req(/\/factory-agent-runtime:(?!latest$)[A-Za-z0-9_.-]+$/.test(rec.images.shared_runtime_image), 'images.shared_runtime_image must be <registry>/factory-agent-runtime:<commit tag>');
