@@ -166,8 +166,15 @@ const configOpening = (async () => {
 
 function defaultPolicy() {
   if (!process.env.FACTORY_DEFAULT_POLICY) return undefined;
-  const checked = validatePolicy(JSON.parse(process.env.FACTORY_DEFAULT_POLICY));
-  if (!checked.ok) throw new Error(`FACTORY_DEFAULT_POLICY: ${checked.error}`);
+  let raw: { hosts?: unknown };
+  try {
+    raw = JSON.parse(process.env.FACTORY_DEFAULT_POLICY);
+  } catch (err) {
+    throw new Error(`FACTORY_DEFAULT_POLICY is not JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const checked = validatePolicy(raw);
+  // The field most likely to need a change is shown; the rest may hold settings that do not belong in a log.
+  if (!checked.ok) throw new Error(`FACTORY_DEFAULT_POLICY is refused: ${checked.error}${/host/i.test(checked.error) ? ` (hosts is ${JSON.stringify(raw?.hosts)})` : ''}; correct the setting and start again`);
   return checked.policy;
 }
 
@@ -308,7 +315,8 @@ if (deployProviderType === 'aws') {
 function modelCatalogFromEnv(json: string | undefined): FactoryState['modelCatalog'] {
   if (!json?.trim()) return {};
   try {
-    const raw = JSON.parse(json) as Record<string, { provider?: unknown; id?: unknown; region?: unknown; endpoint?: unknown; serviceTier?: unknown; price?: { inputPerMTok?: unknown; outputPerMTok?: unknown } }>;
+    const raw = JSON.parse(json) as Record<string, { provider?: unknown; id?: unknown; region?: unknown; endpoint?: unknown; serviceTier?: unknown; price?: { inputPerMTok?: unknown; outputPerMTok?: unknown; cacheReadPerMTok?: unknown; cacheWritePerMTok?: unknown } }>;
+    const amount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
     const out: NonNullable<FactoryState['modelCatalog']> = {};
     for (const [name, m] of Object.entries(raw ?? {})) {
       if (!m || typeof m.provider !== 'string') continue;
@@ -321,7 +329,13 @@ function modelCatalogFromEnv(json: string | undefined): FactoryState['modelCatal
         ...(typeof m.region === 'string' ? { region: m.region } : {}),
         ...(typeof m.endpoint === 'string' ? { endpoint: m.endpoint } : {}),
         ...(isServiceTier(m.serviceTier) ? { serviceTier: m.serviceTier } : {}),
-        ...(p && typeof p.inputPerMTok === 'number' && typeof p.outputPerMTok === 'number' ? { price: { inputPerMTok: p.inputPerMTok, outputPerMTok: p.outputPerMTok } } : {}),
+        ...(p && typeof p.inputPerMTok === 'number' && typeof p.outputPerMTok === 'number' ? {
+              price: {
+                inputPerMTok: p.inputPerMTok, outputPerMTok: p.outputPerMTok,
+                ...(amount(p.cacheReadPerMTok) ? { cacheReadPerMTok: p.cacheReadPerMTok } : {}),
+                ...(amount(p.cacheWritePerMTok) ? { cacheWritePerMTok: p.cacheWritePerMTok } : {}),
+              },
+            } : {}),
       };
     }
     return out;
@@ -463,7 +477,7 @@ const state: FactoryState = {
       settleOnEnd(state)(run);
     },
   }),
-  // #601: FACTORY_RUN_TOKEN_ALG defaults unset (HS256). ES256 waits on #764 before anyone turns the flag on.
+  // #601: FACTORY_RUN_TOKEN_ALG defaults unset (HS256).
   runTokens: runTokensFromEnv(process.env, asKeys),
   // CF6: new agents are created from a configuration, not registered from a repository. Agents already registered are untouched.
   newAgentsFromConfigurationOnly: true,

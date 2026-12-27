@@ -24,6 +24,9 @@ export type LedgerEvent = {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   thinkingTokens?: number;
+  /** Sizes of a proxied connection or call. */
+  bytesSent?: number;
+  bytesReceived?: number;
   mcpMethod?: string;
   mcpName?: string;
   action?: string;
@@ -183,6 +186,8 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'cacheReadTokens',
   'cacheWriteTokens',
   'thinkingTokens',
+  'bytesSent',
+  'bytesReceived',
   'mcpMethod',
   'mcpName',
   'action',
@@ -377,7 +382,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.dueCount === 'number' && Number.isSafeInteger(raw.dueCount) && raw.dueCount > 0) event.dueCount = raw.dueCount;
   const carried = sanitizeCarried(raw.carried);
   if (carried) event.carried = carried;
-  for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens'] as const) {
+  for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens', 'bytesSent', 'bytesReceived'] as const) {
     const n = raw[key];
     if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) event[key] = n;
   }

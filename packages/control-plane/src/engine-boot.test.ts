@@ -311,3 +311,33 @@ describe('LG2 segments sealed while the control plane runs', () => {
     }
   });
 });
+
+describe('settings read at start', () => {
+  it('keeps the cache prices in FACTORY_MODEL_CATALOG', async () => {
+    const dir = tempDir();
+    try {
+      const price = { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3, cacheWritePerMTok: 3.75 };
+      const b = await boot(dir, { FACTORY_MODEL_CATALOG: JSON.stringify({ m1: { provider: 'anthropic', id: 'm1', price }, m2: { provider: 'anthropic', id: 'm2', price: { inputPerMTok: 1, outputPerMTok: 2, cacheReadPerMTok: -1 } } }) });
+      assert.equal(await b.listening, true, b.log());
+      await b.stop();
+      const { models } = JSON.parse(readFileSync(join(dir, 'models', 'catalog.json'), 'utf8')) as { models: Record<string, { price: unknown }> };
+      assert.deepEqual(models.m1.price, price);
+      assert.deepEqual(models.m2.price, { inputPerMTok: 1, outputPerMTok: 2 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a default policy it refuses stops the start, naming the setting and the value', async () => {
+    const dir = tempDir();
+    try {
+      for (const [value, says] of [['{"hosts":"example.com"}', /FACTORY_DEFAULT_POLICY is refused: hosts .*\(hosts is "example\.com"\)/], ['{', /FACTORY_DEFAULT_POLICY is not JSON/]] as const) {
+        const b = await boot(dir, { FACTORY_DEFAULT_POLICY: value });
+        assert.equal(await b.listening, false);
+        assert.match(b.log(), says);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
