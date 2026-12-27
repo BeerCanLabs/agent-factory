@@ -333,8 +333,49 @@ variable "factory_login_allowed_origins" {
   default     = []
 }
 
+variable "agent_identity_project_id" {
+  description = "Project that holds the agents' service accounts and nothing else (S1). The control plane administers accounts there and nowhere else. Its organization policy must allow its accounts to be used from another project (iam.disableCrossProjectServiceAccountUsage not enforced). The installer creates it."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.agent_identity_project_id)) && var.agent_identity_project_id != var.project_id
+    error_message = "agent_identity_project_id must be a valid project id, and not the factory's own project."
+  }
+}
+
 variable "lock_ledger_retention" {
   description = "Permanently lock the ledger bucket's retention. IRREVERSIBLE: nobody, Google support included, can shorten it, and the bucket and project cannot be deleted until every object has aged out. Off unless you choose it."
   type        = bool
   default     = false
+}
+
+variable "perimeter" {
+  description = "Service perimeter that limits agents to this factory's Google-hosted services (E6). Needs an organization: access_policy_id is its Access Context Manager policy number, and operators are the identities (user:..., serviceAccount:...) that install the factory from outside. Null (default): no perimeter, and the installer warns."
+  type = object({
+    access_policy_id = string
+    mode             = optional(string, "dry_run")
+    operators        = list(string)
+  })
+  default = null
+  validation {
+    condition     = var.perimeter == null ? true : contains(["dry_run", "enforced"], var.perimeter.mode) && can(regex("^[0-9]+$", var.perimeter.access_policy_id)) && length(var.perimeter.operators) > 0
+    error_message = "perimeter needs a numeric access_policy_id, mode dry_run or enforced, and at least one operator (without one, nobody could run Terraform again)."
+  }
+}
+
+variable "perimeter_services" {
+  description = "Google services the perimeter protects."
+  type        = list(string)
+  default = [
+    "storage.googleapis.com", "run.googleapis.com", "secretmanager.googleapis.com", "artifactregistry.googleapis.com",
+    "bigquery.googleapis.com", "pubsub.googleapis.com", "cloudbuild.googleapis.com", "logging.googleapis.com",
+    "aiplatform.googleapis.com", "cloudfunctions.googleapis.com", "firestore.googleapis.com", "spanner.googleapis.com",
+    "bigtable.googleapis.com", "sqladmin.googleapis.com", "cloudkms.googleapis.com", "compute.googleapis.com",
+    "iam.googleapis.com", "iamcredentials.googleapis.com", "monitoring.googleapis.com",
+  ]
+}
+
+variable "proxy_cidr" {
+  description = "Range for the internal load balancer's proxies. Used only with a perimeter."
+  type        = string
+  default     = "10.0.4.0/24"
 }

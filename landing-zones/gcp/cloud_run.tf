@@ -18,6 +18,9 @@ locals {
   # must be in FACTORY_ALLOWED_HOSTS (the control plane 404s any other Host), and computing it avoids a self-reference.
   control_plane_url  = "https://${local.name}-cp-${data.google_project.current.number}.${var.region}.run.app"
   control_plane_host = trimprefix(local.control_plane_url, "https://")
+  # What agents use. With a perimeter it is a private address in this VPC (perimeter.tf), so agents need no run.app access.
+  agent_control_plane_host = "control-plane.factory.internal"
+  agent_control_plane_url  = local.perimeter_on ? "http://${local.agent_control_plane_host}" : local.control_plane_url
   # Sign-in hosts (mirrors the AWS landing zone). A sign-in started on the console host finishes there, so its session
   # cookie lands where people browse; the console proxies /api/v1/* to the control plane.
   console_origin        = local.console_enabled ? "https://${var.console_hostname}" : ""
@@ -142,6 +145,16 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = var.agent_source_token_secret_name
       }
       env {
+        # The control plane address every run is given (FACTORY_URL in the agent's container).
+        name  = "FACTORY_PUBLIC_URL"
+        value = local.agent_control_plane_url
+      }
+      env {
+        # Agent service accounts are created here, never in the factory project (S1).
+        name  = "FACTORY_GCP_AGENT_IDENTITY_PROJECT"
+        value = var.agent_identity_project_id
+      }
+      env {
         name  = "FACTORY_PUBLIC_BASE_URL"
         value = local.api_hostname != "" ? "https://${local.api_hostname}" : ""
       }
@@ -161,7 +174,7 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         # Control plane answers only these Host headers; anything else gets 404 (defense in depth behind the LB 404).
         name  = "FACTORY_ALLOWED_HOSTS"
-        value = join(",", compact(concat(local.lb_hosts, [local.control_plane_host])))
+        value = join(",", compact(concat(local.lb_hosts, [local.control_plane_host, local.perimeter_on ? local.agent_control_plane_host : ""])))
       }
       env {
         # Webhook wake path: gatekeeper-ingress is internal only; third-party hooks arrive at api./api/v1/hooks/* and
@@ -662,7 +675,7 @@ resource "google_cloud_run_v2_job" "agents" {
         }
         env {
           name  = "FACTORY_URL"
-          value = local.images_ready ? local.control_plane_url : ""
+          value = local.images_ready ? local.agent_control_plane_url : ""
         }
 
         dynamic "env" {

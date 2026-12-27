@@ -17,10 +17,10 @@ resource "google_project_iam_member" "cp_run_invoker" {
   member  = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
-# Register and manage Cloud Run Jobs (dynamic agent registration)
-resource "google_project_iam_member" "cp_run_admin" {
+# Register and run Cloud Run Jobs (dynamic agent registration). This role cannot change who may call a service.
+resource "google_project_iam_member" "cp_run_developer" {
   project = var.project_id
-  role    = "roles/run.admin"
+  role    = "roles/run.developer"
   member  = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
@@ -31,24 +31,85 @@ resource "google_project_iam_member" "cp_cloudbuild_editor" {
   member  = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
-# Create agent Service Accounts dynamically (PaaS provisioning)
-resource "google_project_iam_member" "cp_sa_admin" {
-  project = var.project_id
+# Agent identities live in a project that holds nothing else (S1). A service account administrator can let itself act as
+# any account it administers, so the control plane holds that right only there, never in the factory project.
+resource "google_project_iam_member" "cp_agent_identity_admin" {
+  project = var.agent_identity_project_id
   role    = "roles/iam.serviceAccountAdmin"
   member  = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
-# Keymaster & Property Manager secret management (create/update secrets under factory-prod-* and bind agent SA policies).
-# #939: everything except the first-run setup code and its digest record, which only the owner's credentials write
-# (the installer). The control plane reads the digest record alone (cp_setup_digest_reader), never the code.
-resource "google_project_iam_member" "cp_secret_admin" {
+resource "google_project_iam_member" "cp_agent_identity_user" {
+  project = var.agent_identity_project_id
+  role    = "roles/iam.serviceAccountUser"
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+# Cloud Run starts a job as an account from another project only when its service agent may mint that account's tokens.
+resource "google_project_iam_member" "run_agent_identity_tokens" {
+  project = var.agent_identity_project_id
+  role    = "roles/iam.serviceAccountTokenCreator"
+  member  = "serviceAccount:service-${data.google_project.current.number}@serverless-robot-prod.iam.gserviceaccount.com"
+}
+
+# Secrets (S1, K5). Creating, writing, reading and granting access are separate rights. A name is the boundary: the
+# egress may read *_API_KEY and *_DISCORD_BOT_TOKEN, so the control plane writes those and neither reads nor grants them.
+# #939: it can neither write nor read the first-run setup code, and reads only its digest (cp_setup_digest_reader).
+resource "google_project_iam_custom_role" "secret_create" {
+  role_id     = replace("${local.name}_secret_create", "-", "_")
+  title       = "Factory secret create and list"
+  permissions = ["secretmanager.secrets.create", "secretmanager.secrets.list"]
+}
+
+resource "google_project_iam_custom_role" "secret_write" {
+  role_id     = replace("${local.name}_secret_write", "-", "_")
+  title       = "Factory secret write"
+  permissions = ["secretmanager.secrets.get", "secretmanager.versions.add", "secretmanager.versions.get", "secretmanager.versions.list"]
+}
+
+resource "google_project_iam_custom_role" "secret_grant" {
+  role_id     = replace("${local.name}_secret_grant", "-", "_")
+  title       = "Factory agent secret access"
+  permissions = ["secretmanager.secrets.getIamPolicy", "secretmanager.secrets.setIamPolicy"]
+}
+
+# Create and list are checked on the project, so a condition on a secret's name cannot apply to them.
+resource "google_project_iam_member" "cp_secret_create" {
   project = var.project_id
-  role    = "roles/secretmanager.admin"
+  role    = google_project_iam_custom_role.secret_create.id
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+resource "google_project_iam_member" "cp_secret_write" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.secret_write.id
   member  = "serviceAccount:${google_service_account.control_plane.email}"
   condition {
-    title       = "not-the-setup-code"
-    description = "All secrets except ${local.secrets_prefix}SETUP_CODE and ${local.secrets_prefix}SETUP_CODE_DIGEST (#939)"
-    expression  = "(resource.type != 'secretmanager.googleapis.com/Secret' && resource.type != 'secretmanager.googleapis.com/SecretVersion') || !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE')"
+    title       = "factory-secrets-not-the-setup-code"
+    description = "Write factory secrets except the setup code and its digest (#939)"
+    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE')"
+  }
+}
+
+resource "google_project_iam_member" "cp_secret_read" {
+  project = var.project_id
+  role    = "roles/secretmanager.secretAccessor"
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+  condition {
+    title       = "factory-secrets-not-provider-keys"
+    description = "Read factory secrets except the keys the egress holds and the setup code (S1)"
+    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && !resource.name.extract('/secrets/{name}/versions/').endsWith('_API_KEY') && !resource.name.extract('/secrets/{name}/versions/').endsWith('_DISCORD_BOT_TOKEN') && !resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}SETUP_CODE')"
+  }
+}
+
+resource "google_project_iam_member" "cp_secret_grant" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.secret_grant.id
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+  condition {
+    title       = "agent-secrets-only"
+    description = "Grant an agent its own secrets, never a platform secret or a key the egress holds (S1)"
+    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !resource.name.endsWith('_API_KEY') && !resource.name.endsWith('_DISCORD_BOT_TOKEN') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}FACTORY_') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}GATEKEEPER_') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE')"
   }
 }
 
@@ -130,11 +191,25 @@ resource "google_pubsub_topic_iam_member" "cp_events_publisher" {
   member = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
-# Allow control plane SA to act as agent SAs and Cloud Build SAs
-resource "google_project_iam_member" "cp_sa_user" {
-  project = var.project_id
-  role    = "roles/iam.serviceAccountUser"
-  member  = "serviceAccount:${google_service_account.control_plane.email}"
+# The control plane acts as these accounts and no other in the factory project (S1). Accounts it creates for agents are
+# in the agent identity project (cp_agent_identity_user).
+resource "google_service_account_iam_member" "cp_acts_as_builder" {
+  service_account_id = google_service_account.cloudbuild.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+resource "google_service_account_iam_member" "cp_acts_as_skill_checker" {
+  service_account_id = google_service_account.skill_checker.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+resource "google_service_account_iam_member" "cp_acts_as_static_agent" {
+  for_each           = var.agents
+  service_account_id = google_service_account.agent[each.key].name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
 # ---- accountant (§6.15: dedicated read-only identity for billing and compute inventory) -------
@@ -194,7 +269,7 @@ resource "google_project_iam_member" "gw_vertex_ai_user" {
   member  = "serviceAccount:${google_service_account.gatekeeper_egress.email}"
 }
 
-# Provider API keys the egress injects. The name rule is the allowlist: a factory secret ending in
+# Provider API keys the egress injects. A read is checked on the secret version, so the condition takes the name before /versions/. The name rule is the allowlist: a factory secret ending in
 # _API_KEY. Signing keys, callback keys, and agent secrets do not match (S1).
 # Connection access tokens come from the control plane (K3), not from Secret Manager.
 resource "google_project_iam_member" "gw_provider_api_keys" {
@@ -204,7 +279,7 @@ resource "google_project_iam_member" "gw_provider_api_keys" {
   condition {
     title       = "platform-api-keys-only"
     description = "Egress may read prefixed secrets named *_API_KEY"
-    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}').endsWith('_API_KEY')"
+    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}/versions/').endsWith('_API_KEY')"
   }
 }
 
@@ -230,7 +305,7 @@ resource "google_project_iam_member" "gw_discord_bot_tokens" {
   condition {
     title       = "discord-bot-tokens-only"
     description = "Egress may read only prefixed Discord bot token secrets"
-    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}').endsWith('_DISCORD_BOT_TOKEN')"
+    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}/versions/').endsWith('_DISCORD_BOT_TOKEN')"
   }
 }
 

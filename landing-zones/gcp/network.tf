@@ -88,6 +88,21 @@ resource "google_dns_record_set" "run_app_a" {
   rrdatas      = ["199.36.153.8", "199.36.153.9", "199.36.153.10", "199.36.153.11"]
 }
 
+# With a perimeter (perimeter.tf), agents reach only the restricted range, which refuses services outside the perimeter. The
+# one Google API agent code needs is Cloud Storage, for its own memory. Other callers in this VPC keep the general range.
+locals {
+  agent_api_range = local.perimeter_on ? "199.36.153.4/30" : "199.36.153.8/30"
+}
+
+resource "google_dns_record_set" "storage_restricted" {
+  count        = local.perimeter_on ? 1 : 0
+  managed_zone = google_dns_managed_zone.googleapis.name
+  name         = "storage.googleapis.com."
+  type         = "A"
+  ttl          = 300
+  rrdatas      = ["199.36.153.4", "199.36.153.5", "199.36.153.6", "199.36.153.7"]
+}
+
 # ---- factory VPC firewall -----------------------------------------------------------------------
 resource "google_compute_firewall" "gatekeeper_egress_in" {
   name          = "${local.name}-allow-gw-8081"
@@ -107,7 +122,7 @@ resource "google_compute_firewall" "agents_allow_google_apis" {
   direction          = "EGRESS"
   priority           = 1000
   target_tags        = ["factory-agent"]
-  destination_ranges = ["199.36.153.8/30"]
+  destination_ranges = [local.agent_api_range]
   allow {
     protocol = "tcp"
     ports    = ["443"]

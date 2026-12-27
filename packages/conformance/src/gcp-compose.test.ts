@@ -68,3 +68,60 @@ describe('R1 Google Cloud state is durable (GAP-491)', () => {
     assert.match(resource('google_storage_bucket', 'ledger_worm'), /is_locked\s*=\s*var\.lock_ledger_retention/);
   });
 });
+
+describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-492)', () => {
+  const cpProject = resources('google_project_iam_member').filter((b) => /member\s*=.*google_service_account\.control_plane\./.test(b.text));
+  it('in the factory project it cannot administer service accounts, act as any account, or change service access', () => {
+    const inFactory = cpProject.filter((b) => /project\s*=\s*var\.project_id/.test(b.text));
+    assert.ok(inFactory.length > 0);
+    for (const b of inFactory) assert.doesNotMatch(roleOf(b.text), /iam\.serviceAccount|run\.admin|secretmanager\.admin|roles\/(owner|editor)/, b.name);
+  });
+  it('it acts only as the agent, builder and skill-checker accounts', () => {
+    const users = resources('google_service_account_iam_member').filter((b) => /serviceAccountUser/.test(b.text) && /control_plane\./.test(b.text));
+    assert.deepEqual(users.map((b) => b.text.match(/service_account_id\s*=\s*google_service_account\.(\w+)/)?.[1]).sort(), ['agent', 'cloudbuild', 'skill_checker']);
+    const identity = cpProject.filter((b) => /serviceAccount/.test(roleOf(b.text)));
+    assert.equal(identity.length, 2);
+    for (const b of identity) assert.match(b.text, /project\s*=\s*var\.agent_identity_project_id/, b.name);
+  });
+  it('it writes provider keys but never reads them or grants access to them', () => {
+    const write = resource('google_project_iam_member', 'cp_secret_write');
+    const readIt = resource('google_project_iam_member', 'cp_secret_read');
+    const grant = resource('google_project_iam_member', 'cp_secret_grant');
+    for (const id of ['OPENAI_API_KEY', 'ada_DISCORD_BOT_TOKEN']) {
+      assert.ok(allows(write, ...secret(PREFIX + id)), `writes ${id}`);
+      assert.ok(!allows(readIt, ...version(PREFIX + id)) && !allows(readIt, ...secret(PREFIX + id)), `does not read ${id}`);
+      assert.ok(!allows(grant, ...secret(PREFIX + id)), `does not grant ${id}`);
+    }
+    assert.ok(allows(readIt, ...version(`${PREFIX}ada_WEBHOOK_SECRET`)) && allows(grant, ...secret(`${PREFIX}ada_WEBHOOK_SECRET`)), 'an agent secret still works');
+    for (const b of [write, readIt, grant]) {
+      for (const id of ['other-team-secret', `${PREFIX}SETUP_CODE`, `${PREFIX}SETUP_CODE_DIGEST`]) assert.ok(!allows(b, ...secret(id)) && !allows(b, ...version(id)), id);
+    }
+    for (const id of ['FACTORY_TOKEN', 'GATEKEEPER_INGRESS_TOKEN']) assert.ok(!allows(grant, ...secret(PREFIX + id)), `does not grant ${id}`);
+  });
+  it('only the read role can read a value, and only the grant role can change access', () => {
+    const perms = (name: string) => resource('google_project_iam_custom_role', name).match(/permissions\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+    for (const role of ['secret_create', 'secret_write', 'secret_grant']) {
+      assert.ok(perms(role), role);
+      assert.doesNotMatch(perms(role), /versions\.access/, role);
+    }
+    assert.doesNotMatch(perms('secret_create') + perms('secret_write'), /setIamPolicy/);
+  });
+  it('the gatekeeper-egress conditions match the version of a key it reads', () => {
+    const keys = resource('google_project_iam_member', 'gw_provider_api_keys');
+    const bots = resource('google_project_iam_member', 'gw_discord_bot_tokens');
+    assert.ok(allows(keys, ...version(`${PREFIX}OPENAI_API_KEY`)));
+    assert.ok(allows(bots, ...version(`${PREFIX}ada_DISCORD_BOT_TOKEN`)));
+    for (const b of [keys, bots]) for (const id of ['FACTORY_TOKEN', 'ada_WEBHOOK_SECRET']) assert.ok(!allows(b, ...version(PREFIX + id)), id);
+  });
+});
+
+describe('E6 Google Cloud agents reach only this factory (GAP-493)', () => {
+  it('with a perimeter, agents get the restricted range and lose the general one', () => {
+    assert.match(resource('google_compute_firewall', 'agents_allow_google_apis'), /destination_ranges\s*=\s*\[local\.agent_api_range\]/);
+    assert.match(tf, /agent_api_range\s*=\s*local\.perimeter_on \? "199\.36\.153\.4\/30" : "199\.36\.153\.8\/30"/);
+  });
+  it('every agent is given the address agents use for the control plane, static or created at run time', () => {
+    assert.match(resource('google_cloud_run_v2_job', 'agents'), /name\s*=\s*"FACTORY_URL"\s*value\s*=\s*local\.images_ready \? local\.agent_control_plane_url/);
+    assert.match(resource('google_cloud_run_v2_service', 'control_plane'), /name\s*=\s*"FACTORY_PUBLIC_URL"\s*value\s*=\s*local\.agent_control_plane_url/);
+  });
+});
