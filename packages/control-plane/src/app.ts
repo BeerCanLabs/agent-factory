@@ -30,7 +30,7 @@ import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer, resol
 import { installOfferedUpdate } from './updates-install.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import { redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
 import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
@@ -4005,23 +4005,29 @@ const CREDENTIAL_CHANGES = new Set([
 ]);
 
 /**
- * GAP-520: what the control plane looks up in its own ledger on a busy path: the event ids already stored, and the
- * position of the last credential change. Read from the ledger, so both survive a restart; each call reads only new rows.
+ * GAP-520: what the control plane looks up in its own ledger on a busy path: the event ids already stored, and when a
+ * credential last changed. Rebuilt once from the ledger's replay, which covers every segment since the start of the
+ * month (a week at least), then kept up to date by each append, so a segment sealed meanwhile loses nothing.
  */
-type LedgerIndex = { seq: number; events: Map<string, { agentId: string; type: string; runId?: string; costUsd?: number }>; credentialGeneration: number };
+type LedgerIndex = { events: Map<string, { agentId: string; type: string; runId?: string; costUsd?: number }>; credentialGeneration: number };
 const ledgerIndexes = new WeakMap<LedgerStore, LedgerIndex>();
 function ledgerIndexOf(state: FactoryState): LedgerIndex {
-  let index = ledgerIndexes.get(state.ledger);
-  if (!index) ledgerIndexes.set(state.ledger, (index = { seq: 0, events: new Map(), credentialGeneration: 0 }));
-  const head = state.ledger.head().seq;
-  if (head === index.seq) return index;
-  const since = (state.ledger as { since?: (seq: number) => ChainedEvent[] }).since;
-  const rows = since ? since.call(state.ledger, index.seq) : state.ledger.query().slice(index.seq);
-  for (const row of rows) {
+  const known = ledgerIndexes.get(state.ledger);
+  if (known) return known;
+  const index: LedgerIndex = { events: new Map(), credentialGeneration: 0 };
+  const add = (row: ChainedEvent) => {
     if (row.eventId && row.actor) index.events.set(eventKey(row.actor, row.eventId), { agentId: row.agentId, type: row.type, runId: row.runId, costUsd: row.costUsd });
-    if (row.action && CREDENTIAL_CHANGES.has(row.action)) index.credentialGeneration = row.seq;
-  }
-  index.seq = head;
+    // A time, not a position: positions start again after a recovery.
+    if (row.action && CREDENTIAL_CHANGES.has(row.action)) index.credentialGeneration = Math.max(index.credentialGeneration + 1, Date.parse(row.timestamp) || 0);
+  };
+  for (const row of state.ledger.replay()) add(row);
+  const append = state.ledger.append.bind(state.ledger);
+  state.ledger.append = (event) => {
+    const row = append(event);
+    add(row);
+    return row;
+  };
+  ledgerIndexes.set(state.ledger, index);
   return index;
 }
 
@@ -4159,6 +4165,11 @@ export async function dispatchControlPlaneHttp(state: FactoryState, req: http.In
     await route(state, req, res);
   } catch (err) {
     const status = (err as { status?: number }).status ?? 400;
+    // R2: a change to a damaged state file is refused. The path stays in the log.
+    if (err instanceof StateFileDamagedError && !res.headersSent) {
+      console.error(`[control-plane] ${err.message}`);
+      return json(res, 503, { error: err.code, message: 'A state file on disk cannot be read, so it was kept and changes are refused until an operator repairs it and restarts the factory.' });
+    }
     if (!res.headersSent) json(res, status, { error: err instanceof Error ? err.message : String(err) });
   }
 }
@@ -5891,7 +5902,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path === '/api/v1/ledger/verify' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'ledger.read'))) return;
     const anchors = state.ledgerSink ? await state.ledgerSink.list() : [];
-    const result = state.ledger.verify(anchors);
+    const live = state.ledger.verify(anchors);
+    // LG2: verification covers every segment. The live one is checked against its write-once copy, the sealed ones too.
+    const all = live.ok ? await state.ledger.verifyAll?.() : undefined;
+    const result = { ...live, ...(all ? { ok: all.ok, rows: all.rows, segments: all.segments } : {}) };
     json(res, result.ok ? 200 : 409, { ...result, worm: Boolean(state.ledgerSink) });
     return;
   }
@@ -5899,15 +5913,19 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path === '/api/v1/ledger' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'ledger.read'))) return;
     const url = new URL(req.url ?? '/', 'http://factory.local');
-    const rows = state.ledger.query({
-      agent: url.searchParams.get('agent') || url.searchParams.get('agentId') || undefined,
-      from: url.searchParams.get('from'),
-      to: url.searchParams.get('to'),
-    });
-    const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, parseInt(url.searchParams.get('limit')!, 10) || 50)) : undefined;
-    const offset = url.searchParams.has('offset') ? Math.max(0, parseInt(url.searchParams.get('offset')!, 10) || 0) : 0;
-    const paged = limit !== undefined ? rows.slice(offset, offset + limit) : rows;
-    json(res, 200, paged);
+    const whole = (name: string) => (/^\d{1,9}$/.test(url.searchParams.get(name) ?? '') ? Number(url.searchParams.get(name)) : undefined);
+    const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, whole('limit') || 50)) : undefined;
+    try {
+      json(res, 200, state.ledger.query({
+        agent: url.searchParams.get('agent') || url.searchParams.get('agentId') || undefined,
+        from: url.searchParams.get('from'),
+        to: url.searchParams.get('to'),
+        ...(limit !== undefined ? { limit, offset: whole('offset') ?? 0 } : {}),
+      }));
+    } catch (err) {
+      if (!(err instanceof LedgerRangeError)) throw err;
+      json(res, 400, { error: err.code, message: err.message });
+    }
     return;
   }
 
@@ -5941,7 +5959,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const earlier = ledgerIndexOf(state).events.get(eventKey(actor, event.eventId));
       if (earlier) {
         const same = earlier.agentId === event.agentId && earlier.type === event.type && earlier.runId === event.runId && (!isGatekeeperEgress || earlier.costUsd === event.costUsd);
-        json(res, same ? 200 : 409, same ? { ok: true, duplicate: true } : { error: 'event_id_conflict', message: 'this event id was used for a different row' });
+        json(res, same ? 200 : 409, same ? { ok: true, eventId: event.eventId, duplicate: true } : { error: 'event_id_conflict', message: 'this event id was used for a different row' });
         return;
       }
     }
@@ -6052,7 +6070,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       });
     }
     await routeEvents(state, stored);
-    json(res, 201, { ok: true });
+    // The id comes back only from a control plane that counts a repeat once, so a writer knows it may send again.
+    json(res, 201, { ok: true, ...(stored.eventId ? { eventId: stored.eventId } : {}) });
     return;
   }
 

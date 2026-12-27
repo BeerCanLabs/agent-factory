@@ -5,7 +5,7 @@ import type http from 'node:http';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FileLedger, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { FileLedger, LedgerRangeError, StateFileDamagedError, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { FileRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
@@ -84,12 +84,12 @@ describe('shared slice (TSK-680)', { concurrency: false }, () => {
       const { runId } = await startRun();
       const row = { agentId: 'ada', runId, actor: 'run:ada', type: 'llm', model: 'm', costUsd: 0.5, eventId: 'ev-1', occurredAt: '2026-12-27T01:02:03.000Z' };
       const first = await call('POST', '/api/v1/ledger', EGRESS, row);
-      assert.deepEqual([first.status, first.body], [201, { ok: true }]);
-      assert.deepEqual((await call('POST', '/api/v1/ledger', EGRESS, row)).body, { ok: true, duplicate: true });
+      assert.deepEqual([first.status, first.body], [201, { ok: true, eventId: 'ev-1' }], 'the id comes back, so the writer knows a resend is safe');
+      assert.deepEqual((await call('POST', '/api/v1/ledger', EGRESS, row)).body, { ok: true, eventId: 'ev-1', duplicate: true });
       await f.close();
       f = await boot();
       const again = await call('POST', '/api/v1/ledger', EGRESS, row);
-      assert.deepEqual([again.status, again.body], [200, { ok: true, duplicate: true }]);
+      assert.deepEqual([again.status, again.body], [200, { ok: true, eventId: 'ev-1', duplicate: true }]);
       assert.equal(rowsWith('ev-1').length, 1);
       assert.equal(rowsWith('ev-1')[0].occurredAt, row.occurredAt);
       assert.notEqual(rowsWith('ev-1')[0].timestamp, row.occurredAt, 'the row keeps the time it arrived');
@@ -122,8 +122,32 @@ describe('shared slice (TSK-680)', { concurrency: false }, () => {
 
     it('a row without an id is appended every time, as before', async () => {
       const before = f.state.ledger.head().seq;
-      for (let i = 0; i < 2; i++) assert.deepEqual((await call('POST', '/api/v1/ledger', INGEST, { agentId: 'ada', type: 'action', action: 'Y' })).status, 201);
+      for (let i = 0; i < 2; i++) {
+        const plain = await call('POST', '/api/v1/ledger', INGEST, { agentId: 'ada', type: 'action', action: 'Y' });
+        assert.deepEqual([plain.status, plain.body], [201, { ok: true }]);
+      }
       assert.equal(f.state.ledger.head().seq, before + 2);
+    });
+  });
+
+  describe('the ledger over a long history', () => {
+    it('pages through the ledger, and a range too large to hold is a 400 that says so', async () => {
+      const all = (await call('GET', '/api/v1/ledger', ADMIN)).body as Array<{ seq: number }>;
+      const page = (await call('GET', '/api/v1/ledger?limit=2&offset=1', ADMIN)).body as Array<{ seq: number }>;
+      assert.deepEqual(page.map((r) => r.seq), all.slice(1, 3).map((r) => r.seq));
+      const real = f.state.ledger.query;
+      f.state.ledger.query = () => { throw new LedgerRangeError(); };
+      const refused = await call('GET', '/api/v1/ledger?from=2020-01-01', ADMIN);
+      f.state.ledger.query = real;
+      assert.deepEqual([refused.status, refused.body.error], [400, 'ledger_range_too_large']);
+    });
+
+    it('R2: a change to a damaged state file is a 503, without its path', async () => {
+      const real = f.state.policies.set;
+      f.state.policies.set = () => { throw new StateFileDamagedError('/data/secret-place.json', 'x'); };
+      const r = await call('PUT', '/api/v1/agents/ada/policy', ADMIN, { routes: ['models'] });
+      f.state.policies.set = real;
+      assert.deepEqual([r.status, r.body.error, JSON.stringify(r.body).includes('secret-place')], [503, 'state_file_damaged', false]);
     });
   });
 

@@ -81,7 +81,8 @@ export interface AgentRecord {
   /** Computed Overworld placement; absent from an older factory. */
   placement?: AgentPlacement;
   /** #1332: on a PAUSED or ISOLATED agent, who stopped it (from the ledger); absent from an older factory. */
-  pausedBy?: 'watchdog' | 'operator';
+  /** `recovery`: the factory stopped it because this month's spend could not be rebuilt after a ledger recovery. */
+  pausedBy?: 'watchdog' | 'operator' | 'recovery';
   pausedAt?: string;
   warmDownSeconds?: number;
   lastRunId?: string;
