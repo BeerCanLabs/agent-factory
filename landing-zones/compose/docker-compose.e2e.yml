@@ -1,7 +1,7 @@
 # Overlay for the end-to-end proof: a mock provider on the egress network and priced test models.
 services:
   mock-provider:
-    image: node:22-alpine
+    image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
     command: ["node", "/mock/mock-provider.mjs"]
     volumes:
       - ./e2e/mock-provider.mjs:/mock/mock-provider.mjs:ro

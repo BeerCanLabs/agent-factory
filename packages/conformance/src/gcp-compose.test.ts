@@ -125,3 +125,30 @@ describe('E6 Google Cloud agents reach only this factory (GAP-493)', () => {
     assert.match(resource('google_cloud_run_v2_service', 'control_plane'), /name\s*=\s*"FACTORY_PUBLIC_URL"\s*value\s*=\s*local\.agent_control_plane_url/);
   });
 });
+
+describe('A1 Compose is limited to the local machine (GAP-495)', () => {
+  const compose = read('landing-zones/compose/docker-compose.yml');
+  const service = (name: string) => compose.match(new RegExp(`^  ${name}:\\n(?:(?:    .*)?\\n)+`, 'm'))?.[0] ?? '';
+  it('every published port is bound to the loopback address', () => {
+    const ports = [...compose.matchAll(/^    ports:\n((?:      - .*\n)+)/gm)].flatMap((m) => m[1].trim().split('\n').map((p) => p.trim()));
+    assert.ok(ports.length > 0);
+    for (const p of ports) assert.match(p, /^- "127\.0\.0\.1:\d+:\d+"$/);
+  });
+  it('no credential has a built-in value', () => {
+    const creds = [...compose.matchAll(/^ +(\w*(?:TOKEN|_KEY)|FACTORY_SEED_KEY_\w+): (.*)$/gm)];
+    assert.ok(creds.length >= 6);
+    for (const [, name, value] of creds) assert.match(value, /^\$\{\w+:\?[^}]+\}$/, name);
+  });
+  it('only the control plane shares a network with the container API', () => {
+    assert.match(service('docker-proxy'), /^    networks: \[docker-api\]$/m);
+    const joined = [...compose.matchAll(/^    networks: \[([^\]]*)\]/gm)].filter((m) => m[1].split(', ').includes('docker-api'));
+    assert.equal(joined.length, 2);
+    assert.match(service('control-plane'), /^    networks: \[[^\]]*docker-api/m);
+    assert.match(compose, /^  docker-api:\n    internal: true/m);
+  });
+  it('images that are pulled are pinned by digest', () => {
+    for (const f of ['docker-compose.yml', 'docker-compose.e2e.yml']) {
+      for (const [, image] of read(`landing-zones/compose/${f}`).matchAll(/^    image: (.*)$/gm)) if (!/^factory-/.test(image)) assert.match(image, /@sha256:[0-9a-f]{64}$/, image);
+    }
+  });
+});

@@ -6,9 +6,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/landing-zones/compose"
 if docker compose version >/dev/null 2>&1; then DC=(docker compose); else DC=(docker-compose); fi
-DC+=(-f docker-compose.yml -f docker-compose.e2e.yml)
+PLAIN=("${DC[@]}")
+# This run's own tokens, never the developer's .env.
+TOKENS="$(mktemp)"
+./generate-tokens.sh "$TOKENS" >/dev/null
+DC+=(--env-file "$TOKENS" -f docker-compose.yml -f docker-compose.e2e.yml)
+FACTORY_LOCAL_ADMIN_TOKEN="$(sed -n 's/^FACTORY_LOCAL_ADMIN_TOKEN=//p' "$TOKENS")"
+export FACTORY_LOCAL_ADMIN_TOKEN
+NODE_IMAGE=node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 CP=http://localhost:8088
-ADMIN="Authorization: Bearer dev-admin-token"
+ADMIN="Authorization: Bearer $FACTORY_LOCAL_ADMIN_TOKEN"
 PASS=0
 
 ok() { PASS=$((PASS + 1)); printf '  \033[32mok\033[0m  %s\n' "$1"; }
@@ -22,8 +29,13 @@ wait_run() { # runId -> terminal run JSON
   done
   die "run $1 did not finish"
 }
-cleanup() { [ "${KEEP:-0}" = 1 ] || "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; }
+cleanup() { [ "${KEEP:-0}" = 1 ] || { "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; rm -f "$TOKENS"; }; }
 trap cleanup EXIT
+
+echo "== no token, no start (A1)"
+if refusal="$(env -u FACTORY_LOCAL_ADMIN_TOKEN "${PLAIN[@]}" --env-file /dev/null -f docker-compose.yml config 2>&1)"; then die "compose accepted a configuration with no tokens"; fi
+grep -q 'generate-tokens.sh' <<<"$refusal" || die "compose refused for another reason: $refusal"
+ok "compose refuses to start without generated tokens"
 
 echo "== build and start"
 (cd "$ROOT" && npm run build >/dev/null)
@@ -38,9 +50,9 @@ mint() { # name role... -> plaintext key on stdout
   for r in "$@"; do api -X POST -d "{\"subject\":\"service:$n\",\"scope\":{\"kind\":\"fleet\"},\"role\":\"$r\"}" "$CP/api/v1/grants" >/dev/null || die "grant $r to service:$n"; done
   api -X POST -d "{\"owner\":\"service:$n\"}" "$CP/api/v1/keys" | jq -er .secret || die "key for service:$n"
 }
-DEV_GATEKEEPER_INGRESS_KEY="$(mint gatekeeper-ingress operator gatekeeper-ingress)"
-DEV_GATEKEEPER_EGRESS_KEY="$(mint gatekeeper-egress gatekeeper-egress)"
-export DEV_GATEKEEPER_INGRESS_KEY DEV_GATEKEEPER_EGRESS_KEY
+FACTORY_LOCAL_GATEKEEPER_INGRESS_KEY="$(mint gatekeeper-ingress operator gatekeeper-ingress)"
+FACTORY_LOCAL_GATEKEEPER_EGRESS_KEY="$(mint gatekeeper-egress gatekeeper-egress)"
+export FACTORY_LOCAL_GATEKEEPER_INGRESS_KEY FACTORY_LOCAL_GATEKEEPER_EGRESS_KEY
 "${DC[@]}" up -d --wait --force-recreate control-plane gatekeeper-egress gatekeeper-ingress >/dev/null
 ok "gatekeepers restarted on their service keys"
 
@@ -48,7 +60,7 @@ echo "== identity"
 [ "$(curl -s -o /dev/null -w '%{http_code}' $CP/api/v1/agents)" = 401 ] || die "unauthenticated catalog read"
 forged="$(printf '{"alg":"RS256"}' | base64 | tr -d '=').$(printf '{"sub":"x","roles":["admin"]}' | base64 | tr -d '=').c2ln"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $forged" $CP/api/v1/agents)" = 401 ] || die "forged JWT accepted"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEV_GATEKEEPER_INGRESS_KEY" -d '{"agentId":"echo-agent","type":"llm"}' $CP/api/v1/ledger)" = 403 ] || die "operator wrote to the ledger"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $FACTORY_LOCAL_GATEKEEPER_INGRESS_KEY" -d '{"agentId":"echo-agent","type":"llm"}' $CP/api/v1/ledger)" = 403 ] || die "operator wrote to the ledger"
 ok "401 without token, 401 forged JWT, 403 operator->ledger"
 
 echo "== network isolation (agents network is internal)"
@@ -63,6 +75,15 @@ docker run --rm --network factory-agents --entrypoint node "$RT" -e \
   "fetch('http://gatekeeper-egress:8081/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" \
   || die "agent network cannot reach the gatekeeper-egress"
 ok "internet and provider unreachable from agents; gatekeeper-egress reachable"
+
+echo "== the control plane listens on this machine only, and alone reaches the container API (A1)"
+docker inspect "$("${DC[@]}" ps -q control-plane)" | jq -e '[.[0].HostConfig.PortBindings[][].HostIp] == ["127.0.0.1"]' >/dev/null || die "the control plane is published beyond the loopback address"
+to_docker_api="fetch('http://docker-proxy:2375/version',{signal:AbortSignal.timeout(5000)}).then(()=>process.exit(0),()=>process.exit(1))"
+"${DC[@]}" exec -T control-plane node -e "$to_docker_api" || die "the control plane cannot reach the container API"
+for s in gatekeeper-ingress gatekeeper-egress; do
+  if "${DC[@]}" exec -T "$s" node -e "$to_docker_api"; then die "$s can reach the container API"; fi
+done
+ok "published on 127.0.0.1 only; neither gatekeeper reaches the container API"
 
 echo "== async run with a real agent container"
 r="$(curl -sS -X POST -H 'x-factory-secret: e2e-echo-webhook' -H 'content-type: application/json' -d '{"hello":"compose"}' -w '\n%{http_code}' $CP/api/v1/hooks/echo-agent)"
@@ -80,7 +101,7 @@ ok "webhook -> 202 -> container -> input/result via run token -> DONE -> contain
 echo "== integration surfaces: WebSocket stream and event bus"
 ws_out="$(cd "$ROOT" && node --input-type=module -e "
 import { WebSocket } from 'ws';
-const ws = new WebSocket('ws://localhost:8088/api/v1/events?agent=echo-agent', { headers: { authorization: 'Bearer dev-admin-token' } });
+const ws = new WebSocket('ws://localhost:8088/api/v1/events?agent=echo-agent', { headers: { authorization: 'Bearer ' + process.env.FACTORY_LOCAL_ADMIN_TOKEN } });
 const seen = [];
 const t = setTimeout(() => { console.log(JSON.stringify(seen)); process.exit(1); }, 30000);
 ws.on('message', async (d) => {
@@ -107,7 +128,7 @@ ok "no policy = no egress (403 at the gatekeeper-egress)"
 
 echo "== cost vs quality harness"
 out="$(cd "$ROOT" && node packages/bench/dist/cli.js --cartridge agents/examples/llm-summarizer --models test-big,test-small \
-  --url $CP --token dev-admin-token --min-pass 0.9 --json /tmp/factory-bench.json 2>/dev/null)" || die "bench: $out"
+  --url $CP --token "$FACTORY_LOCAL_ADMIN_TOKEN" --min-pass 0.9 --json /tmp/factory-bench.json 2>/dev/null)" || die "bench: $out"
 grep -q '| test-big | 100% (2/2) |' <<<"$out" || die "bench matrix: $out"
 grep -q '| test-small | 50% (1/2) |' <<<"$out" || die "bench matrix: $out"
 grep -q 'Recommended: test-big' <<<"$out" || die "bench recommendation: $out"
@@ -197,7 +218,7 @@ docker rm -f factory-addon-hello >/dev/null 2>&1 || true
 docker volume rm factory-addon-hello-data >/dev/null 2>&1 || true
 # A registry on this host, so the factory pulls the add-on by its digest like any real one.
 docker rm -f factory-e2e-registry >/dev/null 2>&1 || true
-docker run -d --name factory-e2e-registry -p 127.0.0.1:5000:5000 registry:2 >/dev/null || die "start a local registry"
+docker run -d --name factory-e2e-registry -p 127.0.0.1:5000:5000 registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 >/dev/null || die "start a local registry"
 for _ in $(seq 1 30); do curl -sf http://127.0.0.1:5000/v2/ >/dev/null && break; sleep 1; done
 docker tag factory-addon-hello:dev localhost:5000/factory-addon-hello:dev
 docker push -q localhost:5000/factory-addon-hello:dev >/dev/null || die "push the test add-on image"
@@ -248,7 +269,7 @@ ok "chain verifies, no prompts or keys stored, $(jq .checkpointsChecked <<<"$v")
 
 echo "== tamper evidence"
 "${DC[@]}" stop control-plane >/dev/null
-docker run --rm -v agent-factory_factory-data:/data --entrypoint sh node:22-alpine -c \
+docker run --rm -v agent-factory_factory-data:/data --entrypoint sh "$NODE_IMAGE" -c \
   "sed -i '2s/\"actor\":\"[^\"]*\"/\"actor\":\"oidc:someone-else\"/' /data/ledger.jsonl"
 "${DC[@]}" start control-plane >/dev/null
 detected=""
