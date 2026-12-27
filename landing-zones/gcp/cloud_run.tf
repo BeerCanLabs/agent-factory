@@ -70,7 +70,9 @@ resource "google_cloud_run_v2_service" "control_plane" {
         container_port = 8088
       }
 
+      # Always-allocated CPU: checkpoints, schedules and run reconciliation happen between requests.
       resources {
+        cpu_idle = false
         limits = {
           cpu    = "1000m"
           memory = "1Gi"
@@ -475,7 +477,7 @@ resource "google_cloud_run_v2_service" "console" {
     service_account = google_service_account.console.email
 
     scaling {
-      min_instance_count = 1
+      min_instance_count = var.console_min_instances
       max_instance_count = 2
     }
 
@@ -495,7 +497,9 @@ resource "google_cloud_run_v2_service" "console" {
         container_port = 8080
       }
 
+      # CPU is billed only while a request is served: the console does no background work.
       resources {
+        cpu_idle = true
         limits = {
           cpu    = "1000m"
           memory = "512Mi"

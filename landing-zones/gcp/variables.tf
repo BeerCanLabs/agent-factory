@@ -348,6 +348,26 @@ variable "lock_ledger_retention" {
   default     = false
 }
 
+variable "log_retention_days" {
+  description = "How long Cloud Logging keeps the project's logs. 30 days carry no storage charge."
+  type        = number
+  default     = 30
+  validation {
+    condition     = var.log_retention_days >= 1 && var.log_retention_days <= 3650
+    error_message = "log_retention_days must be between 1 and 3650."
+  }
+}
+
+variable "console_min_instances" {
+  description = "Console instances kept warm: 1 answers at once, 0 costs nothing while idle and starts on the first request."
+  type        = number
+  default     = 1
+  validation {
+    condition     = contains([0, 1], var.console_min_instances)
+    error_message = "console_min_instances must be 0 or 1."
+  }
+}
+
 variable "perimeter" {
   description = "Service perimeter that limits agents to this factory's Google-hosted services (E6). Needs an organization: access_policy_id is its Access Context Manager policy number, and operators are the identities (user:..., serviceAccount:...) that install the factory from outside. Null (default): no perimeter, and the installer warns."
   type = object({

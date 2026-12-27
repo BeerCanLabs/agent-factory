@@ -44,6 +44,15 @@ locals {
   api_hostname  = var.api_hostname != "" ? var.api_hostname : (var.base_domain != "" ? "api.${var.base_domain}" : "")
 }
 
+# Cloud Logging keeps this project's logs for as long as the tier says.
+resource "google_logging_project_bucket_config" "default" {
+  project        = var.project_id
+  location       = "global"
+  bucket_id      = "_Default"
+  retention_days = var.log_retention_days
+  depends_on     = [google_project_service.apis]
+}
+
 # Inspector event bus topic (pubsub:<topic> in FACTORY_EVENT_BUS)
 resource "google_pubsub_topic" "events" {
   name       = "${local.name}-events"

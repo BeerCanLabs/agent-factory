@@ -31,6 +31,8 @@ export const REQUIRED_APIS = [
   'compute.googleapis.com', 'run.googleapis.com', 'artifactregistry.googleapis.com', 'secretmanager.googleapis.com',
   'storage.googleapis.com', 'iam.googleapis.com', 'dns.googleapis.com', 'certificatemanager.googleapis.com',
 ];
+// Tier settings this module implements, by variable name. The installer refuses any other choice (gcp.mjs).
+export const TIER_SETTINGS = ['gatekeeper_egress_machine_type', 'ledger_retention_days', 'log_retention_days', 'console_min_instances'];
 // Resource types whose deletion or replacement loses agent data or identity. A plan touching them fails.
 export const STATEFUL_TYPES = new Set([
   'google_storage_bucket', 'google_artifact_registry_repository', 'google_secret_manager_secret',
@@ -57,6 +59,12 @@ export function deploymentId(cfg) {
   return id;
 }
 
+/** The project for agent identities (S1). When the record names none: the factory project's id plus "-agents", within 30 characters. */
+export function identityProject(cfg) {
+  const g = cfg.gcp ?? {};
+  return g.agent_identity_project_id || `${String(g.project_id ?? '').slice(0, 23).replace(/-+$/, '')}-agents`;
+}
+
 export function validate(cfg) {
   const errs = [];
   try { deploymentId(cfg); } catch (e) { errs.push(e.message); }
@@ -64,6 +72,11 @@ export function validate(cfg) {
   if (cfg.cloud !== 'gcp') errs.push('cloud must be "gcp"');
   if (Boolean(cfg.oidc?.issuer) !== Boolean(cfg.oidc?.audience)) errs.push('oidc.issuer and oidc.audience go together: set both for an external IdP, or neither');
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.project_id ?? '')) errs.push('gcp.project_id must be a valid 6-30 char project id');
+  // S1: the control plane administers agent accounts in this project, so it must hold nothing else.
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(identityProject(cfg))) errs.push('gcp.agent_identity_project_id must be a valid 6-30 char project id (a project that holds only agent identities)');
+  else if (identityProject(cfg) === g.project_id) errs.push('gcp.agent_identity_project_id must not be the factory\'s own project');
+  if (g.lock_ledger_retention === true && g.acknowledge_permanent_ledger_lock !== true) errs.push('gcp.lock_ledger_retention can never be undone; it requires acknowledge_permanent_ledger_lock: true');
+  if (g.perimeter && !(/^[0-9]+$/.test(String(g.perimeter.access_policy_id ?? '')) && ['dry_run', 'enforced'].includes(g.perimeter.mode ?? 'dry_run') && g.perimeter.operators?.length)) errs.push('gcp.perimeter needs a numeric access_policy_id, mode dry_run or enforced, and at least one operator identity');
   if (g.create_project && !/^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$/.test(g.billing_account ?? '')) errs.push('gcp.billing_account is required to create a project');
   if (!cfg.base_domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cfg.base_domain)) errs.push('base_domain is required');
   for (const [k, h] of Object.entries(cfg.hostnames ?? {}).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x, i) => [`${k}[${i}]`, x]) : [[k, v]]))) {
@@ -93,6 +106,16 @@ export function validate(cfg) {
     }
   })(cfg, '');
   return errs;
+}
+
+/** What the operator should know before applying. None of these stops an install. */
+export function warnings(cfg) {
+  const out = [];
+  const p = cfg.gcp?.perimeter;
+  if (!p) out.push('No service perimeter: agents can reach Google-hosted services outside this factory (E6). It needs a Google Cloud organization; set gcp.perimeter (see the module README).');
+  else if ((p.mode ?? 'dry_run') === 'dry_run') out.push('The service perimeter is in dry_run mode: it logs violations and blocks nothing. Set gcp.perimeter.mode to enforced once the log is clean (E6).');
+  if (cfg.gcp?.lock_ledger_retention) out.push('The ledger bucket\'s retention will be locked permanently. Nobody can undo this, and the project cannot be deleted until every ledger object has aged out.');
+  return out;
 }
 
 export function registry(cfg) {
@@ -127,6 +150,11 @@ export function toTfvars(cfg) {
     dns_project_id: cfg.dns?.project_id ?? '',
     egress_mode: cfg.egress_mode ?? 'dual_homed',
     acknowledge_no_egress: cfg.acknowledge_no_egress === true,
+    agent_identity_project_id: identityProject(cfg),
+    lock_ledger_retention: g.lock_ledger_retention === true,
+    ...(g.perimeter ? { perimeter: { access_policy_id: String(g.perimeter.access_policy_id), mode: g.perimeter.mode ?? 'dry_run', operators: g.perimeter.operators } } : {}),
+    // Tier settings. Left out when the record has no tier, so the module's own defaults apply.
+    ...Object.fromEntries(TIER_SETTINGS.filter((k) => cfg[k] !== undefined).map((k) => [k, cfg[k]])),
     ingress_mode: cfg.ingress_mode ?? ((cfg.ingress_cidrs ?? []).length ? 'cidrs' : undefined),
     ingress_cidrs: cfg.ingress_mode === 'open' ? [] : (cfg.ingress_cidrs ?? []),
     admin_emails: (cfg.admin_emails ?? []).join(','),
@@ -178,6 +206,21 @@ function run(cmd, args, opts = {}) {
 }
 const ok = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
 
+/** The project that holds only agent identities (S1). Created with the factory project; it runs nothing, so it needs no billing. */
+function ensureIdentityProject(cfg) {
+  const p = identityProject(cfg);
+  if (!ok('gcloud', ['projects', 'describe', p])) {
+    if (!cfg.gcp.create_project) throw new Error(`Agent identity project ${p} not found and gcp.create_project is false. Create it, or name an existing empty project in gcp.agent_identity_project_id`);
+    run('gcloud', ['projects', 'create', p, '--name=Agent Factory agents']);
+  }
+  run('gcloud', ['services', 'enable', 'iam.googleapis.com', `--project=${p}`]);
+  // Unset means enforced: Google blocks use of an account from another project by default.
+  const policy = run('gcloud', ['resource-manager', 'org-policies', 'describe', 'iam.disableCrossProjectServiceAccountUsage', '--effective', `--project=${p}`, '--format=json'], { capture: true, allowFail: true });
+  let allowed = false;
+  try { const b = JSON.parse(policy.stdout).booleanPolicy; allowed = Boolean(b) && b.enforced !== true; } catch { /* unreadable: warn below */ }
+  if (!allowed) console.warn(`WARNING: ${p} may not allow its accounts to be used from another project, and agents would not start. An organization policy administrator must run:\n  gcloud resource-manager org-policies disable-enforce iam.disableCrossProjectServiceAccountUsage --project=${p}`);
+}
+
 export function preflight(cfg, { planOnly = false } = {}) {
   const bins = planOnly ? ['gcloud', 'terraform'] : ['gcloud', 'terraform', 'crane'];
   for (const bin of bins) if (!ok('which', [bin])) throw new Error(`${bin} not found on PATH (brew install --cask google-cloud-sdk; brew install terraform crane)`);
@@ -194,6 +237,7 @@ export function preflight(cfg, { planOnly = false } = {}) {
     run('gcloud', ['billing', 'projects', 'link', p, `--billing-account=${cfg.gcp.billing_account}`]);
   }
   if (planOnly) return;
+  ensureIdentityProject(cfg);
   run('gcloud', ['services', 'enable', ...REQUIRED_APIS, `--project=${p}`]);
   const b = stateBucket(cfg);
   if (!ok('gcloud', ['storage', 'buckets', 'describe', `gs://${b}`, `--project=${p}`])) {
@@ -278,6 +322,7 @@ export function terraform(cfg, action, moduleDir, yes = false, { planOnly = fals
     tf(['init', '-input=false', '-reconfigure']);
   } else tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
   const planFile = join(work, 'gcp.tfplan');
+  for (const w of warnings(cfg)) console.warn(`WARNING: ${w}`);
   const guardedPlan = () => {
     tf(['plan', '-input=false', `-var-file=${vars}`, `-out=${planFile}`]);
     const destroys = statefulDestroys(JSON.parse(tf(['show', '-json', planFile], { capture: true }).stdout));

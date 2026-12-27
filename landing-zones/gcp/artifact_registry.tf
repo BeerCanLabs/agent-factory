@@ -14,6 +14,16 @@ resource "google_artifact_registry_repository" "dynamic_agents" {
       keep_count = 10
     }
   }
+  # Every agent's image is in one package, told apart by tag, so a tagged image may belong to a running agent and is
+  # never deleted here. Images that lost their tag to a rebuild go after 30 days.
+  cleanup_policies {
+    id     = "delete-old-untagged"
+    action = "DELETE"
+    condition {
+      tag_state  = "UNTAGGED"
+      older_than = "2592000s"
+    }
+  }
 }
 
 output "artifact_registry_repo" {
