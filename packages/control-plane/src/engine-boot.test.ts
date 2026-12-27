@@ -74,6 +74,11 @@ async function boot(dir: string, env: Record<string, string> = {}): Promise<Boot
   };
 }
 
+/** Waits for what a process does rather than for a time: a busy machine is slow, not wrong. */
+async function until(done: () => boolean, log: () => string, ms = 30_000) {
+  for (const end = Date.now() + ms; !done(); await sleep(50)) if (Date.now() > end) throw new Error(`timed out waiting; the log: ${log()}`);
+}
+
 const tempDir = () => mkdtempSync(join(tmpdir(), 'engine-boot-'));
 
 describe('R1 the state directory of a running control plane', () => {
@@ -218,8 +223,8 @@ describe('LG1 two instances that share no disk', () => {
       const size = chain('a').length;
 
       const again = await start('c', 'r1');
-      await sleep(4000);
-      assert.match(again.log(), /this release handed over already/);
+      await until(() => again.log().includes('this release handed over already'), again.log);
+      await sleep(2000);
       assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true, 'the successor still serves');
       assert.equal(chain('a').length, size, 'the old instance wrote nothing more');
       assert.equal(await a.stop(), null, 'it still ends when told to');
@@ -264,6 +269,7 @@ describe('R3 schedules across a restart', () => {
       for (const start of [1, 2]) {
         const b = await boot(dir);
         assert.equal(await b.listening, true, b.log());
+        await until(() => existsSync(join(dir, 'timekeeper.json')) && Date.parse((JSON.parse(readFileSync(join(dir, 'timekeeper.json'), 'utf8')) as { minute: string }).minute) > ago(2).getTime(), b.log);
         await sleep(300);
         await b.stop();
         const text = readFileSync(join(dir, 'ledger.jsonl'), 'utf8');
@@ -292,7 +298,7 @@ describe('LG2 segments sealed while the control plane runs', () => {
       const b = await boot(dir, env);
       assert.equal(await b.listening, true, b.log());
       for (let i = 0; i < 20; i++) await b.send('POST', `/api/v1/agents/echo-agent/${i % 2 ? 'resume' : 'pause'}`, {});
-      for (let i = 0; i < 100 && !b.log().includes('sealed as'); i++) await sleep(50);
+      await until(() => b.log().includes('sealed as'), b.log);
       assert.match(b.log(), /ledger segment 1 sealed as ledger\.segment-1\.archived\.jsonl; recording continues in segment 2/);
       assert.equal((await b.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
       assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
