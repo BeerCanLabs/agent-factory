@@ -377,8 +377,9 @@ resource "aws_ecr_repository" "dynamic_agents" {
   }
 }
 
-# GAP-485: agent images are named by tag in every task definition, so an image that lost its tag to a rebuild is unused.
-# Never by count or age of a tagged image: a deployed agent may name an old tag. Only this repository: the platform's own
+# GAP-485: an agent image that can still be deployed has its tag, whether a task definition names the tag or the digest it
+# points at, so only an image without one is unused. That holds as long as no build moves a published tag to another image
+# while an agent still names the old digest. Never by count or age of a tagged image: a deployed agent may be old. Only this repository: the platform's own
 # images are deployed by digest and carry no tag (packages/installer/src/mirror.mjs), so the same rule there would delete
 # images that are running.
 resource "aws_ecr_lifecycle_policy" "dynamic_agents" {
