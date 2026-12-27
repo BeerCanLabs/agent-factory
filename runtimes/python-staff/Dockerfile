@@ -2,14 +2,14 @@
 # Builds a standalone image for one of the three Python House Staff cartridges
 # (factory-manager, agent-builder, personal-trainer) located under agents/staff/${STAFF_ID}.
 # skill-builder is House Staff too, but the control plane runs it in-process, not from this image.
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages ./packages
-RUN npm install
+RUN npm ci --no-audit --no-fund
 RUN npm run build -w @beercanlabs/factory-hydrate
 
-FROM node:22-alpine
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 RUN apk add --no-cache aws-cli python3
 ARG STAFF_ID
 WORKDIR /app
