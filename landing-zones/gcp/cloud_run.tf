@@ -207,6 +207,12 @@ resource "google_cloud_run_v2_service" "control_plane" {
 
       # --- Durable state paths on /data (GCS volume mount, R1) ---
       env {
+        # Everything the factory keeps and has no setting of its own below: approvals, model catalog and access, and the
+        # rest. Without it these would sit beside the ledger, on temporary disk.
+        name  = "FACTORY_DATA_DIR"
+        value = "/data"
+      }
+      env {
         name  = "FACTORY_REGISTRY_DIR"
         value = "/data/registry"
       }
