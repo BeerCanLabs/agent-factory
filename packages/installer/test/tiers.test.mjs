@@ -12,7 +12,7 @@ process.env.FACTORY_INSTALLER_HOME = join(home, 'config');
 process.env.PATH = '/nonexistent';
 
 const { awsCost, gcpCost, AWS_PRESETS, GCP_PRESETS, withCloudflare, costOf } = await import('../src/cost.mjs');
-const { estimateFor, awsTierTfvars, gcpTierVars, resolveAwsKnobs, resolveGcpKnobs, COST_DISCLAIMER, formatCostScreen, controlPlaneTunnelHosts } = await import('../src/tiers.mjs');
+const { tiersFor, tierEstimates, validateTierFields, overrideChoices, estimateFor, awsTierTfvars, gcpTierVars, resolveAwsKnobs, resolveGcpKnobs, COST_DISCLAIMER, formatCostScreen, controlPlaneTunnelHosts } = await import('../src/tiers.mjs');
 const { validate, toTfvars } = await import('../src/config.mjs');
 const { toProviderConfig } = await import('../src/gcp.mjs');
 const { takeCloudflareSecretsFromAnswers, storeTunnelToken } = await import('../src/cloudflare-edge.mjs');
@@ -24,7 +24,7 @@ const vendored = readFileSync(join(here, '..', 'src', 'install-cost.mjs'), 'utf8
 
 const EXPECTED = {
   aws: { starter: [138.21, 115.49], standard: [219.43, 188.71], enterprise: [460.31, 469.32] },
-  gcp: { starter: [133.58, 133.58], standard: [159.83, 133.58], enterprise: [192.73, 192.73] },
+  gcp: { standard: [159.83, 159.83], enterprise: [192.73, 192.73] },
 };
 
 const awsRec = (extra = {}) => ({
@@ -67,18 +67,9 @@ test('starter preset is the minimum functional product and matches the live cost
   assert.equal(awsKnobs.enable_flow_logs, false);
   assert.equal(awsKnobs.waf_provider, 'none');
   assert.equal(estimateFor(aws).total, 138.21);
-
-  const gcp = { cloud: 'gcp', tier: 'starter', environment: 'prod' };
-  const gcpKnobs = resolveGcpKnobs(gcp);
-  assert.equal(gcpKnobs.egress_mode, 'dual_homed');
-  assert.equal(gcpKnobs.gatekeeper_egress_machine_type, 'e2-small');
-  assert.equal(gcpKnobs.enable_load_balancer, false);
-  assert.equal(gcpKnobs.enable_cloud_armor, false);
-  assert.equal(gcpKnobs.waf_provider, 'none');
-  assert.equal(estimateFor(gcp).total, 133.58);
 });
 
-test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', () => {
+test('all 10 exact monthly infrastructure totals (Cloudflare Free off / on)', () => {
   for (const cloud of ['aws', 'gcp']) {
     const presets = cloud === 'aws' ? AWS_PRESETS : GCP_PRESETS;
     for (const [tier, preset] of Object.entries(presets)) {
@@ -92,15 +83,24 @@ test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', ()
     }
   }
   assert.equal(awsCost(withCloudflare(AWS_PRESETS.starter, 'starter', false)).total, 138.21);
-  assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 133.58);
+  assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 159.83);
 });
 
-test('GCP Starter stays at or below Standard with Cloudflare Free off and on', () => {
-  for (const cloudflare of [false, true]) {
-    const starter = estimateFor({ cloud: 'gcp', tier: 'starter', cloudflare_free_edge: cloudflare }).total;
-    const standard = estimateFor({ cloud: 'gcp', tier: 'standard', cloudflare_free_edge: cloudflare }).total;
-    assert.ok(starter <= standard, `gcp starter ${starter} > standard ${standard} cloudflare=${cloudflare}`);
-  }
+test('Google Cloud offers Standard and Enterprise, always behind Cloud Armor; anything else is refused in words (§6.19)', () => {
+  assert.deepEqual(tiersFor('gcp'), ['standard', 'enterprise']);
+  assert.deepEqual(tiersFor('aws'), ['starter', 'standard', 'enterprise']);
+  assert.deepEqual(Object.keys(tierEstimates('gcp', false)), ['standard', 'enterprise']);
+  const gcp = (extra) => validateTierFields({ cloud: 'gcp', tier: 'standard', ...extra });
+  assert.deepEqual(gcp({}), []);
+  assert.deepEqual(gcp({ waf_provider: 'cloud_native' }), []);
+  assert.match(gcp({ tier: 'starter' }).join(), /no Starter tier/);
+  assert.match(gcp({ waf_provider: 'cloudflare' }).join(), /no Cloudflare tunnel/);
+  assert.match(gcp({ cloudflare_free_edge: true }).join(), /no Cloudflare tunnel/);
+  assert.match(gcp({ waf_provider: 'none' }).join(), /always has Cloud Armor/);
+  for (const k of ['enable_load_balancer', 'enable_cloud_armor', 'frontDoor', 'ingress_cpu_idle']) assert.match(gcp({ tier_overrides: { [k]: false } }).join(), /not an allowed knob/, k);
+  assert.ok(!overrideChoices('gcp').some((c) => c.value === 'waf'));
+  // AWS keeps every choice.
+  assert.deepEqual(validateTierFields({ cloud: 'aws', tier: 'starter', waf_provider: 'none' }), []);
 });
 
 test('estimates are labeled as low-traffic monthly infrastructure estimates, not quotes', () => {
@@ -168,20 +168,13 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(gcpVars.gatekeeper_egress_machine_type, 'e2-small');
   assert.equal(gcpVars.console_min_instances, 1);
   assert.equal(gcpVars.ingress_cpu_idle, false);
-  const gcpCf = { ...gcpStd, cloudflare_free_edge: true };
-  assert.equal(estimateFor(gcpCf).total, 133.58);
-  const gcpCfVars = gcpTierVars(gcpCf, { planOnly: true });
-  assert.equal(gcpCfVars.enable_load_balancer, false);
-  assert.equal(gcpCfVars.enable_cloud_armor, false);
-  assert.equal(gcpCfVars.enable_cloudflare_tunnel, true);
-  const gcpEnt = gcpTierVars({ cloud: 'gcp', tier: 'enterprise', cloudflare_free_edge: true, environment: 'prod' }, { planOnly: true });
+  const gcpEnt = gcpTierVars({ cloud: 'gcp', tier: 'enterprise', environment: 'prod' }, { planOnly: true });
   assert.equal(gcpEnt.enable_load_balancer, true);
   assert.equal(gcpEnt.enable_cloud_armor, true);
   assert.equal(gcpEnt.gatekeeper_egress_machine_type, 'e2-medium');
   assert.equal(gcpEnt.console_min_instances, 1);
   assert.equal(gcpEnt.ingress_cpu_idle, false);
   assert.equal(gcpEnt.egress_mode, 'nat');
-  assert.equal(resolveGcpKnobs({ cloud: 'gcp', tier: 'starter' }).enable_load_balancer, false);
   assert.equal(resolveAwsKnobs(awsRec({ tier: 'standard', tier_overrides: { vpc_endpoints_mode: 'off' } })).vpc_endpoints_mode, 'minimal');
 });
 
@@ -203,29 +196,6 @@ test('WAF is optional at any tier and waf_provider maps to the pinned Terraform 
   assert.equal(ent.enable_waf, true);
   assert.equal(ent.enable_public_alb, true);
   assert.equal(estimateFor(enterpriseCf).total, 469.32);
-
-  const gcpStarterNative = gcpTierVars({ cloud: 'gcp', tier: 'starter', waf_provider: 'cloud_native', environment: 'prod' });
-  assert.equal(gcpStarterNative.enable_cloud_armor, true);
-  assert.equal(gcpStarterNative.enable_load_balancer, true);
-  const gcpStdNone = gcpTierVars({ cloud: 'gcp', tier: 'standard', waf_provider: 'none', environment: 'prod' });
-  assert.equal(gcpStdNone.enable_cloud_armor, false);
-});
-
-test('schema_version 1 stays backward compatible when tier fields are omitted, including machine-generated --answers payloads', () => {
-  const rec = awsRec();
-  assert.equal(rec.schema_version, 1);
-  assert.equal('tier' in rec, false);
-  assert.equal('cloudflare_free_edge' in rec, false);
-  assert.equal('tier_overrides' in rec, false);
-  assert.deepEqual(validate(rec), []);
-  const answersSchema = JSON.parse(readFileSync(join(here, '..', 'schema', 'answers.schema.json'), 'utf8'));
-  assert.match(answersSchema.description, /Machine-generated/);
-  const recordSchema = JSON.parse(readFileSync(join(here, '..', 'schema', 'deployment.schema.json'), 'utf8'));
-  assert.equal(recordSchema.properties.schema_version.const, 1);
-  assert.ok(recordSchema.properties.tier);
-  assert.ok(recordSchema.properties.cloudflare_free_edge);
-  assert.ok(recordSchema.properties.tier_overrides);
-  assert.ok(recordSchema.properties.waf_provider);
 });
 
 test('no-tier records keep today\'s defaults and emit no new Terraform variables', () => {

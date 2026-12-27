@@ -39,42 +39,35 @@ test('tier totals land near the published planning figures when Cloudflare is of
   assert.ok(Math.abs(aws.starter - 138) <= 5, 'aws starter ' + aws.starter);
   assert.ok(Math.abs(aws.standard - 219) <= 5, 'aws standard ' + aws.standard);
   assert.ok(Math.abs(aws.enterprise - 460) <= 8, 'aws enterprise ' + aws.enterprise);
-  assert.ok(Math.abs(gcp.starter - 134) <= 5, 'gcp starter ' + gcp.starter);
   assert.ok(Math.abs(gcp.standard - 160) <= 5, 'gcp standard ' + gcp.standard);
   assert.ok(Math.abs(gcp.enterprise - 193) <= 5, 'gcp enterprise ' + gcp.enterprise);
 });
 
-test('Cloudflare Free is a $0 line and replaces public ingress on Starter and Standard', () => {
-  for (const [cloud, presets] of clouds) {
-    for (const [tier, preset] of Object.entries(presets)) {
-      const off = costOf(cloud, withCloudflare(preset, tier, false));
-      const on = costOf(cloud, withCloudflare(preset, tier, true));
-      assert.equal(off.lines.some((l) => l.id === 'cloudflare'), false);
-      const cf = on.lines.find((l) => l.id === 'cloudflare');
-      assert.ok(cf, cloud + ' ' + tier + ' missing Cloudflare line');
-      assert.equal(cf.amount, 0);
-      assert.equal(cf.label, 'Cloudflare Free (Tunnel + basic WAF)');
-      if (tier !== 'enterprise') {
-        assert.equal(on.lines.some((l) => l.id === 'alb' || l.id === 'waf' || l.id === 'frontdoor'), false, cloud + ' ' + tier);
-        assert.ok(on.total <= off.total);
-      } else {
-        if (cloud === 'aws') {
-          assert.ok(on.lines.some((l) => l.id === 'alb'));
-          assert.ok(on.lines.some((l) => l.id === 'waf'));
-        } else {
-          assert.ok(on.lines.some((l) => l.id === 'frontdoor'));
-        }
-        // On AWS the tunnel runs beside gatekeeper-ingress, which doubles that task's size (GAP-485).
-        assert.equal(Math.round((on.total - off.total) * 100) / 100, cloud === 'aws' ? 9.01 : 0);
-      }
+test('Cloudflare Free is a $0 line on AWS and replaces public ingress on Starter and Standard', () => {
+  for (const [tier, preset] of Object.entries(AWS_PRESETS)) {
+    const off = awsCost(withCloudflare(preset, tier, false));
+    const on = awsCost(withCloudflare(preset, tier, true));
+    assert.equal(off.lines.some((l) => l.id === 'cloudflare'), false);
+    const cf = on.lines.find((l) => l.id === 'cloudflare');
+    assert.ok(cf, tier + ' missing Cloudflare line');
+    assert.equal(cf.amount, 0);
+    assert.equal(cf.label, 'Cloudflare Free (Tunnel + basic WAF)');
+    if (tier !== 'enterprise') {
+      assert.equal(on.lines.some((l) => l.id === 'alb' || l.id === 'waf'), false, tier);
+      assert.ok(on.total <= off.total);
+    } else {
+      assert.ok(on.lines.some((l) => l.id === 'alb') && on.lines.some((l) => l.id === 'waf'));
+      // The tunnel runs beside gatekeeper-ingress, which doubles that task's size (GAP-485).
+      assert.equal(Math.round((on.total - off.total) * 100) / 100, 9.01);
     }
   }
 });
 
-test('GCP Starter stays at or below Standard with Cloudflare Free off and on', () => {
-  for (const cloudflare of [false, true]) {
-    const starter = gcpCost(withCloudflare(GCP_PRESETS.starter, 'starter', cloudflare)).total;
-    const standard = gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', cloudflare)).total;
-    assert.ok(starter <= standard, 'gcp starter ' + starter + ' > standard ' + standard + ' cloudflare=' + cloudflare);
+test('Google Cloud offers Standard and Enterprise, always behind the load balancer and never behind the tunnel (§6.19)', () => {
+  assert.deepEqual(Object.keys(GCP_PRESETS), ['standard', 'enterprise']);
+  for (const [tier, preset] of Object.entries(GCP_PRESETS)) {
+    const bill = gcpCost(withCloudflare(preset, tier, false));
+    assert.ok(bill.lines.some((l) => l.id === 'frontdoor'), tier);
+    assert.deepEqual(gcpCost(withCloudflare(preset, tier, true)), bill, tier + ': the tunnel changes nothing');
   }
 });

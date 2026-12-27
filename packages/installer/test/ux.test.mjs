@@ -27,7 +27,7 @@ test('GCP customize menu never offers AWS-only knobs', () => {
   const gcp = overrideChoices('gcp').map((o) => o.value);
   assert.equal(gcp.includes('az_count'), false);
   assert.equal(gcp.includes('vpc_endpoints_mode'), false);
-  assert.ok(gcp.includes('waf'));
+  assert.equal(gcp.includes('waf'), false, 'Cloud Armor is always on');
   assert.ok(gcp.includes('egress_mode'));
   const aws = overrideChoices('aws').map((o) => o.value);
   assert.ok(aws.includes('az_count'));
@@ -40,34 +40,18 @@ test('GCP tier copy never talks about AWS zones', () => {
   assert.match(tierWho('gcp', 'standard'), /Cloud Load Balancing/);
 });
 
-test('interactive GCP plan-only with Cloudflare does not require dns.managed_zone', async () => {
-  const answers = [
-    'gcp-plan', 'gcp', 'starter', 'yes', 'cloudflare',
-    'planonly-gcp',
-    'us-central1',
-    'example.org',
-    '',
-    'yes',
-    'admin@example.org',
-    'continue',
-  ];
-  const { stdin, out } = drive(answers);
-  const code = await run(['install', '--plan-only', '--skip-first-admin'], { stdout: out, stdin, resolveNs: gcpNs });
-  assert.equal(code, 1);
-  assert.doesNotMatch(out.text, /dns\.managed_zone/);
-  assert.doesNotMatch(out.text, /release\.module_url is not set/);
-  assert.match(out.text, /Google sign-in is missing/);
-  assert.match(out.text, /one\.dash\.cloudflare\.com/);
-  const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'gcp-plan.json'), 'utf8'));
-  assert.equal(rec.cloud, 'gcp');
-  assert.equal(rec.waf_provider, 'cloudflare');
-  assert.notEqual(rec.dns.provider, 'clouddns');
-  assert.deepEqual(validate(rec), []);
+test('an interactive Google Cloud install asks for no WAF and no tunnel, and a record that names one is refused before anything runs', async () => {
+  const f = join(home, 'gcp-cf.json');
+  for (const [extra, why] of [[{ waf_provider: 'cloudflare' }, /no Cloudflare tunnel/], [{ tier: 'starter' }, /no Starter tier/]]) {
+    writeFileSync(f, JSON.stringify({ schema_version: 1, deployment_id: 'gcp-cf', cloud: 'gcp', tier: 'standard', ...extra }));
+    const { stdin, out } = drive([]);
+    await assert.rejects(run(['install', '--answers', f, '--plan-only', '--skip-first-admin'], { stdout: out, stdin, resolveNs: gcpNs }), why);
+  }
 });
 
 test('interactive GCP Cloud DNS install collects a managed zone instead of crashing', async () => {
   const answers = [
-    'gcp-dns', 'gcp', 'starter', 'no',
+    'gcp-dns', 'gcp', 'standard',
     'acme-factory-01',
     'us-central1',
     'example.org',
@@ -107,8 +91,8 @@ test('non-TTY --answers stays backward compatible when tier is omitted', async (
 });
 
 test('cost screen prints the disclaimer once and hides resolved knobs by default', () => {
-  const screen = formatCostScreen({ cloud: 'gcp', tier: 'starter', cloudflare_free_edge: true });
+  const screen = formatCostScreen({ cloud: 'gcp', tier: 'standard' });
   assert.equal(screen.split('low-traffic monthly infrastructure estimates, not quotes').length - 1, 1);
   assert.doesNotMatch(screen, /Resolved knobs:/);
-  assert.match(screen, /\$133\.58/);
+  assert.match(screen, /\$159\.83/);
 });

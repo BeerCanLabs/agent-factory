@@ -56,10 +56,10 @@ export const AWS_PRESETS = {
   enterprise: { az: 3, endpoints: true, egress: 'nat', waf: true, insights: true, flowLogs: true, compute: 'large' },
 };
 
+// Google Cloud offers Standard and Enterprise. The load balancer with Cloud Armor is the only way in, so both always have it.
 export const GCP_PRESETS = {
-  starter: { frontDoor: false, ingressAlwaysCpu: true, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
-  standard: { frontDoor: true, ingressAlwaysCpu: true, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
-  enterprise: { frontDoor: true, ingressAlwaysCpu: true, egress: 'nat', logging: 'deep', compute: 'medium', console: true },
+  standard: { ingressAlwaysCpu: true, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
+  enterprise: { ingressAlwaysCpu: true, egress: 'nat', logging: 'deep', compute: 'medium', console: true },
 };
 
 const round = (n) => Math.round(n * 100) / 100;
@@ -136,13 +136,12 @@ export function gcpCost(state) {
   const lines = [];
   const add = (id, label, amount, keepZero = false) => lines.push({ id, label, amount, keepZero });
   const vm = state.compute === 'medium' ? p.e2MediumMonth : p.e2SmallMonth;
-  if (cloudflareOn(state)) add('cloudflare', 'Cloudflare Free (Tunnel + basic WAF)', 0, true);
   add('egressVm', (state.compute === 'medium' ? 'e2-medium' : 'e2-small') + ' gatekeeper-egress VM and disk', vm + p.diskMonth);
   add('control', 'Cloud Run control plane with CPU always allocated', gcpAlways(1, 1));
   if (state.console) add('console', 'Cloud Run console kept warm', gcpIdle(1, 0.5));
   if (state.ingressAlwaysCpu) add('ingress', 'Cloud Run gatekeeper-ingress with CPU always allocated', gcpAlways(1, 0.5));
   else add('ingress', 'Cloud Run gatekeeper-ingress kept warm', gcpIdle(1, 0.5));
-  if (state.frontDoor && !replacesPublicIngress(state)) add('frontdoor', 'Cloud Load Balancing and Cloud Armor', p.lbMonth + p.armorPolicyMonth + p.armorRules * p.armorRuleMonth);
+  add('frontdoor', 'Cloud Load Balancing and Cloud Armor', p.lbMonth + p.armorPolicyMonth + p.armorRules * p.armorRuleMonth);
   if (state.egress === 'nat') add('nat', 'Cloud NAT on the egress subnet, plus NAT address', p.natVmMonth + p.natIpMonth);
   add('state', 'Cloud Storage, Secret Manager, and Artifact Registry', p.storageMonth);
   add('logs', state.logging === 'deep' ? 'Cloud Logging with longer retention' : 'Cloud Logging', state.logging === 'deep' ? p.loggingDeepMonth : p.loggingMonth);

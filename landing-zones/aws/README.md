@@ -102,7 +102,7 @@ A deploy is the same kind of outage: the old task stops before the new one start
 
 - **With the installer**, nothing to do: it creates the missing ones before the apply and passes their ARNs.
 - **With Terraform alone**, create them once before the first apply, with the account's credentials: `node packages/installer/src/service-keys.mjs create --environment prod`. The module then finds them by name. An install from before `FACTORY_AS_SIGNING_KEY` needs this once too: the command makes only what is missing.
-- **Upgrading an install where Terraform made them.** The apply drops them from the state and leaves the secrets as they are, so nothing changes for a running factory. Older versions of the state still hold the old values, so rotate afterwards.
+- **Upgrading an install where Terraform made them.** The apply drops them from the state and leaves the secrets as they are, so nothing changes for a running factory. Older versions of the state still hold the old values, so **rotate right after that apply, in the same maintenance window**: run the rotate command below as the last step of the upgrade.
 - **Rotating:** `node packages/installer/src/service-keys.mjs rotate --environment prod --yes`, or one key with `--key <NAME>`. It gives each key a new value and restarts the services that read it. A new run-token key ends every live run, a new sign-in key signs everyone out, and the control plane is unavailable for a minute or two, so pick a quiet time.
 - **Left over:** `GATEKEEPER_INGRESS_OPERATOR_TOKEN` and `GATEKEEPER_EGRESS_TOKEN` from older installs are read by nothing. Delete them in Secrets Manager when you rotate.
 
