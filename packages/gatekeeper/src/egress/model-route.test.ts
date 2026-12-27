@@ -895,7 +895,7 @@ describe('factory model API (/models/v1/chat/completions)', { concurrency: false
       }
     });
 
-    it('fails over on upstream 429 error', async () => {
+    it('fails over on an upstream 429 that is still there after one retry (GAP-475)', async () => {
       const callsMade: string[] = [];
       const adapter: ModelAdapter = {
         async complete(entry) {
@@ -922,7 +922,7 @@ describe('factory model API (/models/v1/chat/completions)', { concurrency: false
         const res = await call(sPort, '/models/v1/chat/completions', { token, body: chat('m1') });
         assert.equal(res.status, 200, res.text);
         assert.equal(res.json().choices[0].message.content, 'Recovered from 429');
-        assert.deepEqual(callsMade, ['m1', 'm2']);
+        assert.deepEqual(callsMade, ['m1', 'm1', 'm2']);
         assert.equal(ctx.policy.currentModel, 'm2');
       } finally {
         await new Promise<void>((r) => rig.server.close(() => r()));

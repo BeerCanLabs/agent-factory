@@ -245,6 +245,10 @@ export type GatekeeperEgressOptions = {
   maxBodyBytes?: number;
   /** Inactivity timeout on the upstream socket. Defaults to 180s so a long upload or a slow origin can finish. */
   upstreamTimeoutMs?: number;
+  /** M2: how long one factory model API call may take in all. Must be under the agent runtime's own limit (300 s). Default 285 s. */
+  modelDeadlineMs?: number;
+  /** Tests: replaces the wait before a busy provider is tried once more. */
+  busyRetryWaitMs?: () => number;
   meter?: Meter;
   /** Offered models for the `models` route (operations config, M3). */
   modelCatalog?: ModelCatalog;
@@ -633,6 +637,9 @@ type Flow = { finishWhenGone?: boolean; idleMs?: number };
 const MAX_KEPT_ANSWER_BYTES = 16 * 1024 * 1024;
 /** How long a model provider may stay silent. Long answers that are not streamed arrive all at once. */
 const MODEL_IDLE_MS = 300_000;
+
+/** M2: under the agent runtime's 300 s, with room for the answer to reach it. */
+const MODEL_DEADLINE_MS = 285_000;
 
 /** The caller closed its connection before it was answered. */
 function callerLeft(res: http.ServerResponse): boolean {
@@ -1755,6 +1762,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return { window: fit.window, estimatedUsd: usd(fit.estimatedUsd), remainingUsd: usd(fit.remainingUsd) };
   }
 
+  /** M2: one more try at a briefly busy provider, on the same model, recorded like any other call that failed (E3). */
+  function retryOnce(ctx: RunContext, route: Route, model: string, entry: CatalogEntry) {
+    return {
+      waitMs: opts.busyRetryWaitMs,
+      onRetry: (err: ModelUpstreamError) => void ledger(ctx, route, { type: 'action', action: 'MODEL_BUSY_RETRY', model, provider: entry.provider, status: err.upstreamStatus }),
+    };
+  }
+
   /** When each run last called each model, for as long as the provider would still hold its prompt. */
   const lastPrompt = new Map<string, number>();
 
@@ -1773,13 +1788,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return recent || (Array.isArray(messages) && messages.some((m) => (m as { role?: unknown } | null)?.role === 'tool'));
   }
 
-  /** A signal that ends a provider call when a shutdown cannot wait for it any longer. */
-  function stoppable(): { signal: AbortSignal; done(): void } {
+  /** A signal that ends a provider call when its time is up, or when a shutdown cannot wait for it any longer. */
+  function stoppable(limitMs?: number): { signal: AbortSignal; done(): void } {
     const c = new AbortController();
+    const timer = limitMs === undefined ? undefined : setTimeout(() => c.abort(new DOMException('the time for this call is up', 'TimeoutError')), Math.max(0, limitMs));
     const abandon = () => c.abort(new Error('gatekeeper-egress is stopping'));
     active.add(abandon);
     if (stopping) abandon();
-    return { signal: c.signal, done: () => void active.delete(abandon) };
+    return { signal: c.signal, done: () => (clearTimeout(timer), void active.delete(abandon)) };
   }
 
   /** One factory model API call: its hold, and what its provider calls used in all (E5). */
@@ -2310,6 +2326,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     };
 
     let total: ModelUsage = { input: 0, output: 0 };
+    // M2: every attempt and round shares one deadline, so the caller is still there for the answer.
+    const deadline = Date.now() + (opts.modelDeadlineMs ?? MODEL_DEADLINE_MS);
     let finalReply: any;
     let finalModel = '';
     let finalEntry: CatalogEntry | undefined;
@@ -2434,8 +2452,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const t0 = performance.now();
         const held = heldCall(ctx, price, { route, res, model: candidate, entry });
         const { hold, guard } = held;
-        const stop = stoppable();
-        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages) });
+        // While another candidate remains, one attempt may use half of what is left.
+        const left = deadline - Date.now();
+        const stop = stoppable(i < candidates.length - 1 && !namedOnly ? left / 2 : left);
+        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages), retryBusy: retryOnce(ctx, route, candidate, entry) });
         stop.done();
         if (!done.ok) hold.release();
 
@@ -2756,8 +2776,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
       const held = heldCall(ctx, price, { route, res, model, entry });
       const { hold, guard } = held;
-      const stop = stoppable();
-      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, model, price, retryBody.messages) });
+      const stop = stoppable(deadline - Date.now());
+      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, model, price, retryBody.messages), retryBusy: retryOnce(ctx, route, model, entry) });
       stop.done();
       if (!again.ok) {
         hold.release();

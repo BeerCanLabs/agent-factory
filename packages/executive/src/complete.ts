@@ -2,6 +2,7 @@ import { parseChatRequest, ModelUpstreamError, type CatalogEntry, type ChatReque
 import { applyMaxTokens, CONTINUE_PROMPT, JSON_RETRY_PROMPT, VISIBLE_ANSWER_PROMPT } from './capabilities.js';
 import { extractJson } from './json.js';
 import { addUsage } from './usage.js';
+import { SubscriptionLimitError, SubscriptionNeedsReconsentError } from './responses.js';
 
 /**
  * One completion against a catalog entry: parse, call the provider's adapter, optionally continue a
@@ -28,6 +29,34 @@ export type CallGuard = {
   after(usage: ChatResult['usage'] | undefined, sent: ChatRequest, error?: ModelUpstreamError): void;
 };
 
+/** The longest wait a provider may ask for and still be tried once more. */
+const MAX_RETRY_WAIT_MS = 5_000;
+
+/**
+ * M2: how long to wait before trying a busy provider once more, or undefined when it should not be: only an ordinary
+ * 429, 503 or 529, with a stated wait of at most 5 seconds or none. Never a plan limit or a lapsed consent (M5).
+ */
+export function busyRetryWaitMs(err: ModelUpstreamError, random: () => number = Math.random): number | undefined {
+  if (err instanceof SubscriptionLimitError || err instanceof SubscriptionNeedsReconsentError) return undefined;
+  if (err.upstreamStatus === undefined || ![429, 503, 529].includes(err.upstreamStatus)) return undefined;
+  const asked = err.detail.retryAfterMs;
+  if (asked === undefined) return 500 + random() * 1000;
+  return asked <= MAX_RETRY_WAIT_MS ? asked + random() * 250 : undefined;
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
+}
+
 export async function complete(args: {
   entry: CatalogEntry;
   adapters: Record<string, ModelAdapter>;
@@ -35,8 +64,10 @@ export async function complete(args: {
   guard?: CallGuard;
   /** Ask the provider to cache the prompt (E5): the caller knows whether it is likely to be sent again. */
   cachePrompt?: boolean;
-  /** Cancels the provider call in progress. */
+  /** Ends the provider call in progress, and starts no other. */
   signal?: AbortSignal;
+  /** Try a briefly busy provider once more (M2). `waitMs` replaces the wait, for tests; `onRetry` hears of it. */
+  retryBusy?: { waitMs?: (err: ModelUpstreamError) => number | undefined; onRetry?: (err: ModelUpstreamError) => void };
 }): Promise<Completion> {
   const parsed = parseChatRequest(args.body);
   if (!parsed.ok) return { ok: false, kind: 'refused', status: 400, code: parsed.error };
@@ -50,7 +81,19 @@ export async function complete(args: {
     ...result,
     content: typeof result.content === 'string' ? result.content : '',
   });
+  let mayRetry = Boolean(args.retryBusy);
   const call = async (want: ChatRequest): Promise<Completion> => {
+    const done = await callOnce(want);
+    if (done.ok || done.kind !== 'upstream' || !mayRetry) return done;
+    const ms = busyRetryWaitMs(done.error);
+    if (ms === undefined) return done;
+    mayRetry = false;
+    args.retryBusy?.onRetry?.(done.error);
+    await wait(args.retryBusy?.waitMs?.(done.error) ?? ms, args.signal);
+    return args.signal?.aborted ? done : callOnce(want);
+  };
+  const callOnce = async (want: ChatRequest): Promise<Completion> => {
+    if (args.signal?.aborted) return { ok: false, kind: 'upstream', error: new ModelUpstreamError(504, 'upstream_timeout', 'no time left for the call') };
     let r = want;
     if (args.guard) {
       const admitted = args.guard.before({ ...want, maxTokens: want.maxTokens ?? 0 });
