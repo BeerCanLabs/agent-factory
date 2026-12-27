@@ -155,7 +155,7 @@ describe('Keymaster Subsystem', () => {
       runId: 'run-1',
       agentId: 'agent-1',
       route: 'keymaster',
-      tool: 'checkout',
+      tool: `checkout:${secretKey}`,
       argsSha256: 'hash-p',
       state: 'pending',
       requestedAt: new Date().toISOString(),
@@ -166,7 +166,7 @@ describe('Keymaster Subsystem', () => {
       runId: 'run-1',
       agentId: 'agent-1',
       route: 'keymaster',
-      tool: 'checkout',
+      tool: `checkout:${secretKey}`,
       argsSha256: 'hash-r',
       state: 'rejected',
       requestedAt: new Date().toISOString(),
@@ -183,6 +183,7 @@ describe('Keymaster Subsystem', () => {
       approvalId: 'app-pending',
       gatedSecret: secretKey,
       turnId: 'turn-1',
+      proofHash: 'hash-p',
     });
     assert.equal(p.ok, false);
     assert.equal(p.status, 403);
@@ -193,6 +194,7 @@ describe('Keymaster Subsystem', () => {
       approvalId: 'app-rejected',
       gatedSecret: secretKey,
       turnId: 'turn-1',
+      proofHash: 'hash-r',
     });
     assert.equal(r.ok, false);
     assert.equal(r.status, 403);
@@ -208,7 +210,7 @@ describe('Keymaster Subsystem', () => {
       runId: 'run-1',
       agentId: 'agent-1',
       route: 'keymaster',
-      tool: 'checkout',
+      tool: `checkout:${secretKey}`,
       argsSha256: 'genuine-hash',
       state: 'approved',
       requestedAt: new Date().toISOString(),
@@ -244,6 +246,47 @@ describe('Keymaster Subsystem', () => {
     assert.equal(badHash.error, 'proof_hash_mismatch');
   });
 
+  it('S1: an approval releases only the secret it names, for the exact request approved', async () => {
+    const ledger = new MemoryLedger();
+    const approvals = new MockApprovalStore();
+    const other = 'OTHER_SECRET';
+    const add = (approvalId: string, over: Partial<Approval>) =>
+      approvals.add({ approvalId, runId: 'run-1', agentId: 'agent-1', route: 'keymaster', tool: `checkout:${secretKey}`, argsSha256: 'h', state: 'approved', requestedAt: new Date().toISOString(), ...over });
+    add('other-tool', { route: 'calendar', tool: 'create_event' });
+    add('other-route', { route: 'calendar' });
+    add('other-secret', { tool: `checkout:${other}` });
+    add('held', { kind: 'held' });
+    add('right', {});
+    add('no-hash', { argsSha256: '' });
+    const keymaster = new Keymaster({
+      approvals,
+      ledger,
+      providers: [provider],
+      getAgent: () => ({ id: 'agent-1', gated: [secretKey, other] }),
+      getRun: () => ({ runId: 'run-1', agentId: 'agent-1', state: 'RUNNING' }),
+    });
+    const ask = (approvalId: string, proofHash?: string) => keymaster.checkout({ runId: 'run-1', approvalId, gatedSecret: secretKey, turnId: 't', ...(proofHash ? { proofHash } : {}) });
+    for (const id of ['other-tool', 'other-route', 'other-secret', 'held']) {
+      const r = await ask(id, 'h');
+      assert.deepEqual([r.ok, r.status, !r.ok && r.error], [false, 403, 'approval_scope_mismatch'], id);
+      assert.equal(approvals.get(id)?.state, 'approved', 'a refused approval is not used up');
+    }
+    const bare = await ask('right');
+    assert.deepEqual([bare.status, !bare.ok && bare.error], [403, 'proof_hash_required']);
+    const unproven = await ask('no-hash', 'h');
+    assert.deepEqual([unproven.status, !unproven.ok && unproven.error], [403, 'proof_hash_mismatch']);
+    assert.equal((await ask('right', 'h')).ok, true);
+    assert.equal(ledger.query().filter((e) => e.action === 'KEYMASTER_CHECKOUT_DENIED').length, 6);
+  });
+
+  it('S1: an agent that declares no gated secret gets none', async () => {
+    const approvals = new MockApprovalStore();
+    approvals.add({ approvalId: 'a', runId: 'run-1', agentId: 'agent-1', route: 'keymaster', tool: `checkout:${secretKey}`, argsSha256: 'h', state: 'approved', requestedAt: new Date().toISOString() });
+    const keymaster = new Keymaster({ approvals, ledger: new MemoryLedger(), providers: [provider], getAgent: () => ({ id: 'agent-1' }), getRun: () => ({ runId: 'run-1', agentId: 'agent-1', state: 'RUNNING' }) });
+    const r = await keymaster.checkout({ runId: 'run-1', approvalId: 'a', gatedSecret: secretKey, turnId: 't', proofHash: 'h' });
+    assert.deepEqual([r.status, !r.ok && r.error], [403, 'secret_not_gated']);
+  });
+
   it('rejects checkout of secrets not classified as gated', async () => {
     const ledger = new MemoryLedger();
     const approvals = new MockApprovalStore();
@@ -253,7 +296,7 @@ describe('Keymaster Subsystem', () => {
       runId: 'run-1',
       agentId: 'agent-1',
       route: 'keymaster',
-      tool: 'checkout',
+      tool: 'checkout:UNGATED_SECRET',
       argsSha256: 'h',
       state: 'approved',
       requestedAt: new Date().toISOString(),
@@ -272,6 +315,7 @@ describe('Keymaster Subsystem', () => {
       approvalId: 'app-ungated',
       gatedSecret: 'UNGATED_SECRET',
       turnId: 'turn-1',
+      proofHash: 'h',
     });
 
     assert.equal(result.ok, false);
@@ -288,7 +332,7 @@ describe('Keymaster Subsystem', () => {
       runId: 'run-1',
       agentId: 'agent-1',
       route: 'keymaster',
-      tool: 'checkout',
+      tool: `checkout:${secretKey}`,
       argsSha256: 'h',
       state: 'approved',
       requestedAt: new Date().toISOString(),
@@ -306,6 +350,7 @@ describe('Keymaster Subsystem', () => {
       approvalId: 'app-lease',
       gatedSecret: secretKey,
       turnId: 'turn-1',
+      proofHash: 'h',
     });
     assert.equal(res.ok, true);
     if (!res.ok) return;
@@ -340,7 +385,7 @@ describe('Keymaster Subsystem', () => {
         runId: 'run-1',
         agentId: 'agent-1',
         route: 'keymaster',
-        tool: 'dispatch',
+        tool: `checkout:${secretKey}`,
         argsSha256: 'h-dispatch',
         state: 'approved',
         requestedAt: new Date().toISOString(),

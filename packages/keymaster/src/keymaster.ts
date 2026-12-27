@@ -36,9 +36,14 @@ export type CheckoutParams = {
   approvalId: string;
   gatedSecret: string;
   turnId: string;
+  /** The hash the approval was given for. Required: an approval releases only the exact request approved (S1). */
   proofHash?: string;
   actor?: string;
 };
+
+/** S1: the one approval that releases a gated secret names the Keymaster and that secret. */
+export const CHECKOUT_ROUTE = 'keymaster';
+export const checkoutTool = (gatedSecret: string): string => `checkout:${gatedSecret}`;
 
 export type EphemeralLease = {
   leaseId: string;
@@ -115,16 +120,14 @@ export class Keymaster {
     // 2. Verify cartridge gated classification if getAgent provided
     if (run && this.getAgent) {
       const agent = await this.getAgent(run.agentId);
-      if (agent?.gated) {
-        if (!agent.gated.includes(params.gatedSecret)) {
-          await this.recordDenied(params, 'secret_not_gated', params.actor ?? `run:${run.agentId}`);
-          return {
-            ok: false,
-            status: 403,
-            error: 'secret_not_gated',
-            details: `Secret "${params.gatedSecret}" is not classified as gated for agent "${agent.id}"`,
-          };
-        }
+      if (!agent?.gated?.includes(params.gatedSecret)) {
+        await this.recordDenied(params, 'secret_not_gated', params.actor ?? `run:${run.agentId}`);
+        return {
+          ok: false,
+          status: 403,
+          error: 'secret_not_gated',
+          details: `Secret "${params.gatedSecret}" is not classified as gated for agent "${run.agentId}"`,
+        };
       }
     }
 
@@ -144,8 +147,17 @@ export class Keymaster {
       return { ok: false, status: 403, error: 'approval_scope_mismatch' };
     }
 
-    // 5. Verify authorization proof hash if provided or present
-    if (params.proofHash && approval.argsSha256 && params.proofHash !== approval.argsSha256) {
+    if (approval.kind !== undefined || approval.route !== CHECKOUT_ROUTE || approval.tool !== checkoutTool(params.gatedSecret)) {
+      await this.recordDenied(params, 'approval_scope_mismatch', actor, agentId);
+      return { ok: false, status: 403, error: 'approval_scope_mismatch', details: 'the approval is not for this secret' };
+    }
+
+    // 5. The caller proves it is asking for exactly what was approved
+    if (!params.proofHash) {
+      await this.recordDenied(params, 'proof_hash_required', actor, agentId);
+      return { ok: false, status: 403, error: 'proof_hash_required' };
+    }
+    if (!approval.argsSha256 || params.proofHash !== approval.argsSha256) {
       await this.recordDenied(params, 'proof_hash_mismatch', actor, agentId);
       return { ok: false, status: 403, error: 'proof_hash_mismatch' };
     }
