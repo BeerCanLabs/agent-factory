@@ -183,8 +183,27 @@ describe('L3 the stage scripts', () => {
     assert.equal(run('test-agent', { 'package.json': '{}' }, { bin: { npm: 'exit 1' } }).code, 4);
   });
 
+  it('L3 BR1 an image that would run as root is refused, by number, by name or by default', () => {
+    const passwd = 'root:x:0:0::/root:/bin/sh\ntoor:x:0:0::/:/bin/sh\nada:x:1000:1000::/:/bin/sh\n';
+    const seal = (user: string) =>
+      run('seal-image', { 'image.tar.gz': '', 'etc/passwd': passwd }, {
+        env: { TARGET: 'repo:tag', GIT_COMMIT: C, REPO_URL: 'https://github.com/o/ada' },
+        bin: { docker: `echo "$*" >> "$ROOT/ran"; case "$*" in *OnBuild*) echo null ;; *Config.User*) echo '${user}' ;; create*) echo c1 ;; cp*) tar -C "$ROOT/repo/etc" -cf - passwd ;; esac; exit 0` },
+      });
+    for (const user of ['', 'root', '0', '0:1000', '00', 'root:ada', 'toor', 'nobody-here']) {
+      const r = seal(user);
+      assert.equal(r.code, 8, `USER ${JSON.stringify(user)}: ${r.out}`);
+      assert.match(r.out, /root_image/);
+      assert.doesNotMatch(r.ran, /^build /m, 'and is not published');
+    }
+    for (const user of ['ada', '1000', '1000:1000', 'ada:ada']) assert.equal(seal(user).code, 0, user);
+    const err = admissionFailure({ buildStatus: 'FAILED', phases: [{ phaseType: 'BUILD', phaseStatus: 'FAILED', contexts: [{ message: 'exit status 8' }] }] }, 'publish');
+    assert.equal(err.reason, 'build_failed');
+    assert.match(err.message, /runs as root.*USER/);
+  });
+
   it('L3 publish runs nothing of the image: an ONBUILD instruction is refused, and its own build has no network', () => {
-    const docker = (onbuild: string) => ({ docker: `echo "$*" >> "$ROOT/ran"; case "$*" in *OnBuild*) echo '${onbuild}' ;; esac; exit 0` });
+    const docker = (onbuild: string) => ({ docker: `echo "$*" >> "$ROOT/ran"; case "$*" in *OnBuild*) echo '${onbuild}' ;; *Config.User*) echo 1000 ;; esac; exit 0` });
     const env = { TARGET: 'repo:tag', GIT_COMMIT: C, REPO_URL: 'https://github.com/o/ada' };
     const ok = run('seal-image', { 'image.tar.gz': '' }, { bin: docker('null'), env });
     assert.equal(ok.code, 0, ok.out);

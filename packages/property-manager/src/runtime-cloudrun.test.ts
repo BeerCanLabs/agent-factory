@@ -269,4 +269,30 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     assert.equal(secretPost.length, 1);
     assert.ok(secretPost[0].url.includes('secrets/factory-prod-DISCORD_BOT_TOKEN'));
   });
+
+  it('S1 creates the agent account in the agent identity project when there is one, and nothing else there', async () => {
+    process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
+    process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT = 'bcl-agents';
+    process.env.FACTORY_MIND_BUCKET = 'mind';
+    try {
+      const urls: string[] = [];
+      const email = await provisionAgentServiceAccount('donna', ['DISCORD_BOT_TOKEN'], { client: { async request(r) { urls.push(r.url); return { data: {} }; } } });
+      assert.equal(email, 'factory-agent-donna@bcl-agents.iam.gserviceaccount.com');
+      assert.deepEqual(urls.filter((u) => u.includes('bcl-agents')), ['https://iam.googleapis.com/v1/projects/bcl-agents/serviceAccounts']);
+      assert.ok(urls.some((u) => u.includes('projects/bcl-factory/secrets/')));
+    } finally {
+      delete process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT;
+    }
+  });
+
+  it('BR1 an agent job on the agents subnet carries the tag its firewall rules target', async () => {
+    Object.assign(process.env, { FACTORY_GCP_PROJECT: 'p', FACTORY_GCP_REGION: 'r', FACTORY_GCP_VPC_NETWORK: 'n', FACTORY_GCP_AGENTS_SUBNET: 's' });
+    try {
+      let job: any;
+      await registerAgentJob('donna', `${AR}@sha256:${'d'.repeat(64)}`, [], 'sa', 'donna', {}, { client: { async createJob(r: any) { job = r.job; return [{ promise: async () => {} }] as any; }, async updateJob() { throw new Error('no'); } } });
+      assert.deepEqual(job.template.template.vpcAccess.networkInterfaces, [{ network: 'n', subnetwork: 's', tags: ['factory-agent'] }]);
+    } finally {
+      for (const k of ['FACTORY_GCP_REGION', 'FACTORY_GCP_VPC_NETWORK', 'FACTORY_GCP_AGENTS_SUBNET']) delete process.env[k];
+    }
+  });
 });

@@ -118,14 +118,15 @@ describe('the container’s environment at launch (SK4)', () => {
       { name: 'FACTORY_MIND_BUCKET', value: 'mind-bucket' },
       { name: 'MEMORY_STORE_URI', value: 's3://mind-bucket' },
       { name: 'MEMORY_PREFIX', value: 'higgins' },
+      { name: 'MEMORY_DIR', value: '/tmp/mind' },
       { name: 'FACTORY_SKILLS_MANIFEST', value: '/opt/factory/skills.json' },
     ]);
   });
 
   it('is what it was for an agent with nothing to add, and launch settings never replace the mind’s', () => {
-    assert.equal(agentEnvironment('mind-bucket', 'higgins').length, 3);
+    assert.equal(agentEnvironment('mind-bucket', 'higgins').length, 4);
     const env = agentEnvironment('mind-bucket', 'higgins', { MEMORY_PREFIX: 'someone-else', FACTORY_MIND_BUCKET: 'other' });
-    assert.deepEqual(env.map((e) => e.value), ['mind-bucket', 's3://mind-bucket', 'higgins']);
+    assert.deepEqual(env.map((e) => e.value), ['mind-bucket', 's3://mind-bucket', 'higgins', '/tmp/mind']);
   });
 });
 

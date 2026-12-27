@@ -291,7 +291,7 @@ resource "aws_iam_role_policy_attachment" "build_handoff" {
 # (packages/property-manager/src/aws/codebuild.ts), each with AGENT_ID, REPO_URL, GIT_COMMIT (full 40-char SHA), IMAGE_TAG
 # (<agentId>-<commit[:12]>, and -<12 hex of a hash of the skill pins> with skills) and HANDOFF (its folder in the hand-off
 # bucket). Refusal reasons are exit codes codebuild.ts maps back: 3 = no_tests, 4 = tests_failed, 5 = source_unavailable,
-# 6 = hardcoded_secret, 7 = archetype_required (AM1), 9 = build_failed, 10 = push_failed; anything else maps from its stage.
+# 6 = hardcoded_secret, 7 = archetype_required (AM1), 8 = the image runs as root (BR1), 9 = build_failed, 10 = push_failed; anything else maps from its stage.
 #
 # Fetch: clones exactly that commit, checks it without running it, composes the adopted skills (SKILLS, §6.14 SK4: each at
 # its approved package hash, compose-skills.sh), and stores source.tar.gz and skills.tar.gz.

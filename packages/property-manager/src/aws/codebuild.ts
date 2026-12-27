@@ -22,8 +22,14 @@ const EXIT_REASONS: Record<number, AdmissionRefusal> = {
   5: 'source_unavailable',
   6: 'hardcoded_secret',
   7: 'archetype_required',
+  8: 'build_failed',
   9: 'build_failed',
   10: 'push_failed',
+};
+
+/** What to tell an owner, for the codes whose reason alone would not say what to do. */
+export const EXIT_MESSAGES: Record<number, string> = {
+  8: 'the image runs as root; end the Dockerfile with a USER line that names another user (BR1)',
 };
 
 /** What a failure with no reason of its own means, by stage (§6.8 L3) and the phase it happened in. */
@@ -42,7 +48,7 @@ export function admissionFailure(build: Build, stage: BuildStage = 'test'): Admi
   const message = failed?.contexts?.map((c) => c.message).filter(Boolean).join('; ') || '';
   const exit = Number(message.match(/exit status (\d+)/)?.[1]);
   const reason: AdmissionRefusal = EXIT_REASONS[exit] ?? (phase ? PHASE_REASONS[stage][phase] : undefined) ?? 'build_failed';
-  const detail = message ? `: ${message}` : '';
+  const detail = EXIT_MESSAGES[exit] ? `: ${EXIT_MESSAGES[exit]}` : message ? `: ${message}` : '';
   return new AdmissionRefusedError(reason, `CodeBuild ${build.buildStatus} in ${phase ?? 'unknown phase'}${detail}`, phase);
 }
 

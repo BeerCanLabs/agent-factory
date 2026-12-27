@@ -92,6 +92,7 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
           Privileged: false,
           ReadonlyRootfs: true,
           CapDrop: ['ALL'],
+          Init: true,
           SecurityOpt: ['no-new-privileges:true'],
           Tmpfs: { '/tmp': 'rw,size=256m' },
           Memory: (opts.memoryMb ?? 512) * 1024 * 1024,
@@ -121,7 +122,7 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
     async stop(agent, handle) {
       const id = handle?.startsWith('docker:') ? handle.slice(7) : running.get(agent.id);
       if (!id) return null;
-      await api('POST', `/containers/${id}/stop?t=10`).catch(() => undefined);
+      await api('POST', `/containers/${id}/stop?t=120`).catch(() => undefined);
       await remove(id);
       running.delete(agent.id);
       return 0;

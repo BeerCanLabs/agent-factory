@@ -114,6 +114,7 @@ export async function registerAgentJob(
                   {
                     network: vpcNetwork,
                     subnetwork: agentsSubnet,
+                    tags: ['factory-agent'], // the landing zone's agent firewall rules target this tag
                   },
                 ],
                 egress: 'ALL_TRAFFIC' as const,

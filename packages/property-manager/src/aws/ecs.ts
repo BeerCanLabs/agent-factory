@@ -13,6 +13,9 @@ import { pinnedEcrImage, type EcrSend } from "./image-digest.js";
 /** Container name in the agent task definition. The awslogs stream is `agent-<agentId>/<this>/<taskId>`. */
 export const AGENT_CONTAINER_NAME = "agent-container";
 
+/** The user agents run as, as in the Docker runtime. */
+const AGENT_USER = "1000:1000";
+
 const ecsClient = new ECSClient({});
 const smClient = new SecretsManagerClient({});
 
@@ -47,6 +50,7 @@ export function agentEnvironment(mindBucket: string, memoryPrefix: string, launc
     { name: "FACTORY_MIND_BUCKET", value: mindBucket },
     { name: "MEMORY_STORE_URI", value: `s3://${mindBucket}` },
     { name: "MEMORY_PREFIX", value: memoryPrefix },
+    { name: "MEMORY_DIR", value: "/tmp/mind" },
   ];
   const taken = new Set(fixed.map((e) => e.name));
   return [...fixed, ...Object.entries(launchEnv).filter(([name]) => !taken.has(name)).map(([name, value]) => ({ name, value }))];
@@ -107,6 +111,16 @@ export async function registerAgentTaskDefinition(
         image,
         essential: true,
         secrets: resolvedSecrets,
+        // BR1: the same confinement the Docker runtime applies. The image already names a user other than root (L3); this
+        // one is fixed, so the task does not depend on it. The agent writes only to /tmp, where its memory directory is.
+        user: AGENT_USER,
+        readonlyRootFilesystem: true,
+        linuxParameters: {
+          capabilities: { drop: ["ALL"] },
+          initProcessEnabled: true,
+          tmpfs: [{ containerPath: "/tmp", size: 256, mountOptions: ["rw", "nosuid", "nodev", "mode=1777"] }],
+        },
+        stopTimeout: 120, // the most Fargate allows
         // The shim (packages/hydrate) pulls the mind into MEMORY_DIR before the worker starts and pushes it after.
         environment: agentEnvironment(mindBucket, memoryPrefix, launchEnv),
         logConfiguration: {

@@ -87,6 +87,18 @@ describe('L4 an agent image is published once and named by digest (AWS)', () => 
     assert.equal(sent.length, 2);
   });
 
+  it('BR1 an agent task is confined: another user than root, a read-only root, no capabilities, an init process and a writable /tmp', async () => {
+    let input: any;
+    const ecs = { async send(cmd: any) { input = cmd.input; return { taskDefinition: {} }; } } as any;
+    await registerAgentTaskDefinition('ada', `${ECR}@${digest('5')}`, [], 'arn:aws:iam::123456789012:role/t', 'arn:aws:iam::123456789012:role/e', 'ada', { MEMORY_DIR: '/elsewhere' }, { client: ecs });
+    const c = input.containerDefinitions[0];
+    assert.equal(c.user, '1000:1000');
+    assert.equal(c.readonlyRootFilesystem, true);
+    assert.equal(c.stopTimeout, 120);
+    assert.deepEqual(c.linuxParameters, { capabilities: { drop: ['ALL'] }, initProcessEnabled: true, tmpfs: [{ containerPath: '/tmp', size: 256, mountOptions: ['rw', 'nosuid', 'nodev', 'mode=1777'] }] });
+    assert.deepEqual(c.environment.filter((e: any) => e.name === 'MEMORY_DIR'), [{ name: 'MEMORY_DIR', value: '/tmp/mind' }], 'memory is in the one place an agent can write');
+  });
+
   it('L4 looks the tag up in the registry account the image names', async () => {
     let input: any;
     const ecr = { async send(cmd: any) { input = cmd.input; return { imageDetails: [{ imageDigest: digest('6') }] }; } } as any;

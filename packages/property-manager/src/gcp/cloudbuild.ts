@@ -11,6 +11,7 @@ import {
   type BuildSkill,
   type SourceRef,
 } from '../runtime.js';
+import { EXIT_MESSAGES } from '../aws/codebuild.js';
 import { arTagDigest, type GcpRegistryClient } from './image-digest.js';
 import { BUILD_IMAGE, SCAN_SOURCE, SEAL_IMAGE, TEST_AGENT } from './build-stages.js';
 import { gcsHandoff, stageAccounts, type GcpBuildHandoff } from './handoff.js';
@@ -26,6 +27,7 @@ const EXIT_REASONS: Record<number, AdmissionRefusal> = {
   5: 'source_unavailable',
   6: 'hardcoded_secret',
   7: 'archetype_required',
+  8: 'build_failed',
   9: 'build_failed',
   10: 'push_failed',
 };
@@ -73,7 +75,7 @@ export function admissionFailure(build: GcpBuild): AdmissionRefusedError {
   const parsedExit = Number(detail.match(/(?:exit status|non-zero status:) (\d+)/)?.[1]);
   const exit = Number.isFinite(stepExit) && stepExit ? stepExit! : parsedExit;
   const reason: AdmissionRefusal = EXIT_REASONS[exit] ?? stepMeta?.reason ?? 'build_failed';
-  const msgDetail = detail ? `: ${detail}` : '';
+  const msgDetail = EXIT_MESSAGES[exit] ? `: ${EXIT_MESSAGES[exit]}` : detail ? `: ${detail}` : '';
   return new AdmissionRefusedError(
     reason,
     `Cloud Build ${build.status} in ${phase ?? (stepId || 'unknown phase')}${msgDetail}`,
