@@ -42,13 +42,12 @@ describe('S1 the Google Cloud builder reads only skill packages (GAP-490)', () =
   it('no build account has a project-level storage role', () => {
     for (const b of resources('google_project_iam_member').filter(isBuilder)) assert.doesNotMatch(roleOf(b.text), /storage/, b.name);
   });
-  it('the builder and the skill checker may read the skill-package bucket and no other', () => {
+  it('the builder and the skill checker may only read skill packages, and reach no bucket that holds factory or agent data', () => {
     const grants = resources('google_storage_bucket_iam_member').filter(isBuilder);
-    assert.equal(grants.length, 2);
-    for (const g of grants) {
-      assert.match(g.text, /bucket\s*=\s*google_storage_bucket\.skill_packages\.name/);
-      assert.equal(roleOf(g.text), 'roles/storage.objectViewer');
-    }
+    const packages = grants.filter((g) => /bucket\s*=\s*google_storage_bucket\.skill_packages\.name/.test(g.text));
+    assert.equal(packages.length, 2);
+    for (const g of packages) assert.equal(roleOf(g.text), 'roles/storage.objectViewer');
+    for (const g of grants) assert.doesNotMatch(g.text, /google_storage_bucket\.(mind|ledger_worm|state|config)\b/, g.name);
     assert.match(tf, /name\s*=\s*"FACTORY_SKILL_PACKAGES_URI"\s*value\s*=\s*"gs:\/\/\$\{google_storage_bucket\.skill_packages\.name\}\/"/);
   });
 });
@@ -58,6 +57,7 @@ describe('R1 Google Cloud state is durable (GAP-491)', () => {
   it('every state path the control plane is given is on /data; only the working ledger and caches are temporary', () => {
     const temporary = [...cp.matchAll(/name\s*=\s*"(\w+)"\s*value\s*=\s*"\/tmp\//g)].map((m) => m[1]).sort();
     assert.deepEqual(temporary, ['FACTORY_LEDGER_PATH', 'MEMORY_EPHEMERAL_DIR', 'MEMORY_STORE_DIR']);
+    assert.match(cp, /name\s*=\s*"FACTORY_DATA_DIR"\s*value\s*=\s*"\/data"/);
     for (const name of ['FACTORY_GROUPS_DIR', 'FACTORY_ADDONS_DIR']) assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"\\s*value\\s*=\\s*"/data/`), name);
   });
   it('checkpoints ship every minute', () => {

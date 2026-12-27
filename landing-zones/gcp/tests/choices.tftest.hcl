@@ -26,6 +26,10 @@ variables {
 run "defaults" {
   command = plan
   assert {
+    condition     = google_artifact_registry_repository.dynamic_agents.docker_config[0].immutable_tags
+    error_message = "an agent image tag is written once (L4)"
+  }
+  assert {
     condition     = google_storage_bucket.ledger_worm.retention_policy[0].is_locked == false
     error_message = "the permanent retention lock must be off by default"
   }
