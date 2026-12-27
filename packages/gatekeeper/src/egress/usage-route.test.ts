@@ -56,7 +56,7 @@ describe('E5 model calls are counted and priced in full on the routes (GAP-474)'
     const r = await chat();
     const row = llm()[0];
     assert.equal(row.costUsd, 0.0113672);
-    assert.deepEqual([row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.reasoningTokens], [10057, 217, 9001, 1003, 100]);
+    assert.deepEqual([row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.thinkingTokens], [10057, 217, 9001, 1003, 100]);
     assert.deepEqual(r.json.usage, { prompt_tokens: 10057, completion_tokens: 217, total_tokens: 10274, prompt_tokens_details: { cached_tokens: 9001 }, completion_tokens_details: { reasoning_tokens: 100 } });
   });
   it('one of several calls without usage is charged on top of the others', async () => {

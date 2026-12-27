@@ -15,6 +15,9 @@ export type SkillActionHoldRule = {
   hold: boolean;
 };
 
+/** An action an adopted skill declares (E11). Whether it is held is not always known where it is judged. */
+export type DeclaredAction = Omit<SkillActionHoldRule, 'hold'> & { hold?: boolean };
+
 export type HoldCheck = {
   hold?: HoldRule;
   skillActions?: readonly SkillActionHoldRule[];
@@ -291,7 +294,7 @@ export function namesRestliMethod(headers: Record<string, unknown>): boolean {
  * and for GET and HEAD. A held action counts as declared: it still waits for its approval. The path must match as
  * written, whichever way it is normalised; one that cannot be read is not declared.
  */
-export function isDeclaredAction(req: { actions?: readonly SkillActionHoldRule[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
+export function isDeclaredAction(req: { actions?: readonly DeclaredAction[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
   const method = req.method.toUpperCase();
   const declared = (req.actions ?? []).filter((a) => a.route === req.route);
   if (!declared.length || method === 'GET' || method === 'HEAD') return true;

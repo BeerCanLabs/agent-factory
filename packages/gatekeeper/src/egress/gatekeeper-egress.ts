@@ -4,7 +4,7 @@ import net from 'node:net';
 import stream from 'node:stream';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { RunTokens } from '@beercanlabs/factory-auth';
-import { canonicalizeRouteRequest, checkHold, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
+import { canonicalizeRouteRequest, checkHold, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
@@ -111,7 +111,7 @@ export type RunContext = {
   /** Changes whenever a credential this agent may use is replaced, revoked or removed (K3). Absent: kept ones expire by time. */
   credentialGeneration?: number | string;
   /** Every action the agent's adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
-  skillActions?: SkillActionHoldRule[];
+  grantedActions?: DeclaredAction[];
   run: { runId: string; agentId: string; state: string; live: boolean; model?: string };
   agentState: string;
   isBuiltin?: boolean;
@@ -1967,7 +1967,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       outputTokens: usage.output,
       ...(usage.cacheRead ? { cacheReadTokens: usage.cacheRead } : {}),
       ...(usage.cacheWrite ? { cacheWriteTokens: usage.cacheWrite } : {}),
-      ...(usage.reasoning ? { reasoningTokens: usage.reasoning } : {}),
+      ...(usage.reasoning ? { thinkingTokens: usage.reasoning } : {}),
       costUsd: cost,
       requestId: call.requestId,
       payloadSha256: payloadHash(call.request),
@@ -3522,7 +3522,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // owner has turned that on.
       if (
         route.kind === 'http' &&
-        !isDeclaredAction({ actions: ctx.skillActions, route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath })
+        !isDeclaredAction({ actions: ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])], route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath })
       ) {
         const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest) };
         if (opts.enforceDeclaredActions) {

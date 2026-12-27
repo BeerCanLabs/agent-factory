@@ -5,7 +5,7 @@ export type { ApprovalOutcome, ApprovalRequest, HoldOutcome, HoldRequest } from 
 export { HELD_BODY_LIMIT, HELD_HEADERS, HELD_STORED_BODY_LIMIT } from './wire.js';
 export type { DescribedHold, ParsedHold } from './hold.js';
 export { describeHeldRequest, heldCopyOf, heldToolName, parseHoldRequest } from './hold.js';
-export type { CanonicalRouteRequest, HoldCheck, HoldDecision, HoldRule, SkillActionHoldRule, ToolApprovalCheck, ToolApprovalDecision } from './decisions.js';
+export type { CanonicalRouteRequest, HoldCheck, HoldDecision, HoldRule, DeclaredAction, SkillActionHoldRule, ToolApprovalCheck, ToolApprovalDecision } from './decisions.js';
 export { canonicalizeRouteRequest, checkHold, checkToolApproval, findHeldSkillAction, isDeclaredAction, matchSkillActionPath, methodOverrideOf, namesRestliMethod, pathShape } from './decisions.js';
 export type { DerivedRole, Privilege } from './privileges.js';
 export { PRIVILEGES, AGENT_SCOPED, SKILL_SCOPED, SKILL_CONTENT_OWNER_READONLY_PRIVILEGES } from './privileges.js';

@@ -17,6 +17,9 @@ function actionsOf(connector: string): SkillActionHoldRule[] {
   return [...text.matchAll(/- id: (\S+)\n {4}route: (\S+)\n {4}method: (\S+)\n {4}path: (\S+)\n {4}hold: (true|false)/g)].map((m) => ({ actionId: m[1], route: m[2], method: m[3], path: m[4], hold: m[5] === 'true' }));
 }
 
+/** As the control plane sends them: without `hold`, which only `skillHolds` carries. */
+const grantedOf = (connector: string) => actionsOf(connector).map(({ hold: _, ...a }) => a);
+
 describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrency: false }, () => {
   const rows: Array<Record<string, any>> = [];
   let seen = 0;
@@ -94,14 +97,14 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
   });
 
   it('an undeclared write is recorded, without what could name a person, and still forwarded', async () => {
-    ctx.skillActions = actionsOf('hotmail');
+    ctx.grantedActions = grantedOf('hotmail');
     assert.equal((await send(recordOnly, '/microsoft-graph/v1.0/users/ann@example.com/events/AAMk123=?x=secret')).status, 200);
     const row = rows.find((r) => r.action === 'EGRESS_UNDECLARED_ACTION')!;
     assert.deepEqual([row.method, row.pathShape], ['POST', '/v1.0/users/{}/events/{}']);
     assert.ok(!JSON.stringify(rows).includes('ann@'));
   });
   it('once turned on, it is refused; declared writes, reads and routes without declarations are not', async () => {
-    ctx.skillActions = actionsOf('hotmail');
+    ctx.grantedActions = grantedOf('hotmail');
     const g = '/microsoft-graph/v1.0/me';
     for (const [p, m] of [[`${g}/events`, 'POST'], [`${g}/messages/1`, 'DELETE'], [`${g}/messages/1`, 'PATCH'], [`${g}/Messages`, 'POST'], [`${g}/messages/%zz`, 'POST']]) {
       const r = await send(enforcing, p, m);
@@ -112,8 +115,9 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
     assert.equal((await send(enforcing, `${g}/messages`)).status, 200);
     assert.equal((await send(enforcing, `${g}/anything`, 'GET')).status, 200);
     assert.equal((await send(enforcing, '/plain/x', 'DELETE')).status, 200);
-    ctx.skillHolds = ctx.skillActions.filter((a) => a.hold);
+    ctx.skillHolds = actionsOf('hotmail');
     assert.equal((await send(enforcing, `${g}/messages/1/send`)).status, 202, 'a held action is declared, and still held');
+    assert.equal((await send(enforcing, `${g}/Messages/1/SEND`)).status, 202, 'in any letter case');
   });
   it('until the control plane sends the declared actions, nothing is judged', async () => {
     assert.equal((await send(enforcing, '/microsoft-graph/v1.0/me/events')).status, 200);
