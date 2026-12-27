@@ -453,7 +453,11 @@ describe('who may adopt what (SK1, SK3)', () => {
       const nonOwnerAdopt1 = canAdopt(r, 'agent-bob', 's4', '1.0.0', { agentOwners: ['bob'] });
       assert.equal(nonOwnerAdopt1.ok, false);
 
-      // Owner adopt succeeds
+      // SK1 (GAP-465): passed checks are not enough, even for the owner's own agent; a person approves the version.
+      const early = canAdopt(r, 'agent-alice', 's4', '1.0.0', { agentOwners: ['alice'] });
+      assert.equal(early.ok === false && early.error, 'skill_not_approved');
+      const approve = (v: string) => r.save({ ...r.get('s4', v)!, status: 'approved' });
+      approve('1.0.0');
       const ownerAdopt = canAdopt(r, 'agent-alice', 's4', '1.0.0', { agentOwners: ['alice'] });
       assert.equal(ownerAdopt.ok, true);
 
@@ -476,6 +480,13 @@ describe('who may adopt what (SK1, SK3)', () => {
       // H9: New versions of published skill automatically inherit published: true
       r.saveIfAbsent(record('1.1.0', { id: 's4', tests: 'passed', manifest: { ...record('1.1.0').manifest, visibility: 'private' } }));
       assert.equal(r.get('s4', '1.1.0')?.published, true);
+      // SK1 (GAP-465) suspends the rest of H9: it is neither offered nor given before a person approves it.
+      const later = canAdopt(r, 'agent-bob', 's4', '1.1.0', { agentOwners: ['bob'] });
+      assert.equal(later.ok === false && later.error, 'skill_not_approved');
+      assert.equal(summarizeSkill(r, 's4')?.latestApproved, '1.0.0');
+      assert.deepEqual(availableTo(r, 'agent-bob', { agentOwners: ['bob'] }).map((s) => s.version), ['1.0.0']);
+      approve('1.1.0');
+      assert.equal(summarizeSkill(r, 's4')?.latestApproved, '1.1.0');
       assert.equal(canAdopt(r, 'agent-bob', 's4', '1.1.0', { agentOwners: ['bob'] }).ok, true);
 
       // Unpublish
@@ -491,9 +502,20 @@ describe('who may adopt what (SK1, SK3)', () => {
       assert.equal(canAdopt(r, 'agent-bob', 's4', '1.1.0', { agentOwners: ['bob'], userGroups: ['team-alpha'] }).ok, true);
     });
 
+    it('SK1 an agent keeps the exact unapproved version it already has, and no other (GAP-465)', () => {
+      const r = new SkillRegistry();
+      for (const v of ['1.0.0', '1.1.0']) r.save(record(v, { id: 's5', owner: 'alice', tests: 'passed' }));
+      const ctx = { agentOwners: ['alice'], current: [{ id: 's5', version: '1.0.0' }] };
+      assert.equal(canAdopt(r, 'agent-alice', 's5', '1.0.0', ctx).ok, true);
+      assert.equal(canAdopt(r, 'agent-alice', 's5', '1.1.0', ctx).ok, false, 'moving on needs approval');
+      assert.equal(canAdopt(r, 'agent-bob', 's5', '1.0.0', { ...ctx, agentOwners: ['bob'] }).ok, false, 'having it is not a right to it (A12)');
+      r.save({ ...r.get('s5', '1.0.0')!, status: 'rejected' });
+      assert.equal(canAdopt(r, 'agent-alice', 's5', '1.0.0', ctx).ok, false, 'a rejected version is not kept');
+    });
+
     it('enforces grant-backed content-owner authority across personal and team agents (D26)', () => {
       const r = new SkillRegistry();
-      r.save(record('1.0.0', { id: 'priv-skill', owner: 'user:legacy', tests: 'passed' }));
+      r.save(record('1.0.0', { id: 'priv-skill', owner: 'user:legacy', tests: 'passed', status: 'approved' }));
 
       // Grant-backed active content-owner (`user:stephanie`) overrides legacy `rec.owner`
       const resolveActive = () => 'user:stephanie';

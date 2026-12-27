@@ -655,11 +655,6 @@ export async function handleSkillBuilder(
       json(res, status, { ok: false, error: check.error === 'skill_private' ? 'forbidden' : check.error, message: check.message });
       return;
     }
-    // SK1 (GAP-464): through the Skill Builder a version also waits for a person's approval, not only for its checks (A7).
-    if (check.record.status !== 'approved') {
-      json(res, 422, { ok: false, error: 'skill_not_approved', message: `skill ${skillId}@${version} is ${check.record.status}; it can be attached once a person has approved it` });
-      return;
-    }
     const current = state.configs.current(agentId)?.skills ?? [];
     if (current.some((s) => s.id === skillId && s.version === version)) {
       json(res, 200, { ok: true, agentId, skillId, version, alreadyAttached: true });
