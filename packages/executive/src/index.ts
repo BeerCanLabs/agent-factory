@@ -2,8 +2,8 @@ export { signV4, awsCredentialsFromEnv } from './sigv4.js';
 export type { AwsCredentials } from './sigv4.js';
 export { checkModel, offeredModels, selectModel, failbackCandidates } from './model-policy.js';
 export type { ModelCheck, ModelPolicy, ModelSelection } from './model-policy.js';
-export { complete, findModel } from './complete.js';
-export type { Completion } from './complete.js';
+export { busyRetryWaitMs, complete, findModel } from './complete.js';
+export type { CallGuard, Completion } from './complete.js';
 export { SseMeter, usageFromJson } from './meter.js';
 export type { Provider, Usage } from './meter.js';
 export {
@@ -46,6 +46,7 @@ export type {
 export {
   discoverVendorModels,
   resolveModelReference,
+  fullReferencePrice,
   REFERENCE_MODEL_PRICING,
   BEDROCK_FLEX_REFERENCE_PRICING,
 } from './discovery.js';
@@ -83,3 +84,7 @@ export { asText, toProviderContent, fromAnthropicMessages, openAiMessageContent 
 export type { ContentPart, MessageContent } from './models.js';
 export { detectCloudProviders, listBedrockModels, listVertexModels, resolveAwsRegion, bedrockAccess, cloudModelSuggestion, CloudListError } from './cloud-models.js';
 export type { CloudModel, CloudModelAccess, CloudProviderId, CloudProviderInfo } from './cloud-models.js';
+export type { ModelUsage } from './usage.js';
+export { addUsage } from './usage.js';
+export { EFFORTS, isEffort } from './capabilities.js';
+export type { Effort } from './capabilities.js';

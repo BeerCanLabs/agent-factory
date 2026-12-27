@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
+import { parseHostGrant } from '../egress/dial.js';
 export type ToolRule = { allow: string[] | '*'; requireApproval?: string[] };
 
 /** Admin-set egress policy for one agent. Deny by default: no routes, no tools. */
@@ -169,6 +170,10 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
   if (r.hosts !== undefined && !isStringArray(r.hosts)) return { ok: false, error: 'hosts must be an array of hostnames' };
+  const badHost = ((r.hosts as string[] | undefined) ?? []).find((h) => !parseHostGrant(h));
+  if (badHost !== undefined) {
+    return { ok: false, error: `hosts: ${JSON.stringify(badHost.slice(0, 80))} is not a valid grant; use a name such as api.example.com, *.example.com or api.example.com:8443 (not * or an IP address)` };
+  }
   if (r.subagents !== undefined && !isStringArray(r.subagents)) return { ok: false, error: 'subagents must be an array of helper ids' };
   if (r.wakeAgents !== undefined && !isStringArray(r.wakeAgents)) return { ok: false, error: 'wakeAgents must be an array of agent ids' };
   if (r.handoffAgents !== undefined && !isStringArray(r.handoffAgents)) return { ok: false, error: 'handoffAgents must be an array of agent ids' };
@@ -371,6 +376,15 @@ export function effectiveAgentModels(policy?: AgentPolicy, defaultModel?: string
   };
 }
 
+/** E1: a stored policy written before host grants were checked. An entry that grants nothing is dropped, so other changes to the policy still save. */
+function withValidHosts(id: string, policy: AgentPolicy): AgentPolicy {
+  if (!Array.isArray(policy.hosts)) return policy;
+  const hosts = policy.hosts.filter((h) => typeof h === 'string' && parseHostGrant(h));
+  if (hosts.length === policy.hosts.length) return policy;
+  console.warn(`[policy] ${id}: ignored ${policy.hosts.length - hosts.length} host grant(s) that are * or an address; grant the host by name`);
+  return { ...policy, hosts };
+}
+
 export class PolicyStore {
   private readonly policies = new Map<string, AgentPolicy>();
   private readonly ephemeralIds = new Set<string>();
@@ -383,7 +397,7 @@ export class PolicyStore {
     mkdirSync(dir, { recursive: true });
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.json')) continue;
-      this.policies.set(name.slice(0, -5), JSON.parse(readFileSync(join(dir, name), 'utf8')) as AgentPolicy);
+      this.policies.set(name.slice(0, -5), withValidHosts(name.slice(0, -5), JSON.parse(readFileSync(join(dir, name), 'utf8')) as AgentPolicy));
     }
   }
 

@@ -245,6 +245,9 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
       control,
       providers: [],
       contextTtlMs: 0,
+      // E1: a grant is a name; this one stands for the test's own loopback upstream.
+      privateHosts: ['tunnel.example.com'],
+      resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
     });
     port = await listen(gatekeeperEgress);
   });
@@ -255,7 +258,7 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
   beforeEach(async () => {
     ledger.length = 0;
     const runId = `run-${++seq}`;
-    ctx = { run: { runId, agentId: 'agent-x', state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['svc'], hosts: ['127.0.0.1'] }, spend: { run: 0, day: 0, month: 0 } };
+    ctx = { run: { runId, agentId: 'agent-x', state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['svc'], hosts: [`tunnel.example.com:${upPort}`] }, spend: { run: 0, day: 0, month: 0 } };
     token = await tokens.mint({ runId, agentId: 'agent-x' });
   });
 
@@ -263,17 +266,17 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
 
   it('E2: every path rejects a request without a run token', async () => {
     assert.equal(await route(), 401);
-    assert.match(await proxy(`CONNECT 127.0.0.1:${upPort} HTTP/1.1`), / 401 /);
-    assert.match(await proxy(`GET http://127.0.0.1:${upPort}/ HTTP/1.1`), / 401 /);
+    assert.match(await proxy(`CONNECT tunnel.example.com:${upPort} HTTP/1.1`), / 401 /);
+    assert.match(await proxy(`GET http://tunnel.example.com:${upPort}/ HTTP/1.1`), / 401 /);
   });
 
   it('E3: every allowed path writes a ledger row attributed to the run', async () => {
     assert.equal(await route(`Bearer ${token}`), 200);
-    assert.match(await proxy(`CONNECT 127.0.0.1:${upPort} HTTP/1.1`, basic()), / 200 /);
-    assert.match(await proxy(`GET http://127.0.0.1:${upPort}/ HTTP/1.1`, basic()), / 200 /);
+    assert.match(await proxy(`CONNECT tunnel.example.com:${upPort} HTTP/1.1`, basic()), / 200 /);
+    assert.match(await proxy(`GET http://tunnel.example.com:${upPort}/ HTTP/1.1`, basic()), / 200 /);
     await settle();
     const rows = ledger.filter((e) => e.runId === ctx.run.runId && e.agentId === 'agent-x');
-    assert.ok(rows.some((e) => e.action === 'EGRESS_TUNNEL' && e.host === '127.0.0.1'), 'CONNECT tunnel not ledgered with its host');
+    assert.ok(rows.some((e) => e.action === 'EGRESS_TUNNEL' && e.host === 'tunnel.example.com'), 'CONNECT tunnel not ledgered with its host');
     assert.ok(rows.some((e) => e.action === 'EGRESS_PROXY'), 'forward proxy not ledgered');
     assert.ok(rows.length >= 3, 'route call not ledgered');
   });
@@ -287,8 +290,8 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
   it('E4: an isolated agent cannot egress on any path', async () => {
     ctx.agentState = 'ISOLATED';
     assert.notEqual(await route(`Bearer ${token}`), 200);
-    assert.match(await proxy(`CONNECT 127.0.0.1:${upPort} HTTP/1.1`, basic()), / 403 /);
-    assert.match(await proxy(`GET http://127.0.0.1:${upPort}/ HTTP/1.1`, basic()), / 403 /);
+    assert.match(await proxy(`CONNECT tunnel.example.com:${upPort} HTTP/1.1`, basic()), / 403 /);
+    assert.match(await proxy(`GET http://tunnel.example.com:${upPort}/ HTTP/1.1`, basic()), / 403 /);
   });
 });
 

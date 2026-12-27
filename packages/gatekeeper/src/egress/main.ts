@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { RunTokens } from '@beercanlabs/factory-auth';
+import { publicRunTokenVerifier } from '@beercanlabs/factory-auth';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
-import { createGatekeeperEgress, type ControlClient, type LimitWindowView, type Route, type SubscriptionCapView } from './gatekeeper-egress.js';
+import { createGatekeeperEgress, egressDrain, type ControlClient, type LimitWindowView, type Route, type SubscriptionCapView } from './gatekeeper-egress.js';
 import type { Price } from '@beercanlabs/factory-budget';
 import { parseModelCatalog, type ModelCatalog } from '@beercanlabs/factory-executive';
 import { traceConfigFromEnv } from '@beercanlabs/factory-inspector';
@@ -10,6 +10,7 @@ import { installGracefulShutdown } from '../shutdown.js';
 import { createBuzzExchangeClient } from '../buzz-exchange.js';
 import { gcpBillingProjectFromEnv } from './gcp-billing.js';
 import { controlFetch } from './control-fetch-error.js';
+import { LedgerQueue } from './ledger-queue.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -24,34 +25,30 @@ const config = process.env.FACTORY_GATEKEEPER_EGRESS_CONFIG
   : { routes: JSON.parse(process.env.FACTORY_GATEKEEPER_EGRESS_ROUTES ?? '[]') as Route[], prices: JSON.parse(process.env.FACTORY_PRICES ?? '{}') as Record<string, Price> };
 // Offered models (§6.9 M3): FACTORY_MODEL_CATALOG wins over a config file's `models`.
 const modelCatalog = process.env.FACTORY_MODEL_CATALOG ? parseModelCatalog(process.env.FACTORY_MODEL_CATALOG) : parseModelCatalog(JSON.stringify(config.models ?? {}));
-async function call(method: string, path: string, body?: unknown): Promise<Response> {
+/** What a call may wait for before it is answered: its run and the routes. A control plane that hangs must not hold every call. */
+const LOOKUP_MS = 2_000;
+async function call(method: string, path: string, body?: unknown, timeoutMs = 10_000): Promise<Response> {
   return controlFetch(FACTORY_URL, `${FACTORY_URL}${path}`, {
     method,
     headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
-// Circuit breaker: track Control Plane ledger health so the gatekeeper-egress can refuse
-// to proxy when the audit trail is unreachable, rather than crashing.
-let _ledgerUp = true;
-let _lastLedgerFailure = 0;
-const LEDGER_PROBE_INTERVAL_MS = 5_000;
-
-function markLedgerDown(): void {
-  _ledgerUp = false;
-  _lastLedgerFailure = Date.now();
-}
+// E3: rows that could not be delivered wait and are sent again; new calls are refused meanwhile.
+const ledgerQueue = new LedgerQueue({
+  async send(row) {
+    const res = await call('POST', '/api/v1/ledger', row);
+    const answer = (await res.json().catch(() => undefined)) as { eventId?: unknown } | undefined;
+    return { status: res.status, eventId: answer?.eventId };
+  },
+});
 
 const control: ControlClient = {
-  ledgerAvailable() {
-    if (_ledgerUp) return true;
-    // Half-open: allow a probe attempt after cooldown so recovery is automatic.
-    return Date.now() - _lastLedgerFailure > LEDGER_PROBE_INTERVAL_MS;
-  },
+  ledgerAvailable: () => ledgerQueue.available(),
   async runContext(runId) {
-    const res = await call('GET', `/api/v1/gatekeeper-egress/runs/${encodeURIComponent(runId)}`);
+    const res = await call('GET', `/api/v1/gatekeeper-egress/runs/${encodeURIComponent(runId)}`, undefined, LOOKUP_MS);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`control plane ${res.status}`);
     return res.json() as never;
@@ -131,7 +128,7 @@ const control: ControlClient = {
     await res.body?.cancel();
   },
   async systemRoutes() {
-    const res = await call('GET', '/api/v1/gatekeeper-egress/routes');
+    const res = await call('GET', '/api/v1/gatekeeper-egress/routes', undefined, LOOKUP_MS);
     if (!res.ok) throw new Error(`control plane system routes ${res.status}`);
     const body = (await res.json()) as { routes?: Route[]; platformCredentials?: string[]; platformCredentialHosts?: Record<string, string[]> };
     return { routes: body.routes ?? [], platformCredentials: body.platformCredentials ?? [], platformCredentialHosts: body.platformCredentialHosts ?? {} };
@@ -220,24 +217,7 @@ const control: ControlClient = {
     }
   },
   /** E5: resolves only when the control plane accepted the row. Anything else throws, so the caller keeps the spend pending. */
-  async ledger(event) {
-    let res: Response;
-    try {
-      res = await call('POST', '/api/v1/ledger', event);
-    } catch (err) {
-      markLedgerDown();
-      throw err;
-    }
-    await res.body?.cancel();
-    if (res.ok) {
-      if (!_ledgerUp) console.log('[gatekeeper-egress] ledger connection recovered');
-      _ledgerUp = true;
-      return;
-    }
-    // A 5xx is the ledger failing, for everyone. A 4xx is this one row refused: it pauses nobody else.
-    if (res.status >= 500) markLedgerDown();
-    throw new Error(`control plane refused the ledger row: ${res.status}`);
-  },
+  ledger: (event) => ledgerQueue.write(event),
 };
 
 const maxA2aHopsRaw = process.env.MAX_A2A_HOPS?.trim();
@@ -248,7 +228,9 @@ const server = createGatekeeperEgress({
   factoryBrowserUrls: [process.env.FACTORY_CONSOLE_BASE_URL, process.env.FACTORY_LOGIN_BASE_URL].filter((url): url is string => Boolean(url && url.trim())),
   routes: config.routes ?? [],
   prices: config.prices ?? {},
-  runTokens: new RunTokens(required('FACTORY_RUN_TOKEN_KEY')),
+  // A2, S1: the public key only, so this process can tell whose token it is and never make one. The older kind of token
+  // is accepted while FACTORY_RUN_TOKEN_KEY is set.
+  runTokens: publicRunTokenVerifier(FACTORY_URL, process.env, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(LOOKUP_MS) })),
   control,
   providers: providersFromEnv(),
   controlTunnel: {
@@ -264,6 +246,10 @@ const server = createGatekeeperEgress({
   version: process.env.FACTORY_VERSION || '0.1.0',
   // GAP-182: hosts the operator trusts with model provider keys beyond each key's own vendor (comma-separated host[:port]).
   trustedModelHosts: (process.env.FACTORY_MODEL_TRUSTED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
+  // E1: private hosts agents may reach, by name (comma-separated host[:port]). Never link-local or metadata addresses.
+  privateHosts: (process.env.FACTORY_GATEKEEPER_PRIVATE_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean),
+  // E11: recorded only until the owner has reviewed what would be refused.
+  enforceDeclaredActions: process.env.FACTORY_ENFORCE_DECLARED_ACTIONS === 'true',
   buzzExchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: TOKEN }),
   ...(maxA2aHops !== undefined ? { maxA2aHops } : {}),
 });
@@ -272,4 +258,6 @@ const port = parseInt(process.env.PORT || '8081', 10);
 server.listen(port, '0.0.0.0', () => {
   console.log(`[gatekeeper-egress] :${port} routes=${(config.routes ?? []).map((r) => r.id).join(',') || '(none)'} models=${Object.keys(modelCatalog).join(',') || '(none)'}`);
 });
-installGracefulShutdown(server, { name: 'gatekeeper-egress' });
+// The container's stop time must be longer than this by 10 s, or the last ledger rows are cut off.
+const graceMs = Number(process.env.FACTORY_SHUTDOWN_GRACE_MS);
+installGracefulShutdown(server, { name: 'gatekeeper-egress', ...(Number.isFinite(graceMs) && graceMs > 0 ? { graceMs } : {}), ...egressDrain(server) });

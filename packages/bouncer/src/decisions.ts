@@ -15,6 +15,9 @@ export type SkillActionHoldRule = {
   hold: boolean;
 };
 
+/** An action an adopted skill declares (E11). Whether it is held is not always known where it is judged. */
+export type DeclaredAction = Omit<SkillActionHoldRule, 'hold'> & { hold?: boolean };
+
 export type HoldCheck = {
   hold?: HoldRule;
   skillActions?: readonly SkillActionHoldRule[];
@@ -25,6 +28,8 @@ export type HoldCheck = {
   suffixCandidates?: readonly string[][];
   /** True when the request path contained malformed percent-encoding (fails closed when the route has held skill actions). */
   malformedPath?: boolean;
+  /** The request names a Rest.li method: held wherever the route or a skill on it holds anything. */
+  restliMethod?: boolean;
 };
 export type HoldDecision = { held: boolean };
 
@@ -221,7 +226,15 @@ function matchSegment(patternSeg: string, reqSeg: string): boolean {
   return stripped !== reqSeg && stripped.length > 0 ? matchAgainst(stripped) : false;
 }
 
+/** Segment by segment; a `**` segment stands for any number of them, none included. */
 function matchSegments(pSegs: readonly string[], rSegs: readonly string[]): boolean {
+  const any = pSegs.indexOf('**');
+  if (any >= 0) {
+    if (!matchSegments(pSegs.slice(0, any), rSegs.slice(0, any))) return false;
+    const rest = pSegs.slice(any + 1);
+    for (let i = any; i <= rSegs.length; i++) if (matchSegments(rest, rSegs.slice(i))) return true;
+    return false;
+  }
   if (pSegs.length !== rSegs.length) return false;
   for (let i = 0; i < pSegs.length; i++) {
     if (!matchSegment(pSegs[i]!, rSegs[i]!)) return false;
@@ -232,6 +245,69 @@ function matchSegments(pSegs: readonly string[], rSegs: readonly string[]): bool
 function matchPatternAgainstCandidates(pattern: string, candidates: readonly string[][]): boolean {
   const pSegs = splitPatternSegments(pattern);
   return candidates.some((rSegs) => matchSegments(pSegs, rSegs));
+}
+
+/** E9: the same match in any letter case. Many systems read `/SENDMAIL` as `/sendMail`; holding too much is safe, too little is not. */
+function matchPatternInAnyCase(pattern: string, candidates: readonly string[][]): boolean {
+  return matchPatternAgainstCandidates(pattern.toLowerCase(), candidates.map((c) => c.map((s) => s.toLowerCase())));
+}
+
+/** Headers that ask an upstream to treat a request as another method. */
+const METHOD_OVERRIDE_HEADERS = ['x-http-method-override', 'x-http-method', 'x-method-override'];
+/** The same request made in a query string or a form field. */
+const METHOD_OVERRIDE_FIELDS = new Set(['_method', '$httpmethod', '$method', ...METHOD_OVERRIDE_HEADERS]);
+
+/**
+ * E9: how a request asks to be treated as another method than the one it was sent with, or undefined. Such a request is
+ * refused: holds and read-only rules judge the method they see. `x-restli-method` is not one of these: Rest.li requires
+ * it on ordinary calls (see `namesRestliMethod`).
+ */
+export function methodOverrideOf(r: { path: string; headers: Record<string, unknown>; raw?: Buffer }): string | undefined {
+  for (const h of METHOD_OVERRIDE_HEADERS) if (r.headers[h] !== undefined) return h;
+  const inFields = (text: string) => {
+    for (const pair of text.split(/[&;]/)) {
+      let key = pair.split('=', 1)[0]!.replace(/\+/g, ' ');
+      try {
+        key = decodeURIComponent(key);
+      } catch {}
+      if (METHOD_OVERRIDE_FIELDS.has(key.trim().toLowerCase())) return key.trim();
+    }
+    return undefined;
+  };
+  const q = r.path.indexOf('?');
+  const query = q < 0 ? undefined : inFields(r.path.slice(q + 1).split('#', 1)[0]!);
+  if (query) return query;
+  const type = String(r.headers['content-type'] ?? '').toLowerCase();
+  if (!r.raw?.length) return undefined;
+  if (type.includes('application/x-www-form-urlencoded')) return inFields(r.raw.toString('utf8'));
+  if (type.includes('multipart/form-data') && /name="?_method"?/i.test(r.raw.toString('latin1'))) return '_method';
+  return undefined;
+}
+
+/** E9: whether a request names a Rest.li method, which may differ from its HTTP method. Held wherever anything is held. */
+export function namesRestliMethod(headers: Record<string, unknown>): boolean {
+  return headers['x-restli-method'] !== undefined;
+}
+
+/**
+ * E11, first step: whether a request is one its route's skills declared. True on a route no skill declares actions for,
+ * and for GET and HEAD. A held action counts as declared: it still waits for its approval. The path must match as
+ * written, whichever way it is normalised; one that cannot be read is not declared.
+ */
+export function isDeclaredAction(req: { actions?: readonly DeclaredAction[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
+  const method = req.method.toUpperCase();
+  const declared = (req.actions ?? []).filter((a) => a.route === req.route);
+  if (!declared.length || method === 'GET' || method === 'HEAD') return true;
+  const candidates = req.suffixCandidates ?? [];
+  if (req.malformedPath || !candidates.length) return false;
+  const same = declared.filter((a) => a.method.toUpperCase() === method);
+  return same.some((a) => a.hold && matchPatternInAnyCase(a.path, candidates)) || candidates.every((c) => same.some((a) => matchPatternAgainstCandidates(a.path, [c])));
+}
+
+/** The shape of a path for the record: every segment that could name a person or a thing becomes `{}`. */
+export function pathShape(path: string): string {
+  const segs = (path.split(/[?#]/, 1)[0] ?? '').split('/').filter(Boolean).slice(0, 12);
+  return `/${segs.map((s) => (/^[A-Za-z$][A-Za-z.$_-]{0,31}$|^v\d+(\.\d+)?$/.test(s) ? s : '{}')).join('/')}`;
 }
 
 /** Matches an HTTP request path against a skill action path pattern (exact segments and `{param}` templates). */
@@ -256,7 +332,7 @@ export function findHeldSkillAction(req: HoldCheck): SkillActionHoldRule | undef
     return heldForRoute.find((a) => a.method.toUpperCase() === method) ?? heldForRoute[0];
   }
   return heldForRoute.find(
-    (a) => a.method.toUpperCase() === method && matchPatternAgainstCandidates(a.path, parsed.candidates),
+    (a) => a.method.toUpperCase() === method && matchPatternInAnyCase(a.path, parsed.candidates),
   );
 }
 
@@ -269,6 +345,7 @@ export function checkHold(req: HoldCheck): HoldDecision {
   const method = req.method.toUpperCase();
   if (req.hold?.methods.some((h) => h.toUpperCase() === method)) return { held: true };
   if (findHeldSkillAction(req)) return { held: true };
+  if (req.restliMethod && (req.hold?.methods.length || req.skillActions?.some((a) => a.hold && a.route === req.route))) return { held: true };
   return { held: false };
 }
 

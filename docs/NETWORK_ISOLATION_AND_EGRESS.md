@@ -83,8 +83,9 @@ To support any external API without code rewriting:
 2. When the agent application initiates an HTTPS request to `https://api.github.com`:
    - The runtime or HTTP client connects to the gatekeeper-egress and sends an HTTP `CONNECT api.github.com:443 HTTP/1.1` request.
    - The request includes `Proxy-Authorization: Bearer ${FACTORY_RUN_TOKEN}` (or `x-factory-run-token`).
-   - The gatekeeper-egress evaluates the target hostname against the agent's declared policy `hosts` allowlist (e.g. `api.github.com` or `*.github.com`).
-   - If permitted, the gatekeeper-egress establishes a raw TCP socket to the upstream host, returns `200 Connection Established`, pipes the client and server sockets together, and logs an `EGRESS_TUNNEL` entry in the execution ledger.
+   - The gatekeeper-egress evaluates the target hostname against the agent's policy `hosts` grants (e.g. `api.github.com` or `*.github.com`). A route grant does not grant its host. A grant covers port 443 only, unless it names the port (`api.example.com:8443`). `*` and IP addresses are not valid grants, and a model provider's host never gets a tunnel.
+   - The hostname is resolved once and the connection goes to that address. Private, loopback, link-local and metadata addresses are refused (`address_not_allowed`). An operator can allow a private host by name with `FACTORY_GATEKEEPER_PRIVATE_HOSTS` (comma-separated `host` or `host:port`); link-local and metadata addresses are never allowed.
+   - If permitted, the gatekeeper-egress establishes a raw TCP socket to the upstream host, returns `200 Connection Established`, pipes the client and server sockets together, and logs an `EGRESS_TUNNEL` entry in the execution ledger. The tunnel closes within 2 seconds when the run ends, the agent is paused or isolated, or the grant is removed, and an `EGRESS_TUNNEL_CLOSED` entry records it.
    - If unauthorized, the gatekeeper-egress terminates the tunnel with `403 Forbidden` (`host_not_allowed`).
 
 ---
@@ -148,7 +149,8 @@ When debugging agent connectivity in production, check these specific indicators
 | Symptom | Root Cause | Diagnosis & Fix |
 |---|---|---|
 | gatekeeper-egress returns `403 Forbidden` (`route_not_allowed`) | The requested route is not present in the agent's active policy. | Check `cartridge.yaml` `egress.routes`. The Control Plane automatically syncs derived routes at run start. |
-| gatekeeper-egress returns `403 Forbidden` (`host_not_allowed`) | A forward proxy or CONNECT request targeted a hostname not in `egress.hosts`. | Add the domain or wildcard (e.g. `*.github.com`) to `egress.hosts` in `cartridge.yaml`. |
+| gatekeeper-egress returns `403 Forbidden` (`host_not_allowed`) | A forward proxy or CONNECT request targeted a hostname not in `egress.hosts`. | Add the domain or wildcard (e.g. `*.github.com`, or `host:port` for a port other than 443) to `egress.hosts` in `cartridge.yaml`, and have an admin grant it in the agent's policy. |
+| gatekeeper-egress returns `403 Forbidden` (`address_not_allowed`) | The host resolves to a private, loopback, link-local or metadata address. | If the host is meant to be private, the operator lists it in `FACTORY_GATEKEEPER_PRIVATE_HOSTS`. |
 | Agent receives `401 Unauthorized` on `/api/v1/runs/:id/result` | Idle timeout reached while waiting in warm-down window. | Fixed in Factory: polling `/mailbox` refreshes the run deadline. Control plane accepts results within grace window. |
 | Discord gatekeeper-ingress shows `❌ failed to load` after ~75s | Fargate container cold start and initial reasoning exceeded 75 seconds. | Configured via `GATEKEEPER_INGRESS_STANDBY_TIMEOUT_MS` (default is now 180 seconds). |
 | Discord Bot drops connection (`4004` / WebSocket disconnects) | Split-brain gatekeeper-egress connections (multiple processes running with the same bot token). | Ensure legacy deployments (e.g. Cloud Run, local daemons) are terminated so only one gatekeeper-ingress instance connects per token. |

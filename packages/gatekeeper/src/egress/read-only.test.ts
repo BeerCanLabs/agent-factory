@@ -130,13 +130,12 @@ describe('a read-only github route (E3.1)', { concurrency: false }, () => {
 describe('a read-only route is never a raw tunnel host (E3.1 review)', { concurrency: false }, () => {
   let gk: http.Server;
   let port = 0;
-  const ctx: RunContext = { run: { runId: 'ro-tunnel', agentId: 'juror', state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['github', 'other', 'dead'] }, spend: { run: 0, day: 0, month: 0 } };
+  const ctx: RunContext = { run: { runId: 'ro-tunnel', agentId: 'juror', state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['github', 'other'], hosts: ['rw-host.invalid', 'dead.example.com:1'] }, spend: { run: 0, day: 0, month: 0 } };
   before(async () => {
     gk = createGatekeeperEgress({
       routes: [
         { id: 'github', kind: 'http', upstream: 'https://ro-github.invalid', readOnly: true },
         { id: 'other', kind: 'http', upstream: 'https://rw-host.invalid' },
-        { id: 'dead', kind: 'http', upstream: 'https://127.0.0.1' },
       ],
       prices: {},
       runTokens: tokens,
@@ -148,6 +147,8 @@ describe('a read-only route is never a raw tunnel host (E3.1 review)', { concurr
       },
       providers: [],
       contextTtlMs: 0,
+      privateHosts: ['rw-host.invalid', 'dead.example.com'],
+      resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
     });
     await new Promise<void>((r) => gk.listen(0, '127.0.0.1', r));
     port = (gk.address() as { port: number }).port;
@@ -163,14 +164,13 @@ describe('a read-only route is never a raw tunnel host (E3.1 review)', { concurr
       req.end();
     });
   };
-  it('refuses a CONNECT tunnel to a read-only route host, while a normal route host is still allowed past the host check', async () => {
+  it('refuses a CONNECT tunnel to a read-only route host, while a granted host is allowed past the host check', async () => {
     assert.equal(await connect('ro-github.invalid'), 403);
-    // Whether rw-host.invalid resolves depends on the resolver (CI: NXDOMAIN; some sandboxes: a fake IP),
-    // so only the host check is asserted here: anything but 403.
+    // Nothing listens on that port, so only the host check is asserted here: anything but 403.
     assert.notEqual(await connect('rw-host.invalid'), 403);
   });
   it('answers 502, not a bare hang-up, when an allowed tunnel host cannot be dialled', async () => {
-    assert.equal(await connect('127.0.0.1', 1), 502);
+    assert.equal(await connect('dead.example.com', 1), 502);
   });
 });
 
