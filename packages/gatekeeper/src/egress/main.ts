@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { publicRunTokenVerifier } from '@beercanlabs/factory-auth';
+import { runTokenVerifierFromEnv } from '@beercanlabs/factory-auth';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { createGatekeeperEgress, egressDrain, type ControlClient, type LimitWindowView, type Route, type SubscriptionCapView } from './gatekeeper-egress.js';
 import type { Price } from '@beercanlabs/factory-budget';
@@ -228,9 +228,9 @@ const server = createGatekeeperEgress({
   factoryBrowserUrls: [process.env.FACTORY_CONSOLE_BASE_URL, process.env.FACTORY_LOGIN_BASE_URL].filter((url): url is string => Boolean(url && url.trim())),
   routes: config.routes ?? [],
   prices: config.prices ?? {},
-  // A2, S1: the public key only, so this process can tell whose token it is and never make one. The older kind of token
-  // is accepted while FACTORY_RUN_TOKEN_KEY is set.
-  runTokens: publicRunTokenVerifier(FACTORY_URL, process.env, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(LOOKUP_MS) })),
+  // A2, S1: one kind of run token, chosen by FACTORY_RUN_TOKEN_ALG as on the control plane. With ES256 this process holds
+  // only the public key, so it can tell whose token it is and never make one.
+  runTokens: runTokenVerifierFromEnv(FACTORY_URL),
   control,
   providers: providersFromEnv(),
   controlTunnel: {

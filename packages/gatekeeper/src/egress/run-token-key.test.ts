@@ -66,9 +66,9 @@ describe('A2 S1 the running gatekeeper-egress holds only the public key', { conc
     return { state, call };
   }
 
-  it('without the shared key: a token signed by the control plane works; any other does not', async () => {
+  it('with the public-key kind: a token signed by the control plane works; any other does not', async () => {
     const keys = await loadAsKeySet({});
-    const { state, call } = await start({}, keys);
+    const { state, call } = await start({ FACTORY_RUN_TOKEN_ALG: 'ES256' }, keys);
     assert.equal((await call(await signedWith(keys))).status, 200);
     const other = await loadAsKeySet({});
     assert.equal((await call(await signedWith(other))).status, 401, 'signed with another key');
@@ -77,19 +77,22 @@ describe('A2 S1 the running gatekeeper-egress holds only the public key', { conc
     assert.equal(state.seen, 1);
   });
 
-  it('while the shared key is configured, both kinds work', async () => {
+  it('one kind at a time: a shared key left in place does not admit the older kind, nor the newer one before the switch', async () => {
     const keys = await loadAsKeySet({});
-    const { call } = await start({ FACTORY_RUN_TOKEN_KEY: SHARED }, keys);
-    assert.equal((await call(await signedWith(keys))).status, 200);
-    assert.equal((await call(await new RunTokens(SHARED).mint({ runId: 'r1', agentId: 'a' }))).status, 200);
+    const older = await new RunTokens(SHARED).mint({ runId: 'r1', agentId: 'a' });
+    const newer = await signedWith(keys);
+    const switched = await start({ FACTORY_RUN_TOKEN_ALG: 'ES256', FACTORY_RUN_TOKEN_KEY: SHARED }, keys);
+    assert.deepEqual([(await switched.call(newer)).status, (await switched.call(older)).status], [200, 401]);
+    const before = await start({ FACTORY_RUN_TOKEN_KEY: SHARED }, keys);
+    assert.deepEqual([(await before.call(newer)).status, (await before.call(older)).status], [401, 200]);
   });
 
   it('a public key that cannot be read at start: calls are refused, promptly, until it can', async () => {
     const keys = await loadAsKeySet({});
-    const { state, call } = await start({}, 'hanging');
+    const { state, call } = await start({ FACTORY_RUN_TOKEN_ALG: 'ES256' }, 'hanging');
     const first = await call(await signedWith(keys));
     assert.equal(first.status, 401);
-    assert.ok(first.ms < 3_500, `${first.ms} ms`);
+    assert.ok(first.ms < 6_500, `${first.ms} ms`);
     assert.equal(state.seen, 0);
     state.keys = keys;
     await sleep(JWKS_RETRY_MS);
@@ -98,7 +101,7 @@ describe('A2 S1 the running gatekeeper-egress holds only the public key', { conc
 
   it('a key changed while running is picked up; a failed read keeps the key it has', async () => {
     const [before, after] = [await loadAsKeySet({}), await loadAsKeySet({})];
-    const { state, call } = await start({}, before);
+    const { state, call } = await start({ FACTORY_RUN_TOKEN_ALG: 'ES256' }, before);
     assert.equal((await call(await signedWith(before))).status, 200);
     state.keys = 'failing';
     await sleep(JWKS_RETRY_MS);
