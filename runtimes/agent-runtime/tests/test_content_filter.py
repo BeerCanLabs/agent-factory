@@ -56,7 +56,7 @@ def poisoned(messages):
 class ModelClientCarriesFinishReason(unittest.TestCase):
     def test_finish_reason_from_the_chat_completion_reaches_the_loop(self):
         factory = Factory({"FACTORY_MODEL_BASE_URL": "http://models.invalid/v1"})
-        factory._call = lambda method, url, body=None, timeout=300: {
+        factory._call = lambda method, url, body=None, timeout=300, work=None: {
             "choices": [{"message": {"role": "assistant", "content": BLOCKED}, "finish_reason": "content_filter"}]
         }
         answer = factory.complete([{"role": "user", "content": "hi"}])
@@ -65,7 +65,7 @@ class ModelClientCarriesFinishReason(unittest.TestCase):
 
     def test_a_reply_without_finish_reason_still_works(self):
         factory = Factory({"FACTORY_MODEL_BASE_URL": "http://models.invalid/v1"})
-        factory._call = lambda method, url, body=None, timeout=300: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+        factory._call = lambda method, url, body=None, timeout=300, work=None: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
         self.assertEqual(factory.complete([{"role": "user", "content": "hi"}]), {"role": "assistant", "content": "ok"})
 
 
@@ -275,7 +275,7 @@ class FilteredTurnShapes(unittest.TestCase):
         factory.owners = []
         factory.memory_dir = None
 
-        def call(method, url, body=None, timeout=300):
+        def call(method, url, body=None, timeout=300, work=None):
             bodies.append(json.loads(json.dumps(body)))
             return answers.pop(0)
 
