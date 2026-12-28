@@ -275,7 +275,7 @@ run "default_addons_are_reached_from_the_gatekeeper_egress_never_an_agent" {
     error_message = "the gatekeeper-egress reaches add-ons by security group reference"
   }
   assert {
-    condition     = aws_vpc_security_group_ingress_rule.addons_from_console[0].referenced_security_group_id == "sg-control_plane0"
+    condition     = aws_vpc_security_group_ingress_rule.addons_from_console[0].referenced_security_group_id == "sg-console0"
     error_message = "the console's rule is unchanged"
   }
   assert {
