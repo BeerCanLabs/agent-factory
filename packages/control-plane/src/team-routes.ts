@@ -16,7 +16,7 @@ import type { Team } from '@beercanlabs/factory-contract';
 import { capacityOf } from './capacity.js';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 
-const TEAM_PATH = /^\/api\/v1\/teams(?:\/([a-z0-9][a-z0-9-]{0,62}))?$/;
+const TEAM_ITEM = /^\/api\/v1\/teams\/([a-z0-9][a-z0-9-]{0,62})$/;
 const STATUS: Record<TeamStoreError['code'], number> = { invalid_team: 400, team_exists: 409, team_id_used: 409, team_not_found: 404, channel_taken: 409 };
 
 function agentsServing(state: FactoryState, teamId: string): string[] {
@@ -24,11 +24,18 @@ function agentsServing(state: FactoryState, teamId: string): string[] {
 }
 
 export async function handleTeamRoutes(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
-  const match = path.match(TEAM_PATH);
-  if (!match) return false;
-  const id = match[1];
-  const method = req.method ?? '';
-  if (!(id ? ['GET', 'PUT', 'DELETE'] : ['GET', 'POST']).includes(method)) return false;
+  if (path === '/api/v1/teams') {
+    if (req.method === 'GET' || req.method === 'POST') return handleTeam(state, req, res);
+    return false;
+  }
+  const item = path.match(TEAM_ITEM);
+  if (!item) return false;
+  if (req.method === 'GET' || req.method === 'PUT' || req.method === 'DELETE') return handleTeam(state, req, res, item[1]);
+  return false;
+}
+
+async function handleTeam(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id?: string): Promise<true> {
+  const { method } = req;
   const principal = await requirePrivilege(req, res, state, 'groups.manage');
   if (!principal) return true;
   const store = state.teams;
@@ -38,11 +45,11 @@ export async function handleTeamRoutes(state: FactoryState, req: http.IncomingMe
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'factory', type: 'action', action, actor: principal.actor, teamId: team.id, payloadSha256: payloadHash(team) });
 
   if (method === 'GET' && !id) return json(res, 200, { teams: store.list().map(shown), capacity: capacityOf(state) }), true;
-  if (method === 'GET') {
+  if (method === 'GET' && id) {
     const team = store.get(id);
     return json(res, team ? 200 : 404, team ? { team: shown(team) } : { error: 'team_not_found' }), true;
   }
-  if (method === 'DELETE') {
+  if (method === 'DELETE' && id) {
     if (!store.has(id)) return json(res, 404, { error: 'team_not_found' }), true;
     const agents = agentsServing(state, id);
     if (agents.length) return json(res, 409, { error: 'team_in_use', message: 'take the team off these agents first', agents }), true;

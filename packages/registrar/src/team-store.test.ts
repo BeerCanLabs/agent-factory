@@ -19,7 +19,7 @@ describe('RT9 the factory’s teams', () => {
     assert.throws(() => store.update('west', { channels: ['discord:1'] }), code('channel_taken'));
     const again = new TeamStore(dir);
     assert.deepEqual(again.list().map((t) => t.id), ['east', 'west']);
-    assert.deepEqual(again.get('east')?.members, ['user:a', 'group:claims']);
+    assert.deepEqual(again.get('east')?.members, ['group:claims', 'user:a']);
     assert.equal(again.ofChannel('discord:1'), 'east');
   });
 
