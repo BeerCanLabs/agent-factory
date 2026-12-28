@@ -214,6 +214,7 @@ describe('RT10 one job’s workspace', { concurrency: false }, () => {
       child.stderr.resume();
       assert.equal(await new Promise((r) => child.on('close', r)), 0);
       assert.match(JSON.parse(out).error, /no workspace: this platform/);
+      assert.equal(JSON.parse(out).code, 'workspace_unavailable');
     } finally {
       control.close();
     }

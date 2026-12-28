@@ -83,9 +83,9 @@ class WorkspaceTools(Base):
         skill = "def check():\n    from runtime.workspace import workspace_call\n    return workspace_call('workspace_run', {'repository': 'a/b', 'command': 'make test'})\n"
         scope: dict = {}
         exec(skill, scope)
-        self.assertEqual(scope["check"](), {"error": "this run has no workspace"})
+        self.assertEqual(scope["check"](), {"error": "this run has no workspace", "code": "no_workspace"})
         os.environ["FACTORY_WORKSPACE_SOCKET"] = self.path
-        self.assertIn("did not answer", scope["check"]()["error"])
+        self.assertEqual(scope["check"]()["code"], "workspace_unavailable")
         ws = FakeWorkspace(self.path)
         try:
             self.assertEqual(scope["check"](), {"exitCode": 1, "output": "step 1"})

@@ -43,7 +43,7 @@ done = workspace_call("workspace_run", {"repository": "acme/app", "command": "ma
 passed = done.get("exitCode") == 0 and "stopped" not in done
 ```
 
-It takes the names and arguments of the workspace tools and returns their answer as a dict. A failure, or a run without a workspace, is `{"error": "..."}`. It has the same limits as the tools.
+It takes the names and arguments of the workspace tools and returns their answer as a dict. A failure is `{"error": "..."}`. With it, `code` is `no_workspace` when the agent has not been given one, and `workspace_unavailable` when it has but the workspace could not be made or did not answer. It has the same limits as the tools.
 
 | Tool | Answer |
 | --- | --- |

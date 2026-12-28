@@ -61,7 +61,7 @@ if (setting) {
     console.error(`[workspace] not available: ${why}`);
     await workspace.destroy().catch(() => undefined);
     dir ??= mkdtempSync('/tmp/workspace-tools-');
-    server = await serve({ call: async () => ({ error: `This job has no workspace: ${why}. Tell the person who asked; do not try another way.` }) }, `${dir}/none`).catch(() => undefined);
+    server = await serve({ call: async () => ({ error: `This job has no workspace: ${why}. Tell the person who asked; do not try another way.`, code: 'workspace_unavailable' }) }, `${dir}/none`).catch(() => undefined);
     socket = `${dir}/none`;
   }
 }

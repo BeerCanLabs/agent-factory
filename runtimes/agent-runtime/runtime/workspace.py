@@ -42,11 +42,11 @@ def workspace_call(name: str, arguments: dict) -> dict:
     failed or the run has no workspace. A supported contract: docs/design/workspaces.md."""
     path = os.environ.get("FACTORY_WORKSPACE_SOCKET")
     if not path:
-        return {"error": "this run has no workspace"}
+        return {"error": "this run has no workspace", "code": "no_workspace"}
     try:
         return _ask(path, "POST", "/call", {"name": name, "arguments": arguments})
     except (OSError, ValueError, http.client.HTTPException) as err:
-        return {"error": f"the workspace did not answer: {type(err).__name__}"}
+        return {"error": f"the workspace did not answer: {type(err).__name__}", "code": "workspace_unavailable"}
 
 
 def workspace_tools() -> list[Tool]:
