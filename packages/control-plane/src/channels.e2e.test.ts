@@ -216,10 +216,12 @@ describe('channels (CH-API)', { concurrency: false }, () => {
     assert.equal((await call('/api/v1/identity-links/slack/U789', 'PUT', ADMIN, { actor: 'oidc:dan' })).status, 409);
   });
 
-  it('an unreadable channel file fails loudly instead of being overwritten', () => {
+  it('R2 an unreadable channel file is kept, starts with no channel and refuses changes instead of being overwritten', () => {
     const file = join(dir, 'corrupt-channels.json');
     writeFileSync(file, '{ not json');
-    assert.throws(() => new ChannelStore(file), /unreadable or corrupt/);
+    const store = new ChannelStore(file);
+    assert.deepEqual(store.list(), []);
+    assert.throws(() => store.add({ id: 'x', kind: 'slack', displayName: 'X', credentialRef: 'SLACK_BOT_TOKEN', addedBy: 'admin', addedAt: '2026-10-10T00:00:00Z' }), /changes are refused/);
     assert.equal(readFileSync(file, 'utf8'), '{ not json');
   });
 

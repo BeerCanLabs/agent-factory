@@ -21,12 +21,14 @@ export { historyGap, readLedgerHistory, NO_HISTORY, type EarlierSegment, type Hi
 export { openLedger, type OpenedLedger, type OpenLedgerOptions } from './open.js';
 export { archiveAndStartSegment, archivePath, finishArchive, readSegment, segmentGenesis, segmentWormUri, occupiedSegmentsFromKeys, nextRecoverySegment, genesisFromLedgerFile, writeRestoredSegment, recoverFailedLedger, sealSegment, type SegmentRecord } from './segment.js';
 export { dataDirFromEnv } from './data-dir.js';
-export { StateFile, StateFileDamagedError, stateFileNames, writeFileAtomic, type AtomicWriteOptions, type StateFileOptions } from './state-file.js';
+export { GcsReadAhead } from './read-ahead.js';
+export { answerStateFilesFrom, assertStateWriter, fenceStateFiles, StateDir, StateFile, StateFileDamagedError, stateFileNames, writeFileAtomic, writeFileOnce, type AtomicWriteOptions, type StateFileOptions } from './state-file.js';
 import type { CheckpointRef, CheckpointSink } from './checkpoints.js';
 import { intactSegment, NO_HISTORY, Summary, writeDigest, type EarlierSegment, type LedgerHistory } from './history.js';
 
 export { canonicalChain, GENESIS, rowHash, verifyChain, type Anchor, type ChainedEvent, type VerifyResult } from './chain.js';
 import { canonicalChain, GENESIS, rowHash, verifyChain, verifyFile, type Anchor, type ChainedEvent, type VerifyResult } from './chain.js';
+import { LedgerFencedError } from './fenced.js';
 import { linesOf } from './lines.js';
 import { archivePath, sealSegment, type SegmentRecord } from './segment.js';
 import { verifyFileAside } from './verify-worker.js';
@@ -68,13 +70,7 @@ export type LedgerOptions = {
   mayWrite?: () => boolean;
 };
 
-/** LG1: this process no longer holds the ledger lease. */
-export class LedgerFencedError extends Error {
-  readonly code = 'ledger_lease_lost';
-  constructor() {
-    super('this process no longer holds the ledger lease; nothing was written');
-  }
-}
+export { LedgerFencedError } from './fenced.js';
 
 function secretsOf(opts?: LedgerOptions): Iterable<string> {
   const s = opts?.secrets;

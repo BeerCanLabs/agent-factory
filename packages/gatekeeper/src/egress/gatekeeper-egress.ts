@@ -410,6 +410,12 @@ const STRIP = new Set([
 ]);
 
 
+/**
+ * RT3: on a refusal, says that nothing of this request was sent on, so sending it again cannot post or bill twice. Set
+ * only on a refusal for want of the control plane, and only when nothing had gone upstream; absent means not known.
+ */
+export const NOT_SENT_HEADER = 'x-factory-not-sent';
+
 function send(res: http.ServerResponse, status: number, body: unknown) {
   if (res.headersSent) return res.end();
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -1273,6 +1279,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return call;
   }
 
+  /** RT3: requests of which something may have gone upstream. */
+  const sentOn = new WeakSet<http.ServerResponse>();
+  function sayNotSent(res: http.ServerResponse) {
+    if (!sentOn.has(res) && !res.headersSent) res.setHeader(NOT_SENT_HEADER, '1');
+  }
+
   function markOutcome(res: http.ServerResponse, outcome: 'denied' | 'timeout' | 'error') {
     const call = calls.get(res);
     if (call && !call.outcome) call.outcome = outcome;
@@ -1311,7 +1323,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       ctx = await opts.control.runContext(runId);
     } catch (err) {
       console.error(`[gatekeeper-egress] run ${runId}: ${err instanceof Error ? err.message : String(err)}`);
-      throw Object.assign(new Error('control_plane_unavailable'), { status: 503, retryAfter: 2 });
+      throw Object.assign(new Error('control_plane_unavailable'), { status: 503, retryAfter: 2, controlPlaneAway: true });
     }
     if (ctx) {
       contextAsOf.set(ctx, asOf);
@@ -1720,12 +1732,15 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         markOutcome(res, timedOut ? 'timeout' : 'error');
         finish(gone ? 499 : timedOut ? 504 : 502, { status: answer?.statusCode, broken: true, mayBeBilled: connected }, () => (res.headersSent ? res.destroy() : send(res, timedOut ? 504 : 502, { error: timedOut ? 'upstream_timeout' : addonRoutes.has(route) ? 'upstream_unreachable' : 'upstream_broken' })));
       };
+      sentOn.add(res);
       const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: idleMs, lookup: pinned(addresses) }, (upRes) => {
         answer = upRes;
         const status = upRes.statusCode ?? 502;
         const outHeaders = { ...upRes.headers };
         delete outHeaders['content-length'];
         delete outHeaders['transfer-encoding'];
+        // RT3: only this service says whether something was sent.
+        delete outHeaders[NOT_SENT_HEADER];
         if (addonRoutes.has(route)) delete outHeaders['set-cookie'];
         const isSse = String(upRes.headers['content-type'] ?? '').includes('text/event-stream');
         if (echo.watching && echo.found(Object.values(upRes.headers).flat().join('\n'))) return echoed();
@@ -1985,6 +2000,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         before(req) {
           // Nobody is waiting: what was already sent finishes, nothing more starts.
           if (callerLeft(call.res)) return { ok: false, status: 499, code: 'caller_left' };
+          sentOn.add(call.res);
           const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(req), maxTokens: req.maxTokens, lower: true, limited: budgeted(ctx) });
           return fit.ok ? fit : { ok: false, status: 402, code: budgetError(ctx), detail: budgetDetail(fit) };
         },
@@ -2300,6 +2316,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     try {
       const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(imageReq), maxTokens: images * IMAGE_OUTPUT_TOKENS, lower: false, limited: budgeted(ctx) });
       if (!fit.ok) return denyBudget(res, ctx, route, fit);
+      sentOn.add(res);
       const result = await generateSubscriptionImage(subscriptionOptions, entry, imageReq, stop.signal);
       m?.requests.add(1, { route: route.id, outcome: '200' });
       m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
@@ -3556,6 +3573,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (opts.control.ledgerAvailable?.() === false) {
         m?.ledgerUnavailable.add(1);
         res.setHeader('retry-after', '2');
+        sayNotSent(res);
         return send(res, 503, { error: 'ledger_unavailable' });
       }
 
@@ -3823,6 +3841,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (gated) return await sendWithGatedSecret(req, res, ctx, route, rest, raw, gated.value);
       // Agent-authored Buzz room posts act as `agent:<id>` under its own `npub`, not impersonating a human under E9.
       if (route.kind === 'buzz') {
+        // What a Buzz post did is in its own answer, and its event id makes a repeat safe.
+        sentOn.add(res);
         return await handleBuzzRoute({
           req,
           res,
@@ -3925,7 +3945,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     } catch (err) {
       const asked = askedBy.get(res);
       if (err instanceof AddressRefusedError && asked) return refuseAddress(res, asked.ctx, asked.route, err);
-      const { status = 500, retryAfter } = err as { status?: number; retryAfter?: number };
+      const { status = 500, retryAfter, controlPlaneAway } = err as { status?: number; retryAfter?: number; controlPlaneAway?: boolean };
+      if (controlPlaneAway) sayNotSent(res);
       if (retryAfter && !res.headersSent) res.setHeader('retry-after', String(retryAfter));
       send(res, status, { error: redactSecrets(err instanceof Error ? err.message : String(err), secretValues) });
     }

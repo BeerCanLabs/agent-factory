@@ -228,6 +228,8 @@ export async function migrateConfigs(state: FactoryState, candidates: Iterable<s
   const created: ConfigRecord[] = [];
   for (const agentId of new Set(candidates)) {
     if (agentId.startsWith('__') || store.current(agentId)) continue;
+    // R2: what a damaged policy reads as is not this agent's configuration.
+    if (state.policies.isDamaged?.(agentId)) continue;
     if (!state.agents.has(agentId)) {
       console.warn(`[control-plane] configuration migration skipped ${JSON.stringify(agentId)}: not a known agent`);
       continue;

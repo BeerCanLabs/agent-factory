@@ -98,7 +98,7 @@ describe('adoption store', () => {
     }
   });
 
-  it('skips a record with an unknown state or a missing field, so a hand-edited file cannot change a decision', () => {
+  it('R2 a record with an unknown state or a missing field decides nothing, and keeps the skill from being adopted by itself', () => {
     const dir = tmp();
     try {
       mkdirSync(join(dir, 'ada'));
@@ -109,8 +109,10 @@ describe('adoption store', () => {
       const warned: string[] = [];
       const store = new AdoptionStore(dir, (m) => warned.push(m));
       assert.deepEqual(store.forAgent('ada').map((r) => r.skillId), ['fine']);
-      assert.equal(store.blocksAutoAdopt('ada', 'print'), false);
+      assert.equal(store.blocksAutoAdopt('ada', 'print'), true, 'it may have been a revocation');
       assert.equal(warned.length, 2);
+      assert.throws(() => store.request({ agentId: 'ada', skillId: 'print', version: '1.0.0', requestedBy: 'a' }), /changes are refused/);
+      assert.match(readFileSync(join(dir, 'ada', 'print.json'), 'utf8'), /approvd/, 'the file is kept');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

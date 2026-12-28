@@ -2,12 +2,9 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
-  linkSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -15,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Principal } from '@beercanlabs/factory-auth';
+import { StateFileDamagedError, writeFileAtomic, writeFileOnce } from '@beercanlabs/factory-ledger';
 
 const execFileAsync = promisify(execFile);
 
@@ -45,9 +43,11 @@ export type VersionedSnapshot<T> = {
   data: T;
 };
 
+/** `damaged`: the newest version could not be read, so this is the one before it, and changes are refused (R2). */
 export type VersionedLoadState<T> = {
   snapshot: VersionedSnapshot<T> | undefined;
   maxSeenVersion: number;
+  damaged?: string;
 };
 
 export interface VersionedDocBackend<T> {
@@ -85,6 +85,12 @@ export function snapshotSha256(data: unknown): string {
 }
 
 class CorruptSnapshotError extends Error {}
+
+/** True when a store failed to load because its document is damaged and there is no previous copy (not because it could not be reached). */
+export function isDamagedDocument(err: unknown): boolean {
+  for (let e = err, i = 0; e instanceof Error && i < 5; e = (e as { cause?: unknown }).cause, i++) if (e instanceof CorruptSnapshotError) return true;
+  return false;
+}
 
 function parsePointer(ptrText: string): { version: number; sha256: string } {
   let ptr: { version?: unknown; sha256?: unknown };
@@ -149,8 +155,6 @@ function readSnapshotDir<T>(dir: string): VersionedLoadState<T> {
   return { snapshot: target, maxSeenVersion: Math.max(maxSeenVersion, ptr.version) };
 }
 
-let tmpSeq = 0;
-
 /**
  * What the stored documents have in common: numbered versions and a `current.json` naming one of them. The first load
  * lists everything. After that a load reads two documents at once, `current.json` and the version already held, and one
@@ -161,11 +165,32 @@ let tmpSeq = 0;
 abstract class PointerDocBackend<T> implements VersionedDocBackend<T> {
   abstract readonly description: string;
   private held?: { version: number; sha256: string; text?: string; state: VersionedLoadState<T> };
+  private problem?: string;
 
   protected abstract loadAll(): Promise<VersionedLoadState<T>>;
   protected abstract writeAll(snapshot: VersionedSnapshot<T>): Promise<void>;
   /** One document's text; throws when it is missing or cannot be read. */
   protected abstract readText(name: string): Promise<string>;
+
+  /** The version before the damaged one, when the store keeps a pointer to it. */
+  protected async loadPrevious(): Promise<VersionedLoadState<T> | undefined> {
+    return undefined;
+  }
+
+  private async loadAllOrPrevious(): Promise<VersionedLoadState<T>> {
+    try {
+      const state = await this.loadAll();
+      this.problem = undefined;
+      return state;
+    } catch (err) {
+      const previous = err instanceof CorruptSnapshotError ? await this.loadPrevious().catch(() => undefined) : undefined;
+      if (!previous) throw err;
+      const damaged = (err as Error).message;
+      if (this.problem !== damaged) console.error(`[state] ${this.description} cannot be read (${damaged}); it was kept, using the previous copy, and changes to it are refused until it is repaired`);
+      this.problem = damaged;
+      return { ...previous, damaged };
+    }
+  }
 
   async loadState(): Promise<VersionedLoadState<T>> {
     const held = this.held;
@@ -186,7 +211,9 @@ abstract class PointerDocBackend<T> implements VersionedDocBackend<T> {
         this.held = undefined;
       }
     }
-    return this.hold(await this.loadAll());
+    const state = await this.loadAllOrPrevious();
+    // A damaged store is looked at in full every time, so a repair is seen.
+    return state.damaged ? state : this.hold(state);
   }
 
   async loadLatest(): Promise<VersionedSnapshot<T> | undefined> {
@@ -194,6 +221,7 @@ abstract class PointerDocBackend<T> implements VersionedDocBackend<T> {
   }
 
   async write(snapshot: VersionedSnapshot<T>): Promise<void> {
+    if (this.problem !== undefined) throw new StateFileDamagedError(this.description, this.problem);
     // Forgotten first: if the write fails, or loses to another, the next load looks at every version again.
     this.held = undefined;
     await this.writeAll(snapshot);
@@ -206,7 +234,10 @@ abstract class PointerDocBackend<T> implements VersionedDocBackend<T> {
   }
 }
 
-/** Atomic local directory store (`<dir>/<version>.json` + `current.json`). Fails closed on corrupt state (R2, R8). */
+/**
+ * Atomic local directory store (`<dir>/<version>.json` + `current.json`). A damaged document reads as the version before
+ * it, which `current.json.prev` names, and refuses changes; with no such version it fails closed (R2, R8).
+ */
 export class FileDocBackend<T> extends PointerDocBackend<T> {
   readonly description: string;
   constructor(private readonly dir: string) {
@@ -218,6 +249,11 @@ export class FileDocBackend<T> extends PointerDocBackend<T> {
     return readSnapshotDir<T>(this.dir);
   }
 
+  protected async loadPrevious(): Promise<VersionedLoadState<T> | undefined> {
+    const ptr = parsePointer(await this.readText('current.json.prev'));
+    return { snapshot: parseVerifiedSnapshot<T>(await this.readText(`${ptr.version}.json`), ptr.version, ptr.sha256), maxSeenVersion: ptr.version };
+  }
+
   protected async readText(name: string): Promise<string> {
     return readFileSync(join(this.dir, name), 'utf8');
   }
@@ -226,23 +262,8 @@ export class FileDocBackend<T> extends PointerDocBackend<T> {
     if (!Number.isInteger(snapshot.version) || snapshot.version < 1) {
       throw new Error(`invalid snapshot version: ${snapshot.version}`);
     }
-    mkdirSync(this.dir, { recursive: true });
-    const versionPath = join(this.dir, `${snapshot.version}.json`);
-    const versionTmp = `${versionPath}.tmp.${process.pid}.${Date.now()}.${++tmpSeq}.${Math.random().toString(36).slice(2)}`;
-    try {
-      writeFileSync(versionTmp, `${JSON.stringify(snapshot, null, 2)}\n`);
-      linkSync(versionTmp, versionPath);
-    } finally {
-      rmSync(versionTmp, { force: true });
-    }
-    const current = join(this.dir, 'current.json');
-    const currentTmp = `${current}.tmp.${process.pid}.${Date.now()}.${++tmpSeq}.${Math.random().toString(36).slice(2)}`;
-    try {
-      writeFileSync(currentTmp, `${JSON.stringify({ version: snapshot.version, sha256: snapshot.sha256 })}\n`);
-      renameSync(currentTmp, current);
-    } finally {
-      rmSync(currentTmp, { force: true });
-    }
+    writeFileOnce(join(this.dir, `${snapshot.version}.json`), `${JSON.stringify(snapshot, null, 2)}\n`);
+    writeFileAtomic(join(this.dir, 'current.json'), `${JSON.stringify({ version: snapshot.version, sha256: snapshot.sha256 })}\n`, { keepPrevious: true });
   }
 }
 
@@ -765,9 +786,14 @@ export class PrincipalStore {
     this.now = opts?.now ?? (() => new Date());
   }
 
-  static async open(backend: VersionedDocBackend<PrincipalsDoc> = new MemoryDocBackend(), opts?: { now?: () => Date }): Promise<PrincipalStore> {
+  /** `startDamaged`: a document that is damaged beyond its previous copy opens unhealthy (every use answers 503) instead of throwing. */
+  static async open(backend: VersionedDocBackend<PrincipalsDoc> = new MemoryDocBackend(), opts?: { now?: () => Date; startDamaged?: boolean }): Promise<PrincipalStore> {
     const store = new PrincipalStore(backend, opts);
-    await store.reload();
+    try {
+      await store.reload();
+    } catch (err) {
+      if (!opts?.startDamaged || !isDamagedDocument(err)) throw err;
+    }
     return store;
   }
 
@@ -1156,6 +1182,8 @@ export class PrincipalStore {
         data,
       });
     } catch (err) {
+      // R2: a refused change leaves what is served as it was.
+      if (err instanceof StateFileDamagedError) throw err;
       this.unhealthy = err;
       throw err;
     }

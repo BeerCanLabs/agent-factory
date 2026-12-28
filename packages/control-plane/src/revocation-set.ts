@@ -1,6 +1,6 @@
 // Front-door Phase 1 Slice 3 (#564, D-4): the revocation set. Durable, cached in memory.
 // An entry lives only as long as the token it revokes. A later revoke of the same id keeps the later expiry.
-import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { MemoryDocBackend, isDamagedDocument, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 
 export type RevocationKind = 'sid' | 'jti';
 
@@ -62,7 +62,11 @@ export class RevocationSet {
     opts?: { now?: () => number },
   ): Promise<RevocationSet> {
     const set = new RevocationSet(backend, opts?.now);
-    await set.reload();
+    // R2: damaged beyond its previous copy, it starts unhealthy: access tokens are refused, not taken as never revoked.
+    await set.reload().catch((err) => {
+      if (!isDamagedDocument(err)) throw err;
+      console.error(`[state] revocations cannot be read (${(err as Error).message}); access tokens are refused until it is repaired`);
+    });
     return set;
   }
 

@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { StateDir } from '@beercanlabs/factory-ledger';
 
 export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
 
@@ -122,16 +122,22 @@ export type Approval = {
 
 /** Human-in-the-loop holds for tool calls marked requireApproval and held requests (E9). One approval releases one call. */
 export class ApprovalStore {
-  private readonly items = new Map<string, Approval>();
+  private items = new Map<string, Approval>();
 
-  constructor(private readonly dir?: string) {
+  private readonly dir?: StateDir<Approval>;
+
+  constructor(dir?: string) {
     if (!dir) return;
     mkdirSync(dir, { recursive: true });
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith('.json')) continue;
-      const a = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Approval;
-      this.items.set(a.approvalId, a);
-    }
+    this.dir = new StateDir<Approval>(dir, {
+      parse: (raw, name) => {
+        const a = raw as Approval | null;
+        if (a?.approvalId !== name || typeof a.state !== 'string') throw new Error('not the approval its file name says');
+        return a;
+      },
+    });
+    // R2: a damaged approval reads as its previous copy, and can be neither decided nor used (`save` refuses it).
+    this.items = this.dir.load();
   }
 
   /** Idempotent: the same run/route/tool/args returns the open (pending or approved) request. */
@@ -234,7 +240,7 @@ export class ApprovalStore {
   expirePendingChanges(nowMs = Date.now()): Approval[] {
     const expired: Approval[] = [];
     for (const a of this.items.values()) {
-      if (a.kind !== 'change' || a.state !== 'pending') continue;
+      if (a.kind !== 'change' || a.state !== 'pending' || this.dir?.isDamaged(a.approvalId)) continue;
       if (!a.expiresAt || Date.parse(a.expiresAt) <= nowMs) {
         const next: Approval = { ...a, state: 'expired' };
         this.save(next);
@@ -333,11 +339,8 @@ export class ApprovalStore {
   }
 
   private save(a: Approval) {
+    // Written first: an approval that was not stored as used must not look used, nor a refused change made.
+    this.dir?.write(a.approvalId, a);
     this.items.set(a.approvalId, a);
-    if (!this.dir) return;
-    const path = join(this.dir, `${a.approvalId}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(a));
-    renameSync(tmp, path);
   }
 }

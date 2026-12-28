@@ -20,8 +20,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { StateFileDamagedError, writeFileAtomic, writeFileOnce } from '@beercanlabs/factory-ledger';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { S3ObjectReader } from '@beercanlabs/factory-ledger';
 import type { AgentSettings } from './agent-settings.js';
@@ -182,7 +183,30 @@ function parseRecord(agentId: string, name: string, text: string): ConfigRecord 
   return record;
 }
 
-function readTree(dir: string): ConfigRecord[] {
+/**
+ * R2: the versions of one agent that could not be read, by agent. They are left where they are; the version before stands
+ * in for them, no version is added to that agent, and the others are not affected.
+ */
+type Damaged = Map<string, StateFileDamagedError>;
+
+function readRecord(damaged: Damaged, where: string, agentId: string, name: string, text: string): ConfigRecord | undefined {
+  try {
+    return parseRecord(agentId, name, text);
+  } catch (err) {
+    const bad = new StateFileDamagedError(`${where}/${agentId}/${name}`, err instanceof Error ? err.message : String(err));
+    damaged.set(agentId, bad);
+    console.error(`[state] ${bad.message}`);
+    return undefined;
+  }
+}
+
+function refuseDamaged(damaged: Damaged, agentId: string): void {
+  const bad = damaged.get(agentId);
+  if (bad) throw bad;
+}
+
+function readTree(dir: string, damaged: Damaged, where = dir): ConfigRecord[] {
+  damaged.clear();
   if (!existsSync(dir)) return [];
   const out: ConfigRecord[] = [];
   for (const agentId of readdirSync(dir)) {
@@ -195,7 +219,8 @@ function readTree(dir: string): ConfigRecord[] {
     }
     for (const name of names) {
       if (!VERSION_FILE.test(name)) continue;
-      out.push(parseRecord(agentId, name, readFileSync(join(dir, agentId, name), 'utf8')));
+      const record = readRecord(damaged, where, agentId, name, readFileSync(join(dir, agentId, name), 'utf8'));
+      if (record) out.push(record);
     }
   }
   return out;
@@ -218,25 +243,23 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 /** A local directory: Compose and single-host installs. */
 export class FileConfigBackend implements ConfigBackend {
   readonly description: string;
+  private readonly damaged: Damaged = new Map();
 
   constructor(private readonly dir: string) {
     this.description = `file://${dir}`;
   }
 
   async loadAll(): Promise<ConfigRecord[]> {
-    return readTree(this.dir);
+    return readTree(this.dir, this.damaged);
   }
 
   async write(record: ConfigRecord): Promise<void> {
     checkAgentId(record.agentId);
+    refuseDamaged(this.damaged, record.agentId);
     const agentDir = join(this.dir, record.agentId);
-    mkdirSync(agentDir, { recursive: true });
-    // `wx`: a version, once written, is never overwritten.
-    writeFileSync(join(agentDir, `${record.version}.json`), body(record), { flag: 'wx' });
-    const current = join(agentDir, 'current.json');
-    const tmp = `${current}.${process.pid}.tmp`;
-    writeFileSync(tmp, pointer(record));
-    renameSync(tmp, current);
+    // A version, once written, is never overwritten.
+    writeFileOnce(join(agentDir, `${record.version}.json`), body(record));
+    writeFileAtomic(join(agentDir, 'current.json'), pointer(record));
   }
 
   /** Moves `<dir>/<agentId>` to `<dir>/_removed/<timestamp>/<agentId>` (never deleted) with a note of who and why. */
@@ -249,7 +272,8 @@ export class FileConfigBackend implements ConfigBackend {
     mkdirSync(into, { recursive: true });
     const to = join(into, agentId);
     renameSync(from, to);
-    writeFileSync(join(to, 'removed.json'), `${JSON.stringify({ agentId, removedAt: now.toISOString(), removedBy: meta.removedBy, reason: meta.reason })}\n`);
+    this.damaged.delete(agentId);
+    writeFileAtomic(join(to, 'removed.json'), `${JSON.stringify({ agentId, removedAt: now.toISOString(), removedBy: meta.removedBy, reason: meta.reason })}\n`);
   }
 }
 
@@ -269,6 +293,7 @@ export class S3ConfigBackend implements ConfigBackend {
   private readonly retryDelayMs: number;
   private readonly reader?: S3ObjectReader;
   private readonly cacheFile?: string;
+  private readonly damaged: Damaged = new Map();
 
   /**
    * `reader`: an injected SDK reader. Loading then lists the prefix and reads the versions in parallel, with no CLI process.
@@ -310,10 +335,7 @@ export class S3ConfigBackend implements ConfigBackend {
   private writeCache(objects: Map<string, { etag: string; text: string }>): void {
     if (!this.cacheFile) return;
     try {
-      mkdirSync(dirname(this.cacheFile), { recursive: true });
-      const tmp = `${this.cacheFile}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ v: 1, bucket: this.bucket, prefix: this.prefix, objects: Object.fromEntries(objects) }));
-      renameSync(tmp, this.cacheFile);
+      writeFileAtomic(this.cacheFile, JSON.stringify({ v: 1, bucket: this.bucket, prefix: this.prefix, objects: Object.fromEntries(objects) }), { sync: false });
     } catch (err) {
       console.warn(`[control-plane] configuration cache not written: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -331,7 +353,8 @@ export class S3ConfigBackend implements ConfigBackend {
     });
     const cached = this.cacheFile ? this.readCache() : new Map<string, { etag: string; text: string }>();
     const fresh = new Map<string, { etag: string; text: string }>();
-    const records = await mapLimit(wanted, 32, async (o) => {
+    this.damaged.clear();
+    const records = await mapLimit(wanted, 32, async (o): Promise<ConfigRecord | undefined> => {
       const hit = o.etag ? cached.get(o.key) : undefined;
       if (hit && hit.etag === o.etag) {
         try {
@@ -343,12 +366,12 @@ export class S3ConfigBackend implements ConfigBackend {
         }
       }
       const text = await reader.getText(this.bucket, o.key);
-      const record = parseRecord(o.agentId, o.name, text);
-      if (o.etag) fresh.set(o.key, { etag: o.etag, text });
+      const record = readRecord(this.damaged, this.description, o.agentId, o.name, text);
+      if (record && o.etag) fresh.set(o.key, { etag: o.etag, text });
       return record;
     });
     if (this.cacheFile && (fresh.size !== cached.size || [...fresh].some(([k, v]) => cached.get(k)?.etag !== v.etag))) this.writeCache(fresh);
-    return records;
+    return records.filter((r) => r !== undefined);
   }
 
   async loadAll(): Promise<ConfigRecord[]> {
@@ -368,7 +391,7 @@ export class S3ConfigBackend implements ConfigBackend {
       const dir = mkdtempSync(join(tmpdir(), 'config-store-'));
       try {
         await this.cli(['s3', 'sync', `s3://${this.bucket}/${this.prefix}`, dir, '--only-show-errors', '--no-progress']);
-        return readTree(dir);
+        return readTree(dir, this.damaged, this.description);
       } catch (err) {
         lastErr = err;
         if (attempt < this.maxAttempts && this.retryDelayMs > 0) {
@@ -383,6 +406,7 @@ export class S3ConfigBackend implements ConfigBackend {
 
   async write(record: ConfigRecord): Promise<void> {
     checkAgentId(record.agentId);
+    refuseDamaged(this.damaged, record.agentId);
     const dir = mkdtempSync(join(tmpdir(), 'config-put-'));
     try {
       const versionFile = join(dir, 'version.json');
@@ -418,6 +442,7 @@ export class S3ConfigBackend implements ConfigBackend {
   async remove(agentId: string, _meta?: { removedBy: string; reason: string; now?: Date }): Promise<void> {
     checkAgentId(agentId);
     await this.cli(['s3', 'rm', `s3://${this.bucket}/${this.prefix}${agentId}/`, '--recursive', '--only-show-errors']);
+    this.damaged.delete(agentId);
   }
 }
 
@@ -468,6 +493,7 @@ export class GcsConfigBackend implements ConfigBackend {
   private readonly fetchFn: typeof fetch;
   private readonly tokenFn: () => Promise<string>;
   private readonly endpoint: string;
+  private readonly damaged: Damaged = new Map();
 
   constructor(uri: string, options?: GcsConfigBackendOptions) {
     const m = uri.match(/^(?:gs|gcs):\/\/([^/]+)\/?(.*)$/);
@@ -531,7 +557,7 @@ export class GcsConfigBackend implements ConfigBackend {
             }
           }),
         );
-        return readTree(dir);
+        return readTree(dir, this.damaged, this.description);
       } catch (err) {
         lastErr = err;
         if (attempt < this.maxAttempts && this.retryDelayMs > 0) {
@@ -546,6 +572,7 @@ export class GcsConfigBackend implements ConfigBackend {
 
   async write(record: ConfigRecord): Promise<void> {
     checkAgentId(record.agentId);
+    refuseDamaged(this.damaged, record.agentId);
     const token = await this.tokenFn();
     const versionKey = `${this.prefix}${record.agentId}/${record.version}.json`;
     const currentKey = `${this.prefix}${record.agentId}/current.json`;
@@ -596,15 +623,16 @@ export class GcsConfigBackend implements ConfigBackend {
         throw new Error(`GCS config delete failed (${delRes.status})`);
       }
     }
+    this.damaged.delete(agentId);
   }
 }
 
 /** `FACTORY_CONFIG_STORE_URI`: `s3://bucket/prefix`, `gs://bucket/prefix`, `gcs://bucket/prefix`, `file:///path` or a plain path. Unset: `fallbackDir`. */
-export function configBackendFromEnv(uri: string | undefined, fallbackDir: string, cli?: AwsCli, s3Reader?: S3ObjectReader, cacheFile?: string): ConfigBackend {
+export function configBackendFromEnv(uri: string | undefined, fallbackDir: string, cli?: AwsCli, s3Reader?: S3ObjectReader, cacheFile?: string, gcs?: GcsConfigBackendOptions): ConfigBackend {
   const u = uri?.trim();
   if (!u) return new FileConfigBackend(fallbackDir);
   if (u.startsWith('s3://')) return new S3ConfigBackend(u, cli, cacheFile ? { cacheFile } : undefined, s3Reader);
-  if (u.startsWith('gs://') || u.startsWith('gcs://')) return new GcsConfigBackend(u);
+  if (u.startsWith('gs://') || u.startsWith('gcs://')) return new GcsConfigBackend(u, gcs);
   if (u.startsWith('file://')) return new FileConfigBackend(u.slice('file://'.length));
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) throw new Error(`FACTORY_CONFIG_STORE_URI must be s3://, gs://, gcs://, file:// or a path, got ${u}`);
   return new FileConfigBackend(u);

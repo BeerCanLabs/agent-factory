@@ -74,8 +74,11 @@ def handoff_tools(factory: Factory, allowed: list[str]) -> list[Tool]:
         if not summary:
             log.append({"agent": agent, "ok": False, "error": "empty"})
             return json.dumps({"ok": False, "error": "empty", "message": "the summary is empty"})
+        if len(summary) > MAX_SUMMARY:
+            log.append({"agent": agent, "ok": False, "error": "summary_too_long"})
+            return json.dumps({"ok": False, "error": "summary_too_long", "max": MAX_SUMMARY, "message": f"the summary is {len(summary)} characters; the limit is {MAX_SUMMARY}. Nothing was handed over."})
         try:
-            out = factory.handoff(agent, summary[:MAX_SUMMARY])
+            out = factory.handoff(agent, summary)
         except FactoryError as err:
             return _refused(log, agent, err)
         log.append({"agent": agent, "ok": bool(out.get("ok"))})

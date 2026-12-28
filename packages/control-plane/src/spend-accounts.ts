@@ -11,8 +11,7 @@
  * with spend not yet reported. The `budget-update` run itself is not charged to the plan: `spent_usd` is what the
  * runs woken on the plan cost. Every model call is still charged to its agent as before; this only adds the per-plan sum.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { SYSTEM, activeRun, createRun, deliverToMailbox, isTerminal, laneOf, runsSideBySide, type Run } from '@beercanlabs/factory-property-manager';
 import type { FactoryState } from './app.js';
 
@@ -31,18 +30,28 @@ type Doc = { accounts: Record<string, Account>; runs: Record<string, string> };
 
 export class SpendAccountStore {
   private doc: Doc = { accounts: {}, runs: {} };
-  constructor(private readonly file?: string) {
-    if (!file) return;
-    try {
-      const raw = JSON.parse(readFileSync(file, 'utf8')) as Doc;
-      if (raw && typeof raw.accounts === 'object' && typeof raw.runs === 'object') this.doc = raw;
-    } catch {
-      this.doc = { accounts: {}, runs: {} };
-    }
+  private readonly file?: StateFile<Doc>;
+  constructor(path?: string) {
+    if (!path) return;
+    this.file = new StateFile<Doc>(path, {
+      sync: false,
+      parse: (raw) => {
+        const d = raw as Doc | null;
+        if (!d?.accounts || typeof d.accounts !== 'object' || !d.runs || typeof d.runs !== 'object') throw new Error('it has no accounts and runs');
+        return d;
+      },
+    });
+    this.doc = this.file.read() ?? this.doc;
+  }
+
+  /** R2: throws when the accounts are damaged. Asked before a run starts that would be charged to one. */
+  assertWritable(): void {
+    this.file?.assertWritable();
   }
 
   /** Charges `runId` to `owner`'s account for `plan`. */
   bind(runId: string, plan: string, owner: string): void {
+    this.assertWritable();
     const key = accountKey(owner, plan);
     this.doc.accounts[key] ??= { owner, plan, spentUsd: 0, reportedUsd: 0, updatedAt: new Date().toISOString() };
     this.doc.runs[runId] = key;
@@ -73,6 +82,7 @@ export class SpendAccountStore {
   charge(key: string, usd: number, stepUsd: number): boolean {
     const a = this.doc.accounts[key];
     if (!a || !(usd > 0)) return false;
+    this.assertWritable();
     const before = Math.floor(a.spentUsd / stepUsd);
     a.spentUsd = Math.round((a.spentUsd + usd) * 1e6) / 1e6;
     a.updatedAt = new Date().toISOString();
@@ -84,17 +94,14 @@ export class SpendAccountStore {
   takeReport(key: string): number | undefined {
     const a = this.doc.accounts[key];
     if (!a || a.spentUsd <= a.reportedUsd) return undefined;
+    this.assertWritable();
     a.reportedUsd = a.spentUsd;
     this.save();
     return a.spentUsd;
   }
 
   private save(): void {
-    if (!this.file) return;
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.doc), 'utf8');
-    renameSync(tmp, this.file);
+    this.file?.write(this.doc);
   }
 }
 
@@ -112,6 +119,7 @@ export function accountForWake(
   requested: unknown,
 ): { plan: string; owner: string } | { error: string; status: 400 | 403 } | undefined {
   const inherited = storeOf(state).accountOf(waker.parentRunId ?? waker.runId);
+  if (inherited || requested) storeOf(state).assertWritable();
   if (requested === undefined || requested === null) return inherited;
   if (typeof requested !== 'string' || !PLAN_ACCOUNT.test(requested)) return { error: 'spendAccount must be plan:<owner>/<repo>#<pr>', status: 400 };
   if (inherited && inherited.owner !== waker.agentId) {

@@ -136,6 +136,8 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/smoke.ts',
       'packages/control-plane/src/console-dm.ts',
       'packages/control-plane/src/conversation-handoff.ts',
+      'packages/control-plane/src/wake-key.ts',
+      'packages/control-plane/src/turn-limits.ts',
       'packages/control-plane/src/addons.ts',
     ],
   },
@@ -317,6 +319,7 @@ export const SPLIT_FILES: readonly string[] = [
 /** Entry points that wire the members together; they belong to no one member. */
 export const COMPOSITION_ROOT_FILES: readonly string[] = [
   'packages/control-plane/src/index.ts',
+  'packages/control-plane/src/standby.ts',
   'packages/gatekeeper/src/index.ts',
 ];
 

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { MemoryDocBackend, isDamagedDocument, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { identify, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { validateGroupMappings, type GroupMapping } from './idp-group-mappings.js';
 import { lockoutProblem, untestedProvider } from './idp-admin.js';
@@ -108,7 +108,12 @@ export class IdpConfigStore {
 
   static async open(backend: VersionedDocBackend<IdpConfigDoc> = new MemoryDocBackend()): Promise<IdpConfigStore> {
     const s = new IdpConfigStore(backend);
-    const snap = await backend.loadLatest();
+    // R2: damaged beyond its previous copy, no sign-in provider is offered and none can be set until it is repaired.
+    const snap = await backend.loadLatest().catch((err) => {
+      if (!isDamagedDocument(err)) throw err;
+      console.error(`[state] sign-in providers cannot be read (${(err as Error).message}); none is offered until it is repaired`);
+      return undefined;
+    });
     if (snap) {
       const v = validateIdpConfig(snap.data);
       if (v.ok) {

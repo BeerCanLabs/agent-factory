@@ -742,6 +742,10 @@ Runs that were blocked on the budget continue once the agent is back within its 
 - **When the day or month budget window rolls over,** nothing fires. To deliver the wakes then, write the agent's budget (the same value works), or they go out at the next control-plane start.
 - **The fleet `paused` state** (`fleet.state.set`) is separate. An agent's RESUME does not change it, and the ops skill refuses a wake that arrives while the fleet is paused.
 
+**Stopping a helper.** A run stops a helper run it started with its own run token: `POST /api/v1/runs/:id/subagents/runs/:helperRunId/cancel`, the `cancel_subagent_run` tool on `/mcp/run`, or the shared runtime's built-in `cancel_helper` tool, which an agent has when its policy lists `subagents`. A helper that already ended is left as it ended. Any other run is refused with `403 not_your_helper_run`.
+
+**Longest message.** A message to an agent and a helper's task may each be up to 200,000 characters and reach the model whole. Anything longer is refused with `413` and the limit. The factory never shortens it.
+
 > **RESUME only lifts a pause or an isolation.** From any other state it returns `409 agent_not_paused` and changes nothing. To clear `ERROR`, or to restart a built-in agent, use reset (`/reset <agent>`). A valid RESUME also starts the agent's next queued run.
 
 ---

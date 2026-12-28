@@ -49,6 +49,7 @@ const CODES: Record<string, Plain> = {
   cross_origin: { sentence: 'The request came from another site and was refused.', nextStep: 'Reload the console and try again.' },
   invalid_json: { sentence: 'The factory could not read the request.', nextStep: 'Reload the page and try again.' },
   invalid_request: { sentence: 'The factory could not accept this request.', nextStep: 'Check what you entered and try again.' },
+  message_too_long: { sentence: 'That message is longer than 200,000 characters.', nextStep: 'Send it in smaller parts.' },
   invalid_field: { sentence: 'Something you entered is not valid.', nextStep: 'Check what you entered and try again.' },
   method_not_allowed: { sentence: "The factory doesn't support this action.", nextStep: 'Reload the console; it may be out of date.' },
   github_unavailable: { sentence: "The factory couldn't reach GitHub.", nextStep: 'Try again in a minute.' },

@@ -19,6 +19,14 @@ describe('the shared runtime', () => {
   it('RT6 says a turn is under way until it ends', () => runtimeTests('test_turn_heartbeat'));
   it('RT8 runs together only the tools a manifest marks', () => runtimeTests('test_parallel_tools'));
 
+  it('a turn is delivered whole or refused with the limit, which is one number in the runtime and the factory (GAP-543, GAP-544)', () => {
+    runtimeTests('test_helpers');
+    const runtimeLimit = read('runtimes/agent-runtime/runtime/loop.py').match(/^MAX_USER_CHARS = (\d+)$/m)?.[1];
+    const factoryLimit = read('packages/control-plane/src/turn-limits.ts').match(/MAX_TURN_CHARS = ([\d_]+);/)?.[1].replaceAll('_', '');
+    assert.ok(runtimeLimit);
+    assert.equal(runtimeLimit, factoryLimit);
+  });
+
   it('RT5 nothing that changes each turn is part of the system prompt', () => {
     const loop = read('runtimes/agent-runtime/runtime/loop.py');
     const prompt = loop.slice(loop.indexOf('def system_prompt('), loop.indexOf('_APPROVED_STATUSES'));

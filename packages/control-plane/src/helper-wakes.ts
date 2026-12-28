@@ -13,8 +13,7 @@
  * back already `FAILED` with no `startedAt` (`runtime.start` threw, #495) is `failed_to_start:<runId>`: final, never
  * `woken`, and not owed, because no event says the runtime can start tasks again. One ledger row per attempt.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { createRun, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
 import type { FactoryState } from './app.js';
 
@@ -36,14 +35,22 @@ const KEEP_MAX = 5000;
 /** The helper runs the factory owes (or owed) a wake, by helper run id. On disk when given a file, else in memory. */
 export class HelperWakeLog {
   private readonly entries = new Map<string, Entry>();
-  constructor(private readonly file?: string) {
-    if (!file) return;
-    try {
-      const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Entry>;
-      for (const [id, e] of Object.entries(saved)) if (e && typeof e.parentAgentId === 'string' && typeof e.status === 'string') this.entries.set(id, e);
-    } catch {
-      /* none yet, or unreadable: start empty */
-    }
+  private readonly file?: StateFile<Record<string, Entry>>;
+  constructor(path?: string) {
+    if (!path) return;
+    this.file = new StateFile<Record<string, Entry>>(path, {
+      sync: false,
+      parse: (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not a list of helper runs');
+        return raw as Record<string, Entry>;
+      },
+    });
+    for (const [id, e] of Object.entries(this.file.read() ?? {})) if (e && typeof e.parentAgentId === 'string' && typeof e.status === 'string') this.entries.set(id, e);
+  }
+
+  /** R2: throws when the log is damaged. Asked before a helper starts, so none starts whose end would go unnoticed. */
+  assertWritable(): void {
+    this.file?.assertWritable();
   }
 
   get(helperRunId: string): Entry | undefined {
@@ -58,6 +65,7 @@ export class HelperWakeLog {
   /** Notes a started helper; an entry already there (it may have ended first) is kept. */
   note(helperRunId: string, e: Omit<Entry, 'status' | 'at'>): void {
     if (this.entries.has(helperRunId)) return;
+    this.assertWritable();
     this.entries.set(helperRunId, { ...e, status: 'pending', at: Date.now() });
     this.save();
   }
@@ -66,6 +74,7 @@ export class HelperWakeLog {
   claim(helperRunId: string, e: Omit<Entry, 'status' | 'at'>, recovering = false): boolean {
     const cur = this.entries.get(helperRunId);
     if (cur && cur.status !== 'pending' && cur.status !== 'owed' && !(recovering && cur.status === 'waking')) return false;
+    this.assertWritable();
     this.entries.set(helperRunId, { ...e, status: 'waking', at: Date.now() });
     this.save();
     return true;
@@ -74,6 +83,7 @@ export class HelperWakeLog {
   settle(helperRunId: string, outcome: { wokenRunId: string } | { refused: string }): void {
     const cur = this.entries.get(helperRunId);
     if (!cur) return;
+    this.assertWritable();
     const status = 'wokenRunId' in outcome ? 'woken' : OWED.has(outcome.refused) ? 'owed' : 'refused';
     this.entries.set(helperRunId, { ...cur, ...outcome, status, at: Date.now() });
     this.save();
@@ -86,11 +96,7 @@ export class HelperWakeLog {
       if (this.entries.size <= KEEP_MAX) break;
       if (v.status === 'woken' || v.status === 'refused') this.entries.delete(k);
     }
-    if (!this.file) return;
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.entries)));
-    renameSync(tmp, this.file);
+    this.file?.write(Object.fromEntries(this.entries));
   }
 }
 

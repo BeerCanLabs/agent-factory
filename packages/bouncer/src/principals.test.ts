@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign as rsaSign } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -442,12 +442,33 @@ describe('PrincipalStore & multi-email canonical principals (S1 #350)', () => {
         rmSync(missingCurrentDir, { recursive: true, force: true });
       }
 
-      // Tampering with the COMMITTED snapshot (8.json) triggers sha256 mismatch -> open/reload throws and marks store unhealthy (R8)
+      // A COMMITTED snapshot (8.json) that does not match its hash: the version before it is served, the file is kept and
+      // changes are refused (R2). Nothing the changed file says is served.
       const snap8 = JSON.parse(readFileSync(join(dir, '8.json'), 'utf8'));
       snap8.data.principals[0].emails.push('forged@example.com');
-      writeFileSync(join(dir, '8.json'), JSON.stringify(snap8));
+      const text8 = JSON.stringify(snap8);
+      writeFileSync(join(dir, '8.json'), text8);
+      const errors = mock.method(console, 'error', () => {});
+      try {
+        const previous = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir));
+        assert.equal(previous.findByEmail('forged@example.com'), undefined);
+        assert.ok(previous.findByEmail('committed6@example.com'));
+        await assert.rejects(() => previous.addEmail('user:dale', 'more@example.com', 'user:dale'), /changes are refused/);
+        assert.equal(previous.healthy, true, 'what is served is unchanged by a refused change');
+        assert.equal(previous.findByEmail('more@example.com'), undefined);
+        assert.equal(readFileSync(join(dir, '8.json'), 'utf8'), text8);
+        assert.equal(existsSync(join(dir, '9.json')), false);
+        assert.match(String(errors.mock.calls[0].arguments[0]), /sha256 mismatch/);
+      } finally {
+        errors.mock.restore();
+      }
 
+      // With no previous copy it fails closed (R8), unless the caller asks to start unhealthy and serve nothing.
+      rmSync(join(dir, 'current.json.prev'));
       await assert.rejects(() => PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir)), /sha256 mismatch/);
+      const closed = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir), { startDamaged: true });
+      assert.equal(closed.healthy, false);
+      assert.throws(() => closed.findByEmail('dale@sackrider.org'), PrincipalStoreUnavailableError);
       await assert.rejects(() => store2.reload(), /sha256 mismatch/);
       assert.equal(store2.healthy, false);
       assert.throws(() => store2.get('user:dale'), PrincipalStoreUnavailableError);
