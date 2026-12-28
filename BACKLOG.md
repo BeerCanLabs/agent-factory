@@ -106,3 +106,14 @@
 
 
 
+
+## Blue/Green Updates for the Whole Factory
+*   **Feature:** Install a new version of every factory service beside the running one, check it, then move traffic to it, and move back at once if a check fails.
+*   **Context:** The control plane gets a standby that loads its state before it takes over (LG1, TSK-716). The gatekeepers, the console and the agent runtime are still replaced in place.
+*   **Open questions:** how the single-writer ledger (LG1) is handed over between the two versions, and how agents running on the old version finish.
+*   **Status:** Queued on backlog (the user's decision, 2026-12-28).
+
+## Streamed Replies
+*   **Feature:** A person sees an answer appear as it is written.
+*   **Context:** The gateway reads from the model provider as a stream but gives the agent one complete, checked answer. Showing text early means the checks for leaked tool calls, footnotes and a failed model must work on a partial answer.
+*   **Status:** Queued on backlog (the user's decision, 2026-12-28).
