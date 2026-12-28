@@ -111,6 +111,13 @@ const control: ControlClient = {
     if (!res.ok) throw new Error(`control plane subscription window ${res.status}`);
     return (await res.json()) as { opened?: boolean; closed?: boolean; granted?: boolean; window?: LimitWindowView };
   },
+  // S1: a gated secret for one approved request.
+  async checkoutSecret(req) {
+    const res = await call('POST', '/api/v1/gatekeeper-egress/keymaster/checkout', req);
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (res.ok && typeof body.secretName === 'string' && typeof body.value === 'string' && typeof body.expiresAt === 'string') return { ok: true, secretName: body.secretName, value: body.value, expiresAt: body.expiresAt };
+    return { ok: false, status: res.ok ? 502 : res.status, error: typeof body.error === 'string' ? body.error : `control_plane_${res.status}` };
+  },
   // #334: the agent's GitHub App installation key; any failure means the route's own credential is used.
   async githubAppToken(req) {
     const res = await call('POST', '/api/v1/gatekeeper-egress/github-app/token', req);
