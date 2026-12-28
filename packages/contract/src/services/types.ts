@@ -60,6 +60,8 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/gatekeeper/src/egress/credential-cache.ts',
       'packages/gatekeeper/src/egress/dial.ts',
       'packages/gatekeeper/src/egress/echo-guard.ts',
+      'packages/gatekeeper/src/egress/holds.ts',
+      'packages/gatekeeper/src/egress/ledger-queue.ts',
       'packages/gatekeeper/src/egress/gcp-billing.ts',
       'packages/gatekeeper/src/egress/gatekeeper-egress.ts',
       'packages/gatekeeper/src/egress/grounding.ts',

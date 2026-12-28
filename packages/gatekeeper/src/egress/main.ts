@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { publicRunTokenVerifier, runTokenAlgFromEnv, runTokenVerifierFromEnv } from '@beercanlabs/factory-auth';
+import { runTokenVerifierFromEnv } from '@beercanlabs/factory-auth';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { createGatekeeperEgress, egressDrain, type ControlClient, type LimitWindowView, type Route, type SubscriptionCapView } from './gatekeeper-egress.js';
 import type { Price } from '@beercanlabs/factory-budget';
@@ -110,6 +110,13 @@ const control: ControlClient = {
     const res = await call('PUT', `/api/v1/gatekeeper-egress/subscription-windows/${encodeURIComponent(connection)}`, rest);
     if (!res.ok) throw new Error(`control plane subscription window ${res.status}`);
     return (await res.json()) as { opened?: boolean; closed?: boolean; granted?: boolean; window?: LimitWindowView };
+  },
+  // S1: a gated secret for one approved request.
+  async checkoutSecret(req) {
+    const res = await call('POST', '/api/v1/gatekeeper-egress/keymaster/checkout', req);
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (res.ok && typeof body.secretName === 'string' && typeof body.value === 'string' && typeof body.expiresAt === 'string') return { ok: true, secretName: body.secretName, value: body.value, expiresAt: body.expiresAt };
+    return { ok: false, status: res.ok ? 502 : res.status, error: typeof body.error === 'string' ? body.error : `control_plane_${res.status}` };
   },
   // #334: the agent's GitHub App installation key; any failure means the route's own credential is used.
   async githubAppToken(req) {
@@ -235,11 +242,9 @@ const server = createGatekeeperEgress({
   factoryBrowserUrls: [process.env.FACTORY_CONSOLE_BASE_URL, process.env.FACTORY_LOGIN_BASE_URL].filter((url): url is string => Boolean(url && url.trim())),
   routes: config.routes ?? [],
   prices: config.prices ?? {},
-  // A2, S1: the kind FACTORY_RUN_TOKEN_ALG names is the only one accepted. With ES256 this process holds the public key
-  // only, so it can tell whose token it is and never make one.
-  runTokens: runTokenAlgFromEnv() === 'ES256'
-    ? publicRunTokenVerifier(FACTORY_URL, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(LOOKUP_MS) }))
-    : runTokenVerifierFromEnv(FACTORY_URL),
+  // A2, S1: one kind of run token, chosen by FACTORY_RUN_TOKEN_ALG as on the control plane. With ES256 this process holds
+  // only the public key, so it can tell whose token it is and never make one.
+  runTokens: runTokenVerifierFromEnv(FACTORY_URL),
   control,
   providers: providersFromEnv(),
   controlTunnel: {

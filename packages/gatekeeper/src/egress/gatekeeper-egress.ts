@@ -4,7 +4,7 @@ import net from 'node:net';
 import stream from 'node:stream';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { RunTokenVerifier } from '../run-token/index.js';
-import { canonicalizeRouteRequest, checkHold, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
+import { canonicalizeRouteRequest, checkHold, gatedSecretOf, shownHeaders, type SecretCheckout, type SecretCheckoutOutcome, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
@@ -115,6 +115,8 @@ export type RunContext = {
   addons?: RunAddon[];
   /** Changes whenever a credential this agent may use is replaced, revoked or removed (K3). Absent: kept ones expire by time. */
   credentialGeneration?: number | string;
+  /** The secrets the agent declares as gated (for a helper, its parent's): each is used only for one approved request (S1). */
+  gatedSecrets?: string[];
   /** Every action the agent's adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
   grantedActions?: DeclaredAction[];
   run: { runId: string; agentId: string; state: string; live: boolean; model?: string };
@@ -184,6 +186,8 @@ export type ControlClient = {
   consumeApproval(approvalId: string): Promise<boolean>;
   /** E9: hold a request for review, or find the hold for the identical request. Absent: held routes refuse every hold. */
   holdRequest?(req: HoldRequest): Promise<HoldOutcome>;
+  /** S1: a gated secret's value for one approved request; it uses up the approval. Absent: gated secrets cannot be used. */
+  checkoutSecret?(req: SecretCheckout): Promise<SecretCheckoutOutcome>;
   /** Keymaster access token for a live run's agent connection (§6.11). */
   connectionToken?(req: { runId: string; agentId: string; connection: string; scopes?: string[] }): Promise<ConnectionTokenResult>;
   /**
@@ -1308,6 +1312,20 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return name;
   }
 
+  /** Every name a route's credential may be read under, in order. */
+  function credentialNames(route: Route, ctx?: RunContext): string[] {
+    if (!route.credential) return [];
+    const name = credentialSecretName(route, ctx);
+    return [
+      name,
+      name.toLowerCase(),
+      name.toLowerCase().replace(/_/g, '-'),
+      // A per-agent secret ({agent}_X) falls back to the shared X. Never to another route's secret: that would
+      // send one service's credential to a different upstream.
+      ...(route.credential.fallback === false ? [] : [route.credential.secret.replace(/\$\{agent\}|\{agent\}[_-]?/gi, '')]),
+    ];
+  }
+
   function evictCredential(route: Route, ctx?: RunContext) {
     if (!route.credential) return;
     const name = credentialSecretName(route, ctx);
@@ -1317,18 +1335,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   async function credential(route: Route, ctx?: RunContext): Promise<string | undefined> {
     if (!route.credential) return undefined;
+    // S1: a gated secret comes only from its checkout, for one approved request.
+    if (gatedSecretOf(credentialNames(route, ctx), ctx?.gatedSecrets)) return undefined;
     const name = credentialSecretName(route, ctx);
     const value = await credCache.get(name, async () => {
-      const { credential: declared } = route as { credential: NonNullable<Route['credential']> };
-      const candidates = [
-        name,
-        name.toLowerCase(),
-        name.toLowerCase().replace(/_/g, '-'),
-        // A per-agent secret ({agent}_X) falls back to the shared X. Never to another route's secret: that would
-        // send one service's credential to a different upstream.
-        ...(declared.fallback === false ? [] : [declared.secret.replace(/\$\{agent\}|\{agent\}[_-]?/gi, '')]),
-      ];
-      for (const cand of candidates) {
+      for (const cand of credentialNames(route, ctx)) {
         if (!cand) continue;
         const bound = await bindSecrets([cand], opts.providers);
         if (bound.ok && bound.env[cand]) {
@@ -1338,7 +1349,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       return undefined;
     });
-    if (!value) return undefined;
+    return value ? formatCredential(route, value) : undefined;
+  }
+
+  function formatCredential(route: Route & { credential?: Route['credential'] }, value: string): string {
+    if (!route.credential) return value;
     // Signing encodings need the JSON secret intact; `{}` in the body must not be treated as a format placeholder.
     if (route.credential.encoding === 'aws-sigv4' || route.credential.encoding === 'gcp-sa-jwt') return value;
     const formatted = (route.credential.format ?? '{}').replace('{}', value);
@@ -2980,14 +2995,23 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   /**
    * E9: hold a request made in a person's name, or release the identical request once it is approved. Returns true when
-   * it answered the request itself (held, refused); false means approved and consumed: forward it now.
+   * it answered the request itself (held, refused); false means approved and consumed: forward it now. With `gated`, the
+   * request is also shown with the secret it needs and where it goes, and the released secret is left in `gated.value` (S1).
    */
-  async function holdOrRelease(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer): Promise<boolean> {
+  async function holdOrRelease(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer, gated?: { secret: string; destination: string; value?: string }): Promise<boolean> {
     const method = (req.method ?? 'GET').toUpperCase();
-    if (!opts.control.holdRequest) return deny(res, ctx, route, 503, 'hold_unavailable'), true;
+    if (!opts.control.holdRequest || (gated && !opts.control.checkoutSecret)) return deny(res, ctx, route, 503, 'hold_unavailable'), true;
     const described = describeHeldRequest({ method, path: rest, headers: req.headers, raw });
     if (!described.ok) return deny(res, ctx, route, 413, 'held_request_too_large', { limit: described.limit }), true;
-    const { argsSha256, request } = described;
+    let { argsSha256, request }: Pick<HoldRequest, 'argsSha256' | 'request'> = described;
+    if (gated) {
+      const own = route.credential?.header?.toLowerCase();
+      const headers = shownHeaders(req.headers, (k) => STRIP.has(k) || k === own);
+      request = { ...request, headers, gatedSecret: gated.secret, destination: gated.destination };
+      argsSha256 = payloadHash({ method, path: rest, headers, body: raw.toString('base64'), gatedSecret: gated.secret, destination: gated.destination });
+      // Only what is shown goes along.
+      req.headers = { accept: '*/*', ...headers, 'user-agent': 'agent-factory' };
+    }
     let held: HoldOutcome;
     try {
       held = await opts.control.holdRequest({
@@ -2999,6 +3023,21 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     } catch (err) {
       console.error(`[gatekeeper-egress] hold ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
       return deny(res, ctx, route, 503, 'hold_unavailable'), true;
+    }
+    if (gated && held.gatedSecret !== gated.secret) return deny(res, ctx, route, 503, 'gated_secret_not_shown'), true;
+    if (held.state === 'approved' && gated) {
+      let lease: SecretCheckoutOutcome;
+      try {
+        lease = await opts.control.checkoutSecret!({ runId: ctx.run.runId, approvalId: held.approvalId, gatedSecret: gated.secret, turnId: randomUUID(), proofHash: argsSha256 });
+      } catch (err) {
+        console.error(`[gatekeeper-egress] checkout for ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+        lease = { ok: false, status: 503, error: 'checkout_unavailable' };
+      }
+      if (!lease.ok) return deny(res, ctx, route, lease.status, lease.error, { approvalId: held.approvalId }), true;
+      if (lease.secretName !== gated.secret || !lease.value || !(Date.parse(lease.expiresAt) > Date.now())) return deny(res, ctx, route, 503, 'checkout_unusable', { approvalId: held.approvalId }), true;
+      gated.value = lease.value;
+      ledger(ctx, route, { type: 'action', action: 'GATED_SECRET_USED', gatedSecret: gated.secret, approvalId: held.approvalId, payloadSha256: argsSha256 });
+      return false;
     }
     if (held.state === 'approved') {
       if (!(await opts.control.consumeApproval(held.approvalId))) return deny(res, ctx, route, 409, 'approval_already_used', { approvalId: held.approvalId }), true;
@@ -3105,6 +3144,27 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // A 401 here is the add-on refusing the agent. No stored credential failed, so it is not RUNTIME_AUTH_FAILURE.
     ledger(ctx, route, { type: 'action', action: 'EGRESS', ...what, ...(answered !== undefined ? { status: answered } : {}), ...(status !== answered ? { reason: status === 504 ? 'upstream_timeout' : status === 499 ? 'caller_left' : 'upstream_unreachable' } : {}) });
     if (answered !== undefined && answered >= 200 && answered < 300 && isReadMethod(req.method)) replies.sawDataRead(ctx.run.runId);
+  }
+
+  /** The gated values in use, by how many requests: each is known for masking and echo checks only while one is under way. */
+  const gatedInUse = new Map<string, number>();
+
+  /** S1: sends one approved request with its gated secret, once. The value is forgotten as soon as the request ends. */
+  async function sendWithGatedSecret(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer, value: string | undefined) {
+    if (!value) return deny(res, ctx, route, 503, 'credential_unbound');
+    const users = gatedInUse.get(value);
+    // A value that was already known for another reason stays known.
+    if (users !== undefined || !secretValues.has(value)) gatedInUse.set(value, (users ?? 0) + 1);
+    secretValues.add(value);
+    try {
+      const status = await forward(req, res, route, rest, raw, formatCredential(route, value));
+      if (status >= 200 && status < 300 && isReadMethod(req.method)) replies.sawDataRead(ctx.run.runId);
+      ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });
+    } finally {
+      const left = (gatedInUse.get(value) ?? 0) - 1;
+      if (left > 0) gatedInUse.set(value, left);
+      else if (gatedInUse.delete(value)) secretValues.delete(value);
+    }
   }
 
   async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer) {
@@ -3611,6 +3671,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           return deny(res, ctx, route, 422, 'message_too_long', { field: 'content', limit: route.maxContentChars, length: content.length });
         }
       }
+      // S1: a gated secret is added to one approved request on an ordinary route, and nowhere else.
+      const gatedName = gatedSecretOf(credentialNames(route, ctx), ctx.gatedSecrets);
+      if (gatedName && (route.kind !== 'http' || route.connection || !route.upstream || isAwsSigV4(route.credential?.encoding) || isGcpSaJwt(route.credential?.encoding))) {
+        return deny(res, ctx, route, 403, 'gated_secret_not_supported');
+      }
+      let gated: { secret: string; destination: string; value?: string } | undefined;
       // Model routes report their start once the model is known (handleLlm, handleModels).
       if (route.kind !== 'llm' && route.kind !== 'models') call?.start();
       if (route.kind === 'llm' || route.kind === 'models') {
@@ -3646,6 +3712,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!target.ok) return deny(res, ctx, route, 400, 'bad_path');
         holdSuffixCandidates = target.canonical.suffixCandidates;
         holdMalformedPath = target.canonical.malformed;
+        if (gatedName) gated = { secret: gatedName, destination: target.dest.origin + target.dest.pathname };
       }
       // E11, first step: on a route whose adopted skills declare actions, other writes are recorded, and refused once the
       // owner has turned that on.
@@ -3663,7 +3730,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         ledger(ctx, route, { type: 'action', action: 'EGRESS_UNDECLARED_ACTION', ...what });
       }
       if (
-        checkHold({
+        (gated || checkHold({
           hold: route.hold,
           skillActions: ctx.skillHolds,
           route: route.id,
@@ -3672,9 +3739,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           restliMethod: namesRestliMethod(req.headers),
           ...(holdSuffixCandidates !== undefined ? { suffixCandidates: holdSuffixCandidates } : {}),
           ...(holdMalformedPath !== undefined ? { malformedPath: holdMalformedPath } : {}),
-        }).held &&
-        (await holdOrRelease(req, res, ctx, route, rest, raw))
+        }).held) &&
+        (await holdOrRelease(req, res, ctx, route, rest, raw, gated))
       ) return;
+      if (gated) return await sendWithGatedSecret(req, res, ctx, route, rest, raw, gated.value);
       // Agent-authored Buzz room posts act as `agent:<id>` under its own `npub`, not impersonating a human under E9.
       if (route.kind === 'buzz') {
         return await handleBuzzRoute({

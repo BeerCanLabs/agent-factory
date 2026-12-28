@@ -357,3 +357,19 @@ export type ToolApprovalDecision = { approvalRequired: boolean };
 export function checkToolApproval(req: ToolApprovalCheck): ToolApprovalDecision {
   return { approvalRequired: req.requireApproval?.includes(req.tool) ?? false };
 }
+
+/** S1: the gated secret among the names a route's credential may be read under, or undefined. Spelling (`-`, case) does not hide one. */
+export function gatedSecretOf(names: readonly string[], gated: readonly string[] | undefined): string | undefined {
+  const plain = (s: string) => s.toUpperCase().replace(/-/g, '_');
+  const wanted = new Set(names.filter(Boolean).map(plain));
+  return gated?.find((g) => wanted.has(plain(g)));
+}
+
+/** Request headers that say how a request is carried, not what it does. A request sent with a gated secret goes without them. */
+const CARRIAGE_HEADERS = new Set(['user-agent', 'accept-language', 'traceparent', 'tracestate', 'baggage', 'x-request-id', 'sec-fetch-mode', 'cache-control', 'pragma']);
+
+/** S1: the headers an approver is shown, and the only ones of the agent's that are sent, with a gated secret. `never` are not forwarded at all. */
+export function shownHeaders(headers: Record<string, string | string[] | undefined>, never: (name: string) => boolean): Record<string, string> {
+  const shown = Object.entries(headers).filter(([k, v]) => v !== undefined && !never(k) && !CARRIAGE_HEADERS.has(k));
+  return Object.fromEntries(shown.map(([k, v]): [string, string] => [k, Array.isArray(v) ? v.join(', ') : String(v)]).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
