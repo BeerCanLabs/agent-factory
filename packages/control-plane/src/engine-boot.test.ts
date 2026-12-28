@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FileLedger } from '@beercanlabs/factory-ledger';
+import { FileMailboxStore } from '@beercanlabs/factory-property-manager';
 
 const ENTRY = fileURLToPath(new URL('./index.ts', import.meta.url));
 const AGENTS = fileURLToPath(new URL('../test-fixtures/agents', import.meta.url));
@@ -352,6 +353,23 @@ describe('settings read at start', () => {
         assert.equal(await b.listening, false);
         assert.match(b.log(), says);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('AM7 unread messages across a restart', () => {
+  it('a message kept from before the restart wakes its agent, once', async () => {
+    const dir = tempDir();
+    try {
+      new FileMailboxStore(join(dir, 'mailboxes')).save({ agentId: 'echo-agent', messages: [{ id: 'm1', timestamp: new Date().toISOString(), payload: { content: 'kept' } }], seen: [] });
+      const b = await boot(dir, { ECHO_WEBHOOK_SECRET: randomUUID() });
+      assert.equal(await b.listening, true, b.log());
+      await b.stop();
+      const runs = readdirSync(join(dir, 'runs')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, 'runs', n), 'utf8')) as Record<string, any>).filter((r) => r.agentId === 'echo-agent');
+      assert.equal(runs.length, 1);
+      assert.match(JSON.stringify(runs[0].input), /kept/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

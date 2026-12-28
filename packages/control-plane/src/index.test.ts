@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
-import { pullMind, pushMind } from '@beercanlabs/factory-hydrate';
+import { openMind } from '@beercanlabs/factory-hydrate';
 import { loadCatalog } from '@beercanlabs/factory-registrar';
 import { createFactoryServer, FactoryState, handleMcp } from './app.js';
 import { checkCallbackUrl, checkHealth, deliverCallback, FileRunStore, MemoryRunStore, noopRuntime, reconcileRuns, RunTokens, type Run, type Runtime } from '@beercanlabs/factory-property-manager';
@@ -1058,15 +1058,16 @@ describe('restart reconciliation', () => {
 });
 
 describe('hydrate through runtime store', () => {
-  it('survives a kill of ephemeral disk', () => {
+  it('survives a kill of ephemeral disk', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rt-'));
     const store = { root: join(root, 'obj') };
     const dest = join(root, 'ephem');
     mkdirSync(dest, { recursive: true });
+    const mind = await openMind(store, 'echo-agent', dest);
     writeFileSync(join(dest, 'note.md'), 'x');
-    pushMind(store, 'echo-agent', dest);
+    await mind.save();
     rmSync(dest, { recursive: true, force: true });
-    pullMind(store, 'echo-agent', dest);
+    await openMind(store, 'echo-agent', dest);
     assert.equal(readFileSync(join(dest, 'note.md'), 'utf8'), 'x');
     rmSync(root, { recursive: true });
   });

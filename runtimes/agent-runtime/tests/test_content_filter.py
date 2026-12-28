@@ -12,6 +12,9 @@ from runtime import loop  # noqa: E402
 from runtime.factory import Factory  # noqa: E402
 from runtime.mind import SET_ASIDE_NOTE, open_mind  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_runtime import said  # noqa: E402
+
 BLOCKED = "Sorry, the model cannot answer this request."
 
 
@@ -38,6 +41,7 @@ class Stub:
         self.seen: list[list[dict]] = []
 
     def complete(self, messages, tools=None):
+        messages = said(messages)
         self.seen.append([dict(m) for m in messages])
         return self.answer(messages)
 

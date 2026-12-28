@@ -18,6 +18,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
 
+from .window import fetch_limit, first_shown
+
 try:
     from .ephemeral import format_turn_content
 except ImportError:
@@ -442,19 +444,12 @@ def load_task_whiteboard(
 
     rows = conn.execute(
         "SELECT role, content, timestamp FROM workspace_turns WHERE project_id = ? AND task_id = ? ORDER BY id DESC LIMIT ?",
-        (project_id, task_id, max_messages),
+        (project_id, task_id, fetch_limit(max_messages)),
     ).fetchall()
 
-    kept: list[dict] = []
-    size = 0
-    for role, content, timestamp in rows:
-        formatted = format_turn_content(role, content, timestamp)
-        size += len(formatted)
-        if kept and size > max_chars:
-            break
-        kept.append({"role": role, "content": formatted})
-
-    history = list(reversed(kept))
+    recent = [{"role": role, "content": format_turn_content(role, content, timestamp)} for role, content, timestamp in rows]  # newest first
+    start = first_shown(total_turns, [len(m["content"]) for m in recent], max_messages, max_chars)
+    history = list(reversed(recent[: total_turns - start]))
     shown_count = len(history)
 
     banner = None

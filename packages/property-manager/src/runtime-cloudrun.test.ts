@@ -296,3 +296,34 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     }
   });
 });
+
+describe('RT6 a Cloud Run start refused for quota is tried again', () => {
+  const agent = { id: 'a', provider: 'gcp' } as unknown as Parameters<ReturnType<typeof cloudRunRuntime>['start']>[0];
+  const start = (answers: Array<string | Error>) => {
+    let n = 0;
+    const rt = cloudRunRuntime({
+      projectId: 'p', region: 'r', jobMap: {}, startRetryWindowMs: 60, startRetryDelayMs: 10,
+      api: {
+        runJob: async () => {
+          const a = answers[Math.min(n++, answers.length - 1)];
+          if (a instanceof Error) throw a;
+          return { executionName: a };
+        },
+        cancelExecution: async () => undefined,
+        getExecution: async () => null,
+      },
+    });
+    return { go: () => rt.start(agent, {}, { runId: 'x', runEnv: {} }), tries: () => n };
+  };
+
+  it('RT6 retries only an answer that says nothing was started, for a limited time', async () => {
+    const quota = new Error('Cloud Run runJob(j) failed (429): quota');
+    const ok = start([quota, quota, 'exec-1']);
+    assert.equal((await ok.go()).handle, 'exec-1');
+    assert.equal(ok.tries(), 3);
+    await assert.rejects(start([quota]).go(), /429/);
+    const unclear = start([new Error('Cloud Run runJob(j) failed (503): unavailable'), 'exec-2']);
+    await assert.rejects(unclear.go(), /503/);
+    assert.equal(unclear.tries(), 1, 'it may have started: a second try could start two');
+  });
+});

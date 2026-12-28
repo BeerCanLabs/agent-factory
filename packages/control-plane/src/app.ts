@@ -64,7 +64,7 @@ import {
   type SkillSource,
   type GroupStore,
 } from '@beercanlabs/factory-registrar';
-import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
@@ -473,6 +473,10 @@ export type FactoryState = {
   ledgerSink?: CheckpointSink;
   /** In-memory mailboxes for running tasks to receive follow-up messages while warm. */
   mailboxes?: Map<string, MailboxQueue>;
+  /** AM7: where accepted messages are kept until a run confirms them. */
+  mailboxStore?: MailboxStore;
+  /** Runs whose memory conflict is in the ledger already. */
+  memoryConflicts?: Set<string>;
   /** AM2: console turns awaiting a reply, by turn id: which agent was asked and who asked. */
   consoleTurns?: Map<string, ConsoleTurn>;
   /** AM2 (#769): conversations that were ever a group (key agent|channel|channelId), so a direct DM that gained a third person stays a group. */
@@ -2518,7 +2522,7 @@ async function handOff(
       factoryTurn: true,
     });
     if (out.status >= 300) return { status: out.status, body: out.body as Record<string, unknown> };
-    const woke = out.body as { runId: string; trigger?: string };
+    const woke = out.body as { runId: string; trigger?: string; state?: string; error?: string };
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: agent.id,
@@ -2530,7 +2534,9 @@ async function handOff(
       actor,
       content: payload,
     });
-    return { status: 202, body: { ok: true, woke: true, runId: woke.runId } };
+    // RT6: the sender is told that nobody will answer. The platform's own error text stays on the run.
+    const notStarted = woke.state === 'FAILED' && woke.error?.startsWith('start failed');
+    return { status: 202, body: { ok: true, woke: true, runId: woke.runId, ...(notStarted ? { state: 'FAILED', error: 'start failed' } : {}) } };
   }
   await state.runtime.deliver(agent, payload);
   deliverToMailbox(state, agent.id, payload);
@@ -5002,6 +5008,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const hb = await readJson(req);
       const rssMb = typeof hb.rssMb === 'number' && Number.isFinite(hb.rssMb) ? hb.rssMb : undefined;
       state.runs.update(run.runId, { lastHeartbeatAt: new Date().toISOString(), ...(rssMb !== undefined ? { rssMb } : {}) });
+      // RT4: what only the container can say about its start.
+      noteStartStages(state, run.runId, hb.stages);
+      // AM6: another run saved this memory first. Both copies are kept; one row per run says so.
+      if (hb.mindConflict === true && !(state.memoryConflicts ??= new Set()).has(run.runId)) {
+        state.memoryConflicts.add(run.runId);
+        state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, type: 'action', action: 'MEMORY_SAVE_CONFLICT', actor: SYSTEM.runtime });
+      }
       // Background work (Dale, 2026-12-09): a run doing work beside its chat stays open past its idle window, bounded by
       // the operator's run cap (scheduleTimeout) and BUSY_RUN_MAX_MS. A new message still goes to its mailbox.
       const age = run.startedAt ? Date.now() - Date.parse(run.startedAt) : 0;
@@ -5109,14 +5122,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       void markRunReady(state, run.runId);
       // Polling is not activity: refreshing the timeout here let a looping agent keep itself alive forever.
       // Only a delivered conversation turn extends the idle window (see the conversation handler).
-      if (!state.mailboxes) state.mailboxes = new Map();
-      let queue = state.mailboxes.get(run.agentId);
-      if (!queue) {
-        queue = { messages: [], waiters: [] };
-        state.mailboxes.set(run.agentId, queue);
-      }
-      if (queue.messages.length > 0) {
-        const nextMsg = queue.messages.shift();
+      // AM7: asking for the next message confirms the ones this run was given before.
+      const nextMsg = nextFromMailbox(state, run);
+      const queue = state.mailboxes!.get(run.agentId)!;
+      if (nextMsg) {
         json(res, 200, { ok: true, message: nextMsg });
         return;
       }
@@ -5141,8 +5150,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const timer = setTimeout(() => {
         if (resolved) return;
         resolved = true;
-        const idx = queue!.waiters.indexOf(waiter);
-        if (idx !== -1) queue!.waiters.splice(idx, 1);
+        const idx = queue.waiters.indexOf(waiter);
+        if (idx !== -1) queue.waiters.splice(idx, 1);
         json(res, 200, { ok: true, message: null });
       }, timeout);
       queue.waiters.push(waiter);
@@ -5150,8 +5159,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         if (!resolved) {
           resolved = true;
           clearTimeout(timer);
-          const idx = queue!.waiters.indexOf(waiter);
-          if (idx !== -1) queue!.waiters.splice(idx, 1);
+          const idx = queue.waiters.indexOf(waiter);
+          if (idx !== -1) queue.waiters.splice(idx, 1);
         }
       });
       return;
@@ -5743,7 +5752,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const waitSeconds = typeof rawBody?.waitSeconds === 'number' && Number.isFinite(rawBody.waitSeconds)
       ? Math.max(0, Math.min(25, rawBody.waitSeconds))
       : 0;
-    if (waitSeconds > 0 && handed.status < 300) {
+    if (waitSeconds > 0 && handed.status < 300 && handed.body.state !== 'FAILED') {
       const start = Date.now();
       const maxMs = waitSeconds * 1000;
       while (Date.now() - start < maxMs) {
