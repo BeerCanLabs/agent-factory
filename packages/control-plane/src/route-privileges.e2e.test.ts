@@ -95,6 +95,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/ledger', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/ledger/verify', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/auth/legacy-credentials', privilege: 'ledger.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/egress/undeclared-actions', privilege: 'policy.set', role: 'admin' },
   { method: 'GET', path: '/api/v1/models', privilege: 'models.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/models/probe', privilege: 'models.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/metrics', privilege: 'metrics.read', role: 'viewer' },

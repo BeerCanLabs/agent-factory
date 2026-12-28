@@ -3673,6 +3673,22 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "list_undeclared_actions",
+    method: "GET",
+    pattern: "/api/v1/egress/undeclared-actions",
+    summary: "What agents tried that nobody declared",
+    description: "The actions agents tried at connected systems that no skill or cartridge of theirs declares (E11), from the ledger: agent, system, method and the shape of the path, how often, when last, and whether each was refused or only recorded. Paths hold no id, name or query.",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "policy.set",
+    querySchema: jsonSchema.object({
+      agent: jsonSchema.string({ description: "Only this agent" }),
+      days: jsonSchema.integer({ description: "How many days back, 1 to 7 (default 7)", minimum: 1, maximum: 7 }),
+    }),
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "set_agent_owners",
     method: "PUT",
     pattern: "/api/v1/agents/:id/owners",

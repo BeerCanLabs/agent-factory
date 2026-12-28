@@ -126,6 +126,7 @@ import { handleSkillBuilder } from './skill-builder.js';
 import { handleSetupAction } from './setup-action.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { handleAddons, type AddonRecord } from './addons.js';
+import { handleUndeclaredActions } from './undeclared-actions.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
@@ -4397,6 +4398,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleSubagents(state, req, res, path)) return;
   if (await handleAddons(state, req, res, path)) return;
   if (await handleAddonAssertion(state, req, res, path)) return;
+  if (await handleUndeclaredActions(state, req, res, path)) return;
   if (await handleConvertAgent(state, req, res, path)) return;
   if (await handleRuntimeRoutes(state, req, res, path)) return;
   if (await handleAgentBundle(state, req, res, path)) return;

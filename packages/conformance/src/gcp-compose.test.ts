@@ -211,6 +211,19 @@ describe('E3 the gatekeeper-egress is given time to write its last rows (GAP-472
   });
 });
 
+describe('E11 every landing zone refuses undeclared actions unless told not to (GAP-070)', () => {
+  it('the setting is on by default and reaches the gatekeeper-egress', () => {
+    for (const zone of ['aws', 'gcp']) {
+      const variable = read(`landing-zones/${zone}/variables.tf`).match(/variable "enforce_declared_actions" \{[\s\S]*?\n\}/)?.[0] ?? '';
+      assert.match(variable, /type\s*=\s*bool\n\s*default\s*=\s*true/, zone);
+    }
+    assert.match(read('landing-zones/aws/ecs.tf'), /name = "FACTORY_ENFORCE_DECLARED_ACTIONS", value = tostring\(var\.enforce_declared_actions\)/);
+    assert.match(read('landing-zones/gcp/egress.tf'), /-e FACTORY_ENFORCE_DECLARED_ACTIONS=\$\{var\.enforce_declared_actions\} /);
+    const compose = read('landing-zones/compose/docker-compose.yml');
+    assert.match(compose.slice(compose.indexOf('\n  gatekeeper-egress:'), compose.indexOf('\n  gatekeeper-ingress:')), /FACTORY_ENFORCE_DECLARED_ACTIONS: \$\{FACTORY_LOCAL_ENFORCE_DECLARED_ACTIONS:-true\}/);
+  });
+});
+
 describe('A2 the control plane counts the proxies in front of it (GAP-523)', () => {
   it('Google Cloud: the load balancer adds two addresses, and Cloudflare in front adds one more', () => {
     assert.match(resource('google_cloud_run_v2_service', 'control_plane'), /name\s*=\s*"FACTORY_TRUSTED_PROXY_COUNT"\s*value\s*=\s*var\.ingress_mode == "cloudflare" \? "3" : "2"/);

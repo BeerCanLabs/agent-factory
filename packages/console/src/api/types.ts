@@ -299,6 +299,18 @@ export interface AgentPolicy {
   secondaryModel?: string;
 }
 
+/** E11: one kind of action an agent tried at a connected service that nobody approved. */
+export interface UndeclaredAction {
+  agentId: string;
+  system: string;
+  method?: string;
+  /** The shape of the path, with ids left out. */
+  path?: string;
+  count: number;
+  lastSeen: string;
+  outcome: 'refused' | 'recorded';
+}
+
 /** A model this factory offers (M3, M5). */
 export interface OfferedModel {
   name: string;

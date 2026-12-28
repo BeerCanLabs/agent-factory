@@ -23,6 +23,7 @@ import { handleBuzzRoute } from './buzz.js';
 import { BudgetHolds, estimateInputTokens, type Hold, type Payer } from './holds.js';
 import { CredentialCache } from './credential-cache.js';
 import { EchoGuard } from './echo-guard.js';
+import { notDeclaredBody } from './action-grants.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import { ADDON_ASSERTION_HEADER } from '@beercanlabs/factory-auth';
 import { addonRoute, isAddonHost } from '@beercanlabs/factory-contract';
@@ -309,7 +310,7 @@ export type GatekeeperEgressOptions = {
   /** How often each open tunnel's run is checked (default 1 s), and how long a tunnel outlives checks that fail (default 30 s). */
   tunnelCheckMs?: number;
   tunnelGraceMs?: number;
-  /** E11, first step: refuse an undeclared write on a route whose skills declare actions. Off: it is only recorded. */
+  /** E11: refuse an undeclared action. On unless it is exactly false, when it is only recorded. */
   enforceDeclaredActions?: boolean;
   /** Tests only: accept factory systems with an http upstream (production systems must be https). */
   allowHttpSystems?: boolean;
@@ -3714,17 +3715,17 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         holdMalformedPath = target.canonical.malformed;
         if (gatedName) gated = { secret: gatedName, destination: target.dest.origin + target.dest.pathname };
       }
-      // E11, first step: on a route whose adopted skills declare actions, other writes are recorded, and refused once the
-      // owner has turned that on.
+      // E11: on a route whose adopted skills declare actions, any other write is refused, or only recorded when the operator
+      // has turned enforcement off.
       if (
         route.kind === 'http' &&
         !isDeclaredAction({ actions: ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])], route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath })
       ) {
         const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest, ctx.grantedActions ?? [], route.id) };
-        if (opts.enforceDeclaredActions) {
+        if (opts.enforceDeclaredActions !== false) {
           ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_DECLARED', ...what });
           markOutcome(res, 'denied');
-          return send(res, 403, { error: 'action_not_declared', route: route.id });
+          return send(res, 403, notDeclaredBody(route.id, req.method, rest));
         }
         console.warn(`[gatekeeper-egress] undeclared action by ${ctx.run.agentId} on ${route.id}: ${what.method} ${what.pathShape}`);
         ledger(ctx, route, { type: 'action', action: 'EGRESS_UNDECLARED_ACTION', ...what });

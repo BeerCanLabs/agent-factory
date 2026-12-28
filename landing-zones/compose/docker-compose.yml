@@ -113,6 +113,8 @@ services:
       FACTORY_GATEKEEPER_ADDON_UPSTREAM: http://factory-addon-{name}:{port}
       # E1: private systems agents may reach, by name (host or host:port, comma-separated). Every other private address is refused.
       FACTORY_GATEKEEPER_PRIVATE_HOSTS: ${FACTORY_LOCAL_PRIVATE_HOSTS:-}
+      # E11: an action no skill declares is refused. Only `false` turns this off; then it is recorded and still sent.
+      FACTORY_ENFORCE_DECLARED_ACTIONS: ${FACTORY_LOCAL_ENFORCE_DECLARED_ACTIONS:-true}
       FACTORY_SHUTDOWN_GRACE_MS: 20000
     # Longer than the drain above by more than 10 s, so the last ledger rows are written.
     stop_grace_period: 35s

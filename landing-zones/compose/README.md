@@ -13,6 +13,8 @@ Requires Docker Engine 26+ (volume subpaths). Fill `../docker-secrets.env` with 
 
 **Private systems.** Agents reach a private system (one on your network rather than the internet) only when you name it in `.env`: `FACTORY_LOCAL_PRIVATE_HOSTS=crm.corp.example.com,db.corp.example.com:8443`. The list is empty by default.
 
+**Undeclared actions.** An action at a connected system that no skill of the agent declares is refused. To record such actions and still send them, set `FACTORY_LOCAL_ENFORCE_DECLARED_ACTIONS=false` in `.env`.
+
 **Isolation is by network, not configuration.** Each run is its own container on `factory-agents`, an `internal` Docker network whose only peers are the control plane and the gatekeeper-egress. Nothing on it can reach the internet or a provider directly.
 
 **Trust boundary.** The control plane creates containers through a socket proxy on a network of its own, which only the control plane joins. The proxy exposes the containers, images and volumes APIs, and every container it creates is unprivileged, read-only, capability-free, and memory/PID limited. Creating containers on a single host is still root-equivalent, so treat the control plane host as the trust boundary. Managed runtimes (ECS, Cloud Run, Container Apps) avoid this.

@@ -157,6 +157,29 @@ run "gatekeeper_egress_knows_the_addon_address" {
   }
 }
 
+# E11 (GAP-070): an undeclared action is refused unless the operator turns that off.
+run "undeclared_actions_are_refused_by_default" {
+  command = plan
+
+  assert {
+    condition     = [for e in jsondecode(aws_ecs_task_definition.gatekeeper_egress[0].container_definitions)[0].environment : e.value if e.name == "FACTORY_ENFORCE_DECLARED_ACTIONS"] == ["true"]
+    error_message = "the gatekeeper-egress refuses undeclared actions by default"
+  }
+}
+
+run "refusing_undeclared_actions_can_be_turned_off" {
+  command = plan
+
+  variables {
+    enforce_declared_actions = false
+  }
+
+  assert {
+    condition     = [for e in jsondecode(aws_ecs_task_definition.gatekeeper_egress[0].container_definitions)[0].environment : e.value if e.name == "FACTORY_ENFORCE_DECLARED_ACTIONS"] == ["false"]
+    error_message = "enforce_declared_actions = false reaches the gatekeeper-egress"
+  }
+}
+
 run "tfvars_systems_import_still_imported" {
   command = plan
 

@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import type net from 'node:net';
 import { RunTokens } from '@beercanlabs/factory-auth';
-import type { SkillActionHoldRule } from '@beercanlabs/factory-bouncer';
+import { matchSkillActionPath, type SkillActionHoldRule } from '@beercanlabs/factory-bouncer';
+import { enforcesDeclaredActions } from './action-grants.js';
 import { createGatekeeperEgress, type ControlClient, type RunContext } from './gatekeeper-egress.js';
 
 const tokens = new RunTokens('declared-test-run-token-key-0123456789a');
@@ -29,6 +30,7 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
   const gks: http.Server[] = [];
   let recordOnly = 0;
   let enforcing = 0;
+  let unset = 0;
   let seq = 0;
   const control: ControlClient = {
     async runContext(id) { return id === ctx.run.runId ? structuredClone(ctx) : null; },
@@ -44,13 +46,14 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
       r.end('{}');
     });
     const u = `http://127.0.0.1:${await listen(upstream)}`;
-    const make = async (enforceDeclaredActions: boolean) => {
+    const make = async (enforceDeclaredActions?: boolean) => {
       const gk = createGatekeeperEgress({ routes: ['microsoft-graph', 'google-gmail', 'plain'].map((id) => ({ id, kind: 'http' as const, upstream: u })), prices: {}, runTokens: tokens, control, providers: [], contextTtlMs: 0, enforceDeclaredActions });
       gks.push(gk);
       return listen(gk);
     };
     recordOnly = await make(false);
     enforcing = await make(true);
+    unset = await make();
   });
   after(() => {
     for (const s of [...gks, upstream]) {
@@ -110,7 +113,9 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
     const g = '/microsoft-graph/v1.0/me';
     for (const [p, m] of [[`${g}/events`, 'POST'], [`${g}/messages/1`, 'DELETE'], [`${g}/messages/1`, 'PATCH'], [`${g}/Messages`, 'POST'], [`${g}/messages/%zz`, 'POST']]) {
       const r = await send(enforcing, p, m);
-      assert.deepEqual([r.status, JSON.parse(r.text).error], [403, 'action_not_declared'], `${m} ${p}`);
+      const body = JSON.parse(r.text);
+      assert.deepEqual([r.status, body.error, body.action], [403, 'action_not_declared', `${m} ${p.replace('/microsoft-graph', '')}`]);
+      assert.match(body.message, /skill\.yaml/, 'it says where the action must be declared');
     }
     assert.equal(seen, 0);
     assert.equal(rows.filter((r) => r.action === 'EGRESS_DENIED_ACTION_NOT_DECLARED').length, 5);
@@ -120,6 +125,29 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
     ctx.skillHolds = actionsOf('hotmail');
     assert.equal((await send(enforcing, `${g}/messages/1/send`)).status, 202, 'a held action is declared, and still held');
     assert.equal((await send(enforcing, `${g}/Messages/1/SEND`)).status, 202, 'in any letter case');
+  });
+  it('E11 is on when nothing is said, and only `false` turns it off', async () => {
+    ctx.grantedActions = grantedOf('hotmail');
+    assert.equal((await send(unset, '/microsoft-graph/v1.0/me/events?$filter=private')).status, 403);
+    assert.ok(!JSON.stringify(rows).includes('private'));
+    assert.deepEqual([undefined, '', 'true', 'flase', '0', 'off', ' FALSE ', 'false'].map(enforcesDeclaredActions), [true, true, true, true, true, true, false, false]);
+  });
+  it('every request the bundled connectors make is one their skill declares', async () => {
+    // As the connectors' own clients call them (connectors/*/skill/*.py).
+    const calls: Record<string, Array<[string, string, string]>> = {
+      gmail: [
+        ['google-gmail', 'GET', '/gmail/v1/users/me/threads'], ['google-gmail', 'GET', '/gmail/v1/users/me/threads/18c'],
+        ['google-gmail', 'GET', '/gmail/v1/users/me/messages/18c/attachments/ANGj'], ['google-gmail', 'POST', '/gmail/v1/users/me/drafts'],
+        ['google-calendar', 'GET', '/users/me/calendarList'], ['google-calendar', 'GET', '/calendars/primary/events'],
+      ],
+      hotmail: [['microsoft-graph', 'GET', '/v1.0/me/messages'], ['microsoft-graph', 'POST', '/v1.0/me/messages'], ['microsoft-graph', 'POST', '/v1.0/me/sendMail']],
+      discord: [['discord', 'POST', '/channels/1/messages']],
+      'tavily-search': [['tavily', 'POST', '/search'], ['tavily', 'POST', '/extract']],
+    };
+    for (const [connector, list] of Object.entries(calls)) {
+      const actions = actionsOf(connector);
+      for (const [route, method, path] of list) assert.ok(actions.some((a) => a.route === route && a.method === method && matchSkillActionPath(a.path, path)), `${connector}: ${method} ${path}`);
+    }
   });
   it('until the control plane sends the declared actions, nothing is judged', async () => {
     assert.equal((await send(enforcing, '/microsoft-graph/v1.0/me/events')).status, 200);

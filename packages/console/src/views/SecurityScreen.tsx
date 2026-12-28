@@ -4,12 +4,13 @@ import { NoAccess } from '../components/NoAccess.js';
 import { KeysView } from './KeysView.js';
 import { SignInProvidersView } from './SignInProvidersView.js';
 import { LegacyCredentialsView } from './LegacyCredentialsView.js';
+import { UndeclaredActionsView } from './UndeclaredActionsView.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { SECURITY_TABS, type SecurityTab } from '../copy/screen-routes.js';
 
-/** The Security tabs this person can open: Sign-in methods is an admin's, Old sign-in methods needs the activity log. */
+/** The Security tabs this person can open: Sign-in methods and Actions not approved are an admin's, Old sign-in methods needs the activity log. */
 export function securityTabsFor(isAdmin: boolean, readsLedger: boolean): ReadonlyArray<{ id: SecurityTab; label: string }> {
-  return SECURITY_TABS.filter((t) => (t.id === 'sign-in' ? isAdmin : t.id === 'old-sign-in' ? readsLedger : true));
+  return SECURITY_TABS.filter((t) => (t.id === 'sign-in' || t.id === 'not-approved' ? isAdmin : t.id === 'old-sign-in' ? readsLedger : true));
 }
 
 /** The tab Security opens on when none is named: the first one this person can open. */
@@ -18,7 +19,8 @@ export function defaultSecurityTab(isAdmin: boolean, readsLedger: boolean): Secu
 }
 
 /**
- * Slice 4 (TSK-528, decision 2): Security, with tabs Sign-in methods, Sessions, API keys and Old sign-in methods. Everyone
+ * Slice 4 (TSK-528, decision 2): Security, with tabs Sign-in methods, Sessions, API keys, Old sign-in methods and Actions not
+ * approved (E11). Everyone
  * sees it; each tab keeps who could open the screen it replaces. Sessions is the console's one session list: an admin
  * opening it from a person on People sees that person's sessions.
  */
@@ -58,6 +60,7 @@ export const SecurityScreen: React.FC<{
       )}
       {active === 'api-keys' && <KeysView part="api-keys" />}
       {active === 'old-sign-in' && (readsLedger ? <LegacyCredentialsView /> : <NoAccess role="viewer" />)}
+      {active === 'not-approved' && (isAdmin ? <UndeclaredActionsView /> : <NoAccess role="admin" />)}
     </div>
   );
 };

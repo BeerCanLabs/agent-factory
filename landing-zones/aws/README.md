@@ -110,6 +110,7 @@ A deploy is the same kind of outage: the old task stops before the new one start
 ### Private systems, client addresses and agent images
 
 - **Private systems.** Agents reach a private host only if you name it in `gatekeeper_private_hosts` (`host` or `host:port`) and their policy allows it. **When you upgrade, list the private hosts your agents use**, or they stop reaching them.
+- **Undeclared actions.** An action at a connected system that no skill of the agent declares is refused (`enforce_declared_actions`, on by default). `false` records such actions and still sends them.
 - **Client addresses.** Limits count by the address our own proxies report. The module works out how many there are: 2 behind Cloudflare's proxy and the load balancer, otherwise 1.
 - **Agent image tags** in `factory-dynamic-agents` cannot be moved once published. Deploy the control plane from the same release together with this setting: an older one fails when it rebuilds an existing tag.
 
