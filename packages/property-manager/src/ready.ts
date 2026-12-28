@@ -12,7 +12,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { StateFile } from '@beercanlabs/factory-ledger';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
-import { agentStanding, bindAgentSecrets, secretGeneration, START_ALLOWANCE_MS, SYSTEM, type PropertyManagerState } from './lifecycle.js';
+import { agentStanding, bindAgentSecrets, hasWorkspace, secretGeneration, START_ALLOWANCE_MS, SYSTEM, type PropertyManagerState } from './lifecycle.js';
 import type { Run } from './runs.js';
 
 export type ReadyKind = 'warm' | 'pool';
@@ -338,6 +338,8 @@ export class ReadyContainers {
   private refusal(agent: AgentRecord): string | undefined {
     if (!this.supported) return 'NOT_SUPPORTED';
     if (agent.ephemeral) return 'TURNED_OFF';
+    // RT10: its runs need a container with the workspace, which a waiting one does not have.
+    if (hasWorkspace(this.state, agent)) return 'HAS_WORKSPACE';
     if (agent.state === 'PAUSED' || agent.state === 'ISOLATED') return agent.state;
     if (!['SLEEPING', 'IDLE', 'WORKING', 'ERROR'].includes(agent.state) || this.opts.isDeploying?.(agent.id)) return 'NOT_RUNNING';
     if (agentStanding(this.state, agent)?.inGoodStanding === false) return 'OUT_OF_BUDGET';

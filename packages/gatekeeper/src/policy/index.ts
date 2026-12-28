@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { actionGrantsIssue, addonGrantsIssue, agentTeamsIssue, evaluatePolicyEnvBudget, type ActionGrants, type AddonGrants } from '@beercanlabs/factory-contract';
+import { actionGrantsIssue, addonGrantsIssue, agentTeamsIssue, ciJobsIssue, evaluatePolicyEnvBudget, workspaceIssue, type ActionGrants, type AddonGrants, type CiJob, type WorkspaceSetting } from '@beercanlabs/factory-contract';
 import { MODEL_WORK_KINDS, type ModelsByWork } from '@beercanlabs/factory-executive';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
 import { StateDir } from '@beercanlabs/factory-ledger';
@@ -56,6 +56,10 @@ export type AgentPolicy = {
   alwaysWarm?: boolean;
   /** RT9: the teams this agent serves. A job for a team uses only that team's memory. Admin-set, per agent only; none by default. */
   teams?: string[];
+  /** RT10: the repositories and package sites of this agent's workspace. Admin-set, per agent only; none by default. */
+  workspace?: WorkspaceSetting;
+  /** RT10: the CI jobs this agent may start. Admin-set, per agent only; none by default. */
+  ciJobs?: CiJob[];
 };
 
 /**
@@ -180,7 +184,7 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'modelsByWork', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'actionGrants', 'riskyOps', 'env', 'addons', 'alwaysWarm', 'teams']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'modelsByWork', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'actionGrants', 'riskyOps', 'env', 'addons', 'alwaysWarm', 'teams', 'workspace', 'ciJobs']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (((r.routes as string[] | undefined) ?? []).some((id) => id === 'addons' || id.startsWith('addon:'))) return { ok: false, error: 'an add-on is granted in addons, by action, not in routes' };
@@ -196,6 +200,16 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
   if (r.teams !== undefined) {
     const bad = agentTeamsIssue(r.teams);
     if (bad) return { ok: false, error: bad };
+  }
+  if (r.ciJobs !== undefined) {
+    const bad = ciJobsIssue(r.ciJobs);
+    if (bad) return { ok: false, error: bad };
+  }
+  if (r.workspace !== undefined) {
+    const bad = workspaceIssue(r.workspace);
+    if (bad) return { ok: false, error: bad };
+    const site = ((r.workspace as WorkspaceSetting).packageSites ?? []).find((h) => !parseHostGrant(h));
+    if (site !== undefined) return { ok: false, error: `workspace.packageSites: ${JSON.stringify(site.slice(0, 80))} is not a valid host name` };
   }
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
   if (r.hosts !== undefined && !isStringArray(r.hosts)) return { ok: false, error: 'hosts must be an array of hostnames' };

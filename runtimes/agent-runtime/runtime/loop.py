@@ -29,6 +29,7 @@ from runtime.skills import DATA_CATEGORIES, Tool, load_skills, log_tool_error, p
 from runtime.handoff import HANDBACK_TOOL_NAME, handoff_agents_of, handoff_note, handoff_tools, handed_to_us
 from runtime.wake import wake_agents_of, wake_tools
 from runtime.helpers import helper_tools, helpers_of
+from runtime.workspace import WORKSPACE_MAX_ROUNDS, workspace_tools
 from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
 MAX_ROUNDS = 6
@@ -978,6 +979,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     classifications: list[dict] = []
     turn_handoffs: list[dict] = []
     rounds = max_rounds or MAX_ROUNDS
+    if any(name.startswith("workspace_") and name in server_names for name in tools):
+        rounds = max(rounds, WORKSPACE_MAX_ROUNDS)
     if client_names or frame is not None:
         rounds = max(0, min(rounds, client_tools.MAX_TURN_ROUNDS - rounds_used))
     # The model provider's safety filter blocked the answer. When the turn's first request carried earlier turns, one of
@@ -1284,6 +1287,7 @@ def main(factory: Factory | None = None) -> int:
     relayed += handoff_tools(factory, handoff_agents_of(config))
     relayed += ops_tools(factory, delegated_ops_of(config))
     relayed += preferred_dm_tools(factory, mind.archetype)
+    relayed += workspace_tools()
     if isinstance(mind, PersonalAssistant):
         relayed += privacy_tools(factory)
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed} | {HANDOFF_TOOL_NAME} | set(background.TOOL_NAMES)

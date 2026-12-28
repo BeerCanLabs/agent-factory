@@ -14,6 +14,8 @@ export type RunContext = {
   memoryPrefix?: string;
   /** RT9: other runs of this agent may be live, so this run's files are kept apart from theirs. */
   sideBySide?: boolean;
+  /** RT10: this run has a workspace: its image is the workspace image, and it gets a workspace's size. */
+  workspace?: boolean;
   /** True once the run no longer wants its compute (cancelled, reset, or the agent paused or isolated). A runtime that waits
    * between attempts checks it so a long start cannot outlive the decision to stop. */
   abandoned?: () => boolean;
@@ -308,6 +310,12 @@ export class IdentityStatusUnavailableError extends Error {
   }
 }
 
+/** The runtime image skills are layered on. `workspace` (RT10): it is the one with a workspace, built from the same commit, so its tag differs. */
+export type RuntimeBase = { image: string; commit: string; workspace?: boolean };
+
+/** What the Landlord says about the compute it registers. */
+export type ComputeOptions = { workspace?: boolean };
+
 /**
  * Provider-specific infrastructure provisioning for the /deploy lifecycle.
  * The kernel dispatches through this interface; implementations live in
@@ -330,7 +338,7 @@ export type DeployProvider = {
    * without it cannot run such an agent, and the factory refuses to deploy one rather than deploy it without its skills.
    * Throws AdmissionRefusedError with the reason when a skill is refused. Returns the image URI.
    */
-  buildSkillsImage?(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[], opts?: BuildOptions): Promise<string>;
+  buildSkillsImage?(agentId: string, base: RuntimeBase, skills: BuildSkill[], opts?: BuildOptions): Promise<string>;
   /** Provision IAM / roles / service accounts for the agent. GAP-263: it reaches only `memoryPrefix`, which it must own. */
   provisionIdentity(agentId: string, secrets: string[], opts?: { memoryPrefix?: string }): Promise<{ identity: string; executionIdentity?: string }>;
   /** KPF F6 (#607): optional cloud identity inspection. Absent means 501. Throws IdentityStatusUnavailableError on provider failure. */
@@ -342,10 +350,11 @@ export type DeployProvider = {
   ): Promise<{ outcome: 'updated' | 'no-role' | 'mismatch' | 'not-narrowed'; revoked: string[]; detail?: string }>;
   listIdentities?(): Promise<string[]>;
   retireIdentity?(agentId: string): Promise<{ revoked: string[] }>;
+  /** `opts.workspace` (RT10): the image has a workspace, so the compute gets a workspace's size. */
   /** Register the agent's compute definition (ECS task def, Cloud Run job, etc.). */
   /** `memoryPrefix`: the agent's mind prefix; the runtime must hand it to the shim (MEMORY_STORE_URI + MEMORY_PREFIX). */
   /** `launchEnv`: non-secret environment the Landlord names at launch (SK4: where the skills manifest is). */
-  registerCompute(agentId: string, imageUri: string, secrets: string[], identity: string, executionIdentity?: string, memoryPrefix?: string, launchEnv?: Record<string, string>): Promise<void>;
+  registerCompute(agentId: string, imageUri: string, secrets: string[], identity: string, executionIdentity?: string, memoryPrefix?: string, launchEnv?: Record<string, string>, opts?: ComputeOptions): Promise<void>;
   /**
    * E1.4 (#295): the shared compute for one helper definition: no secrets and no mind-bucket access. Helper runs start on
    * it (AgentRecord.computeId). A provider without it cannot run helpers, and spawning is refused.

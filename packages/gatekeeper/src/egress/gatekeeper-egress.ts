@@ -26,8 +26,10 @@ import { EchoGuard } from './echo-guard.js';
 import { notByHostBody, notDeclaredBody, notGrantedBody } from './action-grants.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import { ADDON_ASSERTION_HEADER } from '@beercanlabs/factory-auth';
-import { addonRoute, isAddonHost } from '@beercanlabs/factory-contract';
+import { addonRoute, isAddonHost, type CiJob, type WorkspaceSetting } from '@beercanlabs/factory-contract';
 import { addonHeaders, addonTemplateProblem, addonUpstream, matchAddonAction, parseAddonUrl, type RunAddon } from './addon-route.js';
+import { ciCall, download, type CiCall } from './ci-jobs.js';
+import { MAX_PUSH_BYTES, defaultBranchOf, readPush, workspaceCall } from './workspace.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
 export type Route = {
@@ -111,6 +113,10 @@ export type Policy = {
   secondaryModel?: string;
   /** M2 (GAP-552): the approved model the owner chose for scheduled, background or helper work. */
   modelsByWork?: ModelsByWork;
+  /** RT10: the repositories and package sites of the agent's workspace. */
+  workspace?: WorkspaceSetting;
+  /** RT10: the CI jobs the agent may start. */
+  ciJobs?: CiJob[];
 };
 
 export type RunContext = {
@@ -474,7 +480,7 @@ function budgetError(ctx: { budgetOf?: 'parent' }): string {
  * opens one. E5: a model provider's host never gets one, whatever is granted.
  */
 function isHostAllowed(policy: Policy, destHost: string, destPort: number): boolean {
-  return !MODEL_PROVIDER_HOST.test(normalHost(destHost)) && hostGranted(policy.hosts, destHost, destPort);
+  return !MODEL_PROVIDER_HOST.test(normalHost(destHost)) && (hostGranted(policy.hosts, destHost, destPort) || hostGranted(policy.workspace?.packageSites, destHost, destPort));
 }
 
 /**
@@ -1441,6 +1447,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return githubAppHosts[host] === 'api' && rest.split('?')[0].replace(/\/+$/, '') === '/graphql';
   }
 
+  /** Whether a route leads to GitHub's REST API or to its git service. */
+  function githubKindOf(route: Route): 'api' | 'git' | undefined {
+    return route.upstream && URL.canParse(route.upstream) ? githubAppHosts[new URL(route.upstream).hostname.toLowerCase()] : undefined;
+  }
+
   /** #334: the GitHub org (owner) a call on a github.com route is for, or undefined (e.g. `/user`). */
   function githubOrgOf(route: Route, rest: string, graphql?: { req: http.IncomingMessage; raw: Buffer }): string | undefined {
     if (!route.upstream || route.connection) return undefined;
@@ -1594,6 +1605,35 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     m?.requests.add(1, { route: route.id, outcome: 'address_not_allowed', agent: ctx.run.agentId });
     ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ADDRESS_NOT_ALLOWED', host: err.host, reason: err.reason });
     send(res, 403, { error: 'address_not_allowed', host: err.host });
+  }
+
+  /** RT10: a CI job's log or output file, fetched from where GitHub keeps it. */
+  async function sendCiResult(res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, call: Extract<CiCall, { kind: 'download' }>, credHeader: string | undefined, cred: string | undefined): Promise<void> {
+    const target = resolveUpstreamTarget(route.upstream!, rest);
+    if (!target.ok) return deny(res, ctx, route, 400, 'bad_path');
+    const gone = new AbortController();
+    const onGone = () => gone.abort();
+    res.once('close', onGone);
+    const got = await download({
+      url: target.dest,
+      headers: { 'user-agent': 'factory', accept: 'application/vnd.github+json', ...(credHeader && cred ? { [credHeader]: cred } : {}) },
+      log: call.log,
+      addressesOf: (url, own) => resolveChecked(url.hostname, own ? reachOf(route, url) : 'public', opts.resolveHost),
+      signal: gone.signal,
+    });
+    res.off('close', onGone);
+    if (!got.ok) return deny(res, ctx, route, got.status, got.error);
+    // S1: an answer that holds a credential is not passed on.
+    if ([...secretValues].some((v) => got.body.includes(v))) {
+      ledger(ctx, route, { type: 'action', action: 'SECRET_ECHO_BLOCKED', host: got.host });
+      return deny(res, ctx, route, 502, 'secret_echo_blocked');
+    }
+    ledger(ctx, route, { type: 'action', action: got.status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS', host: got.host, bytes: got.body.length });
+    if (got.status === 401) evictCredential(route, ctx);
+    if (got.status >= 200 && got.status < 300) replies.sawDataRead(ctx.run.runId);
+    m?.requests.add(1, { route: route.id, outcome: String(got.status) });
+    res.writeHead(got.status, { 'content-type': got.type, 'content-length': String(got.body.length), ...(got.truncated ? { 'x-factory-truncated': '1' } : {}) });
+    res.end(got.body);
   }
 
   /**
@@ -3704,7 +3744,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (ctx.agentState === 'PAUSED') return deny(res, ctx, route, 503, 'paused');
       if (ctx.run.state === 'BLOCKED_UNHEALTHY') return deny(res, ctx, route, 503, 'unhealthy');
       const modelsImplied = route.kind === 'models' && ctx.policySet === true;
-      if (!modelsImplied && !ctx.policy.routes.includes(route.id)) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
+      // RT10: a workspace is held to its approved repositories, whatever else the agent may do; a helper has none.
+      const workspace = ctx.helperOf ? undefined : workspaceCall(ctx.policy.workspace, githubKindOf(route), route.id, req.method, rest);
+      if (workspace && !workspace.ok) return deny(res, ctx, route, 403, workspace.why);
+      if (!modelsImplied && !workspace && !ctx.policy.routes.includes(route.id)) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
       // E12 item 4: a person's roles, applied before the body is read and before any credential is injected.
       const roleAccess = readRoleAccess(ctx.access);
       if (roleAccess.kind === 'unreadable') return deny(res, ctx, route, 503, 'access_unreadable');
@@ -3731,7 +3774,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
       let raw: Buffer;
       try {
-        raw = await readBody(req, limit);
+        raw = await readBody(req, workspace?.push ? Math.max(limit, MAX_PUSH_BYTES) : limit);
       } catch (err) {
         if ((err as { status?: number }).status === 413) return deny(res, ctx, route, 413, 'request_too_large');
         throw err;
@@ -3772,6 +3815,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (gatedName && (route.kind !== 'http' || route.connection || !route.upstream || isAwsSigV4(route.credential?.encoding) || isGcpSaJwt(route.credential?.encoding))) {
         return deny(res, ctx, route, 403, 'gated_secret_not_supported');
       }
+      // RT10: a push is checked just before it is sent, which only an ordinary route does.
+      if (workspace && (route.kind !== 'http' || route.connection || gatedName)) return deny(res, ctx, route, 403, 'workspace_route_not_supported');
+      // RT10: a CI job is started only when an admin approved it. Before any hold, so a person is never asked about another.
+      const sentTo = route.upstream && route.kind === 'http' ? resolveUpstreamTarget(route.upstream, rest) : undefined;
+      if (sentTo && !sentTo.ok) return deny(res, ctx, route, 400, 'bad_path');
+      const ci = sentTo && ciCall(ctx.policy.ciJobs, githubKindOf(route), route.id, req.method, rest, sentTo.dest.pathname, req.headers, raw);
+      if (ci?.kind === 'refused') return deny(res, ctx, route, 403, ci.why);
+      if (ci?.kind === 'start') raw = ci.body;
       let gated: { secret: string; destination: string; value?: string } | undefined;
       // Model routes report their start once the model is known (handleLlm, handleModels).
       if (route.kind !== 'llm' && route.kind !== 'models') call?.start();
@@ -3814,7 +3865,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // for them, a write their skills do not declare is refused. The operator can have both only recorded.
       const asked = { route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath };
       const declared = ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])];
-      if (route.kind === 'http' && !(ctx.actionGrants ? isGrantedAction({ ...asked, actions: ctx.actionGrants }) : isDeclaredAction({ ...asked, actions: declared }))) {
+      // RT10: an admin approved a workspace's calls, for its repositories, with the workspace itself.
+      if (route.kind === 'http' && !workspace && !(ctx.actionGrants ? isGrantedAction({ ...asked, actions: ctx.actionGrants }) : isDeclaredAction({ ...asked, actions: declared }))) {
         const notApproved = ctx.actionGrants !== undefined && isGrantedAction({ ...asked, actions: declared });
         const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest, ctx.grantedActions ?? [], route.id) };
         if (opts.enforceDeclaredActions !== false) {
@@ -3936,7 +3988,20 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       const cred = appCred ?? (await credential(route, ctx));
       if (route.credential && !cred) return deny(res, ctx, route, 503, 'credential_unbound');
+      if (workspace?.push) {
+        const push = readPush(raw, req.headers['content-encoding']);
+        if (!push.ok) return deny(res, ctx, route, 403, 'push_not_allowed', { reason: push.why });
+        if (push.branches.length) {
+          const name = appCred ? 'authorization' : route.credential?.header?.toLowerCase();
+          const upstream = new URL(route.upstream!);
+          const main = await defaultBranchOf(route.upstream!, workspace.repository, name && cred ? { [name]: cred } : {}, await resolveChecked(upstream.hostname, reachOf(route, upstream), opts.resolveHost));
+          if (!main) return deny(res, ctx, route, 503, 'default_branch_unknown');
+          if (push.branches.includes(main)) return deny(res, ctx, route, 403, 'push_not_allowed', { reason: 'default_branch' });
+        }
+      }
+      if (ci?.kind === 'download') return await sendCiResult(res, ctx, route, rest, ci, appCred ? 'authorization' : route.credential?.header?.toLowerCase(), cred);
       const status = await forward(req, res, route, rest, raw, cred, undefined, undefined, appCred ? 'authorization' : undefined);
+      if (ci?.kind === 'start' && status >= 200 && status < 300) ledger(ctx, route, { type: 'action', action: 'CI_JOB_STARTED', repository: ci.job.repository, workflow: ci.job.workflow, ref: ci.job.ref });
       if (app) ledger(ctx, route, { type: 'action', action: 'GITHUB_APP_KEY_USED', org: app.org });
       // AP3.2: a successful read consults the system; a write, or anything on the Discord route, does not.
       if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);

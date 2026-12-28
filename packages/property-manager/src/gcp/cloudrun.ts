@@ -9,6 +9,7 @@ import { toGcpSecretId } from '@beercanlabs/factory-secrets-bind';
 import { RunLogsUnavailableError, type RunLogLine, type RunLogPage } from '../runtime.js';
 import { parseJobMap } from '../runtime-cloudrun.js';
 import { agentContainerSecrets, secretName } from '../aws/gatekeeper-held.js';
+import { workspaceSize } from '../workspace-size.js';
 import { pinnedArImage, type GcpRegistryClient } from './image-digest.js';
 
 type Job = protos.google.cloud.run.v2.IJob;
@@ -62,7 +63,7 @@ export async function registerAgentJob(
   serviceAccountEmail: string,
   memoryPrefix: string = agentId,
   launchEnv: Record<string, string> = {},
-  opts: { client?: Pick<JobsClient, 'createJob' | 'updateJob'>; registry?: GcpRegistryClient } = {},
+  opts: { client?: Pick<JobsClient, 'createJob' | 'updateJob'>; registry?: GcpRegistryClient; workspace?: boolean } = {},
 ): Promise<string> {
   const projectId = process.env.FACTORY_GCP_PROJECT;
   if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
@@ -100,6 +101,8 @@ export async function registerAgentJob(
   const vpcNetwork = process.env.FACTORY_GCP_VPC_NETWORK;
   const agentsSubnet = process.env.FACTORY_GCP_AGENTS_SUBNET;
 
+  const room = opts.workspace ? workspaceSize() : undefined; // RT10
+
   const job: Job = {
     labels: {
       'factory-component': 'agent',
@@ -130,8 +133,8 @@ export async function registerAgentJob(
             name: 'worker',
             resources: {
               limits: {
-                cpu: '1000m',
-                memory: '512Mi',
+                cpu: room ? String(room.cpuUnits / 1024) : '1000m',
+                memory: room ? `${room.memoryMiB}Mi` : '512Mi',
               },
             },
             env: [...baseEnv, ...secretEnv],

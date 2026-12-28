@@ -1,6 +1,7 @@
 import http from 'node:http';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import type { DeployProvider, Runtime, TaskStatus } from './runtime.js';
+import { workspaceSize, type WorkspaceSize } from './workspace-size.js';
 
 export type DockerApi = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
 
@@ -50,6 +51,8 @@ export type DockerRuntimeOptions = {
   /** Create the agent's subpath inside the mind volume before mounting it (Docker requires it to exist). */
   ensureMindPath?: (prefix: string) => void;
   memoryMb?: number;
+  /** RT10: the size of a run with a workspace. */
+  workspaceSize?: WorkspaceSize;
   /** uid:gid agents run as; must own their mind subpath. */
   user?: string;
 };
@@ -88,6 +91,7 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
         MEMORY_PREFIX: prefix,
         ...(mindVolume ? { MEMORY_STORE_DIR: '/store' } : {}),
       };
+      const workspace = ctx.workspace ? (opts.workspaceSize ?? workspaceSize()) : undefined;
       const containerSpec = {
         Image: image,
         Env: Object.entries(env).map(([k, v]) => `${k}=${v}`),
@@ -99,10 +103,14 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
           ReadonlyRootfs: true,
           CapDrop: ['ALL'],
           Init: true,
-          SecurityOpt: ['no-new-privileges:true'],
-          Tmpfs: { '/tmp': 'rw,size=256m' },
-          Memory: (opts.memoryMb ?? 512) * 1024 * 1024,
-          PidsLimit: 256,
+          // RT10: a workspace runs the repository's code as a second user, and the image's one program that steps down to
+          // that user needs its set-user-id bit to count. It has no capability to gain, and the image has no other such file.
+          SecurityOpt: workspace ? [] : ['no-new-privileges:true'],
+          // `exec`: what a build makes there is run by its tests.
+          Tmpfs: { '/tmp': workspace ? `rw,exec,size=${workspace.tmpMiB}m` : 'rw,size=256m' },
+          Memory: (workspace?.memoryMiB ?? opts.memoryMb ?? 512) * 1024 * 1024,
+          ...(workspace ? { NanoCpus: (workspace.cpuUnits / 1024) * 1e9 } : {}),
+          PidsLimit: workspace ? 1024 : 256,
           Mounts: mindVolume
             ? [{ Type: 'volume', Source: mindVolume, Target: `/store/${prefix}`, VolumeOptions: { Subpath: prefix } }]
             : [],

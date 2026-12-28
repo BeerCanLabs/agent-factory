@@ -66,6 +66,7 @@ describe('BR4 the signing stage signs only what it made or expected', () => {
     gatekeeper_egress_image: `${PUB}/factory-gatekeeper-egress@${digest('b')}`,
     gatekeeper_ingress_image: `${PUB}/factory-gatekeeper-ingress@${digest('c')}`,
     console_image: `${PUB}/factory-console@${digest('d')}`,
+    workspace_image: `${PUB}/factory-agent-runtime@${digest('9')}`,
     shared_runtime_image: `${PUB}/factory-agent-runtime:abc1234`,
     shared_runtime_digest: digest('e'),
     shared_runtime_commit: 'f'.repeat(40),

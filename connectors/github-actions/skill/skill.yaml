@@ -1,0 +1,53 @@
+spec: 1
+id: github-actions
+version: 1.0.0
+name: GitHub Actions jobs
+description: Start a CI job an admin approved, and read its result, its log and its output files, through the factory gatekeeper-egress.
+language: python
+entry: github_actions
+dataClass: public
+requires:
+  routes: [github]
+actions:
+  # An admin approves each job in the agent's policy (ciJobs); the gatekeeper-egress starts no other.
+  - id: start_ci_job
+    route: github
+    method: POST
+    path: /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches
+    hold: false
+  - id: list_ci_jobs
+    route: github
+    method: GET
+    path: /repos/{owner}/{repo}/actions/runs
+    hold: false
+  - id: get_ci_job
+    route: github
+    method: GET
+    path: /repos/{owner}/{repo}/actions/runs/{run}
+    hold: false
+  - id: get_ci_job_steps
+    route: github
+    method: GET
+    path: /repos/{owner}/{repo}/actions/runs/{run}/jobs
+    hold: false
+  - id: read_ci_log
+    route: github
+    method: GET
+    path: /repos/{owner}/{repo}/actions/jobs/{job}/logs
+    hold: false
+  - id: list_ci_output
+    route: github
+    method: GET
+    path: /repos/{owner}/{repo}/actions/runs/{run}/artifacts
+    hold: false
+  - id: read_ci_output
+    route: github
+    method: GET
+    path: /repos/{owner}/{repo}/actions/artifacts/{artifact}/zip
+    hold: false
+smoke:
+  action: list_ci_jobs
+  input:
+    repository: owner/name
+    dryRun: true
+  dryRun: true

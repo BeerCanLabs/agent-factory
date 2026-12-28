@@ -11,11 +11,14 @@ declare -A IMAGES=(
   [gatekeeper_ingress_image]="factory-gatekeeper-ingress packages/gatekeeper/ingress.Dockerfile"
   [console_image]="factory-console packages/console/Dockerfile"
   [shared_runtime_image]="factory-agent-runtime runtimes/agent-runtime/Dockerfile"
+  # RT10: the same runtime with a workspace, in the same repository, so what may build on one may build on the other.
+  [workspace_image]="factory-agent-runtime runtimes/workspace/Dockerfile"
 )
 echo '{}' > "$out"
 for key in "${!IMAGES[@]}"; do
   read -r repo dockerfile <<<"${IMAGES[$key]}"
   ref="$reg/$repo:$v"
+  [ "$key" = workspace_image ] && ref="$ref-workspace"
   docker buildx build --platform linux/amd64 -f "$dockerfile" -t "$ref" --push --provenance=false --metadata-file /tmp/meta.json . >/dev/null
   digest="$(jq -r '."containerimage.digest"' /tmp/meta.json)"
   pinned="$reg/$repo@$digest"
