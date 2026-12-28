@@ -91,7 +91,7 @@ function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectSt
       async () => ({
         method,
         headers: signS3({ method, url, headers: o.headers ?? {}, body: o.body ?? '' }, await credentials(), region),
-        ...(o.body ? { body: new Uint8Array(o.body) } : {}),
+        ...(o.body ? { body: o.body as unknown as BodyInit } : {}),
       }),
       what,
       o.signal,
@@ -194,7 +194,7 @@ function gcsStore(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectS
     async put(key, body, o = {}) {
       const cond = o.ifVersion === undefined ? '' : `&ifGenerationMatch=${o.ifVersion === null ? '0' : encodeURIComponent(o.ifVersion)}`;
       const url = `${endpoint}/upload/storage/v1/b/${encodeURIComponent(bucket)}/o?uploadType=media${cond}&name=${encodeURIComponent(full(key))}`;
-      const res = await request(url, async () => ({ method: 'POST', headers: { ...(await auth()), 'Content-Type': 'application/octet-stream' }, body: new Uint8Array(body) }), 'GCS write', o.signal);
+      const res = await request(url, async () => ({ method: 'POST', headers: { ...(await auth()), 'Content-Type': 'application/octet-stream' }, body: body as unknown as BodyInit }), 'GCS write', o.signal);
       if (res.status === 412) throw new VersionConflictError(key);
       if (!res.ok) await refuse(res, 'GCS write');
       const got = (await res.json()) as { generation?: string; md5Hash?: string };

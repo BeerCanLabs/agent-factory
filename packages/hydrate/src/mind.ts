@@ -12,13 +12,13 @@
  *
  * Closed volumes (AM3) are their own objects, saved before the notebook that no longer holds their turns.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as sqlite from 'node:sqlite';
-import { pack, safeName, unpack, type Entry } from './archive.js';
+import { pack, safeName, unpack, type Source } from './archive.js';
 import type { MindStore } from './index.js';
 import { VOLUMES_DIR, VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
 import { VersionConflictError, openObjects, type ObjectStore } from './objects.js';
@@ -77,22 +77,29 @@ async function isDatabase(file: string): Promise<boolean> {
   }
 }
 
-/** A database copied by SQLite itself, whatever is being written to it. Undefined when SQLite cannot copy it. */
-async function databaseCopy(file: string, scratch: string): Promise<Buffer | undefined> {
-  const to = join(scratch, randomUUID());
+/** SQLite's own answer that the file is no database it can read: damaged, or only looking like one. */
+const UNREADABLE = new Set([11, 26]);
+
+/**
+ * A database copied by SQLite itself, whatever is being written to it. False when it is not one SQLite can read: its files
+ * are then kept as they are. Any other failure (a full disk, a lock) is thrown: saving the raw files instead could store a
+ * torn copy over a good one.
+ */
+async function databaseCopy(file: string, to: string): Promise<boolean> {
   let db: sqlite.DatabaseSync | undefined;
   try {
     db = new sqlite.DatabaseSync(file, { readOnly: true });
     db.exec('PRAGMA busy_timeout = 2000');
     // All pages in one step: a copy in several steps starts again each time the agent writes.
     await sqlite.backup(db, to, { rate: -1 });
-    return await readFile(to);
+    return true;
   } catch (err) {
-    console.error(`[mind] ${file.split('/').pop()}: SQLite could not copy it, saving its files as they are: ${err instanceof Error ? err.message : String(err)}`);
-    return undefined;
+    await rm(to, { force: true });
+    if (!UNREADABLE.has(((err as { errcode?: number }).errcode ?? 0) & 0xff)) throw new Error(`SQLite could not copy ${file.split('/').pop()} (busy, or no room): ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`[mind] ${file.split('/').pop()}: SQLite cannot read it, saving its files as they are`);
+    return false;
   } finally {
     db?.close();
-    await rm(to, { force: true });
   }
 }
 
@@ -122,27 +129,27 @@ export class Mind {
   async load(signal?: AbortSignal): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const listing = await this.objects.list('', signal);
-    let entries: Entry[] | undefined;
-    if (listing.has(SNAPSHOT_KEY)) {
-      const got = await this.objects.get(SNAPSHOT_KEY, signal);
-      const all = await unpack(got.body);
-      const meta = JSON.parse(all.find((e) => e.name === META)?.body.toString('utf8') ?? 'null') as Meta | null;
-      if (meta?.format !== 1) throw new Error('mind archive is of a format this version cannot read');
-      this.version = got.version;
-      entries = all.filter((e) => e.name !== META);
-    }
-    if (!entries) {
-      const read: Entry[] = [];
-      await each([...listing.keys()].filter(notebookFile), async (key) => {
+    let found = false;
+    await this.place(async (put) => {
+      if (listing.has(SNAPSHOT_KEY)) {
+        const got = await this.objects.get(SNAPSHOT_KEY, signal);
+        const all = await unpack(got.body);
+        const meta = JSON.parse(all.find((e) => e.name === META)?.body.toString('utf8') ?? 'null') as Meta | null;
+        if (meta?.format !== 1) throw new Error('mind archive is of a format this version cannot read');
+        this.version = got.version;
+        for (const e of all) if (e.name !== META) await put(e.name, e.body);
+        return;
+      }
+      const older = [...listing.keys()].filter(notebookFile);
+      found = older.length > 0;
+      await each(older, async (key) => {
         if (!safeName(key)) throw new Error(`mind holds a file name it should not: ${JSON.stringify(key)}`);
-        read.push({ name: key, body: (await this.objects.get(key, signal)).body });
+        await put(key, (await this.objects.get(key, signal)).body);
       });
-      entries = read.sort((a, b) => (a.name < b.name ? -1 : 1));
-    }
-    await this.place(entries);
+    });
     for (const key of listing.keys()) if (key.startsWith(`${VOLUMES_DIR}/`) && !key.startsWith(`${OWN}/`)) this.volumes.set(key, { seen: '' });
     // Only what changes from here needs a save, but a mind in the older format gets its archive from the first one, whatever changes.
-    if (this.version !== null || !entries.length) this.seen = await this.fingerprint();
+    if (!found) this.seen = await this.fingerprint();
     this.loaded = true;
   }
 
@@ -164,14 +171,7 @@ export class Mind {
       try {
         const all = await walk(this.dir);
         await this.saveVolumes(all, scratch, signal);
-        const entries = await this.copies([...all.keys()].filter(notebookFile), scratch);
-        const hash = createHash('sha256');
-        for (const e of entries) hash.update(`${e.name}\0${e.body.length}\0`).update(e.body);
-        const content = hash.digest('hex');
-        if (content !== this.content) {
-          outcome = await this.replace(entries, signal);
-          this.content = content;
-        }
+        outcome = await this.replace(this.copies([...all.keys()].filter(notebookFile), scratch), signal);
       } finally {
         await rm(scratch, { recursive: true, force: true });
       }
@@ -185,12 +185,16 @@ export class Mind {
     if (!isVolumeName(name)) throw new Error(`invalid volume name: ${name}`);
     const keys = [...(await this.objects.list(`${VOLUMES_DIR}/${name}/`, signal)).keys()].filter(safeName);
     if (!keys.length) throw new Error(`no volume ${name}`);
-    const read: Entry[] = [];
-    await each(keys, async (key) => void read.push({ name: key, body: (await this.objects.get(key, signal)).body }));
-    for (const e of read) {
-      const to = join(this.dir, ...e.name.split('/'));
-      await mkdir(dirname(to), { recursive: true });
-      await writeFile(to, e.body);
+    try {
+      await each(keys, async (key) => {
+        const { body } = await this.objects.get(key, signal);
+        const to = join(this.dir, ...key.split('/'));
+        await mkdir(dirname(to), { recursive: true });
+        await writeFile(to, body);
+      });
+    } catch (err) {
+      await rm(join(this.dir, VOLUMES_DIR, name), { recursive: true, force: true }); // never half a volume
+      throw err;
     }
     const now = await walk(this.dir, `${VOLUMES_DIR}/${name}`);
     for (const key of keys) this.volumes.set(key, { seen: now.get(key) ?? '' });
@@ -205,15 +209,16 @@ export class Mind {
     return [...(await walk(this.dir))].filter(([k]) => !k.endsWith('-shm')).map(([k, v]) => `${k}\0${v}`).sort().join('\n');
   }
 
-  private async place(entries: Entry[]): Promise<void> {
-    // Beside the notebook (the same file system), then moved into place.
+  /** `fill` writes every file beside the notebook (the same file system); then, and only then, they are moved into place. */
+  private async place(fill: (put: (name: string, body: Buffer) => Promise<void>) => Promise<void>): Promise<void> {
     const staged = mkdtempSync(join(this.dir, '.pull-'));
     try {
-      const names = new Set(entries.map((e) => e.name));
-      for (const e of entries) {
-        await mkdir(dirname(join(staged, e.name)), { recursive: true });
-        await writeFile(join(staged, e.name), e.body);
-      }
+      const names = new Set<string>();
+      await fill(async (name, body) => {
+        await mkdir(dirname(join(staged, name)), { recursive: true });
+        await writeFile(join(staged, name), body);
+        names.add(name);
+      });
       for (const name of names) {
         // A journal left from an earlier copy would be replayed into this one.
         for (const s of SIDECARS) if (!names.has(name + s)) await rm(join(this.dir, name + s), { force: true });
@@ -225,25 +230,41 @@ export class Mind {
     }
   }
 
-  private async copies(names: string[], scratch: string): Promise<Entry[]> {
-    const out: Entry[] = [];
+  /** The named files, one at a time. A database's copy is on disk only until the next one is asked for. */
+  private async *copies(names: string[], scratch: string): AsyncGenerator<Source> {
     const whole = new Set<string>();
-    const sorted = [...names].sort();
-    for (const name of sorted) {
+    for (const name of [...names].sort()) {
       if (SIDECARS.some((s) => name.endsWith(s) && whole.has(name.slice(0, -s.length)))) continue;
       const file = join(this.dir, name);
-      let body = (await isDatabase(file)) ? await databaseCopy(file, scratch) : undefined;
-      if (body) whole.add(name);
-      else body = await readFile(file).catch((err) => (gone(err) ? undefined : Promise.reject(err)));
-      if (body) out.push({ name, body });
+      const copy = join(scratch, randomUUID());
+      if ((await isDatabase(file)) && (await databaseCopy(file, copy))) {
+        whole.add(name);
+        yield { name, file: copy };
+        await rm(copy, { force: true });
+        continue;
+      }
+      const body = await readFile(file).catch((err) => (gone(err) ? undefined : Promise.reject(err)));
+      if (body) yield { name, body };
     }
-    return out;
   }
 
-  private async replace(entries: Entry[], signal?: AbortSignal): Promise<SaveOutcome> {
+  private async replace(entries: AsyncIterable<Source>, signal?: AbortSignal): Promise<SaveOutcome> {
     const saveId = randomUUID();
     const meta: Meta = { format: 1, saveId, ...(this.opts.runId ? { runId: this.opts.runId } : {}), savedAt: new Date().toISOString() };
-    const body = await pack([{ name: META, body: Buffer.from(JSON.stringify(meta)) }, ...entries]);
+    const { archive: body, sum } = await pack(
+      (async function* () {
+        yield { name: META, body: Buffer.from(JSON.stringify(meta)) };
+        yield* entries;
+      })(),
+      (name) => name !== META,
+    );
+    if (sum === this.content) return 'unchanged';
+    const outcome = await this.send(saveId, body, signal);
+    this.content = sum;
+    return outcome;
+  }
+
+  private async send(saveId: string, body: Buffer, signal?: AbortSignal): Promise<SaveOutcome> {
     if (this.conflict) {
       await this.objects.put(this.conflict.key, body, { signal });
       return 'conflict';
@@ -284,15 +305,16 @@ export class Mind {
       if (!key.startsWith(`${VOLUMES_DIR}/`)) continue;
       const known = this.volumes.get(key);
       if (known && (known.seen === seen || known.seen === '')) continue;
-      const [entry] = await this.copies([key], scratch);
-      if (!entry) continue;
+      let body: Buffer | undefined;
+      for await (const copy of this.copies([key], scratch)) body = 'body' in copy ? copy.body : await readFile(copy.file);
+      if (!body) continue;
       try {
-        const put = await this.objects.put(key, entry.body, { ifVersion: known?.version ?? null, signal });
+        const put = await this.objects.put(key, body, { ifVersion: known?.version ?? null, signal });
         this.volumes.set(key, { seen, version: put.version });
       } catch (err) {
         if (!(err instanceof VersionConflictError)) throw err;
         const theirs = (await this.objects.list(key, signal)).get(key);
-        if (theirs !== this.objects.tagOf(entry.body)) await this.objects.put(`${CONFLICTS_PREFIX}${this.opts.runId ?? 'unknown-run'}/${key}`, entry.body, { signal });
+        if (theirs !== this.objects.tagOf(body)) await this.objects.put(`${CONFLICTS_PREFIX}${this.opts.runId ?? 'unknown-run'}/${key}`, body, { signal });
         this.volumes.set(key, { seen });
       }
     }

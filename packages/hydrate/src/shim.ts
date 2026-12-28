@@ -349,6 +349,8 @@ export async function main(argv: string[]): Promise<number> {
     const started = Date.now();
     const saved = await saver.finish();
     console.error(`[shim] final mind save ${saved ? 'ok' : 'failed'} in ${Date.now() - started}ms`);
+    // AM6: what this run last learned is not in the store. The factory is told, so it is not only a line in a log.
+    if (!saved) await post('heartbeat', { mindSaveFailed: true });
   }
 
   let report: unknown;

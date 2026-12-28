@@ -6,5 +6,4 @@ export type MindStore = {
 
 export { NOTEBOOK_ROTATION, VOLUMES_DIR, VOLUME_REQUESTS_DIR, isVolumeName, notebookEnv } from './notebook.js';
 export { Mind, openMind, type MindOptions, type SaveOutcome } from './mind.js';
-export { pullMind, pushMind } from './folder-copy.js';
 export { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';

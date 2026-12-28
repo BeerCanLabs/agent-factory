@@ -631,6 +631,18 @@ describe('GAP-288 reconcileRuns asks for task status together, a few at a time',
   });
 });
 
+describe('L4 the end of a run deploys nothing', () => {
+  it('L4 a version staged earlier is not recorded as deployed when the run ends', async () => {
+    const agent = { id: 'a', name: 'A', role: 'x', state: 'WORKING', provider: 'local', artifact: '', requires: [], triggers: [], dir: '/tmp', commit: 'old', deployedCommit: 'old', stagedCommit: 'new', pendingDrain: true } as unknown as AgentRecord;
+    const runs = new MemoryRunStore();
+    const state = { runs, agents: new Map([['a', agent]]), idleTimers: new Map(), idleMs: 0, ledger: new MemoryLedger(), runtime: { running: () => false, stop: async () => 0 }, registry: { update: () => undefined }, policies: { has: () => false } } as unknown as PropertyManagerState;
+    const run = runs.create({ agentId: 'a', state: 'WORKING', actor: 'x', trigger: 'conversation' });
+    await finishRun(state, run.runId, 'DONE', { actor: 'x' });
+    assert.equal(agent.deployedCommit, 'old');
+    assert.equal(agent.commit, 'old');
+  });
+});
+
 describe('activation check beside a busy agent (#759)', () => {
   function setup(concurrentRuns: boolean) {
     const agent: AgentRecord = {

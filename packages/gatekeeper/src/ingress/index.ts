@@ -300,6 +300,7 @@ export function createGatekeeperIngress(opts: {
           // The agent is out of budget: say so from the Gatekeeper; the agent never sees the message.
           if (err instanceof WakeRefusedError) await state.discord.refuseWake?.(msg.channelId, err.window, err.kind).catch(() => {});
           else if (err instanceof UnauthorizedCallerError) await state.discord.refuseUnauthorized?.(msg.channelId).catch(() => {});
+          else if (err instanceof NotStartedError) await state.discord.tellNotStarted?.(msg.channelId).catch(() => {});
           else console.error(`[gatekeeper-ingress] handoff ${msg.agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
         }
         return;

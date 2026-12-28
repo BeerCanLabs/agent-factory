@@ -59,6 +59,10 @@ export class NotStartedError extends Error {
   }
 }
 
+type StartAnswer = { runId?: unknown; state?: unknown; error?: unknown };
+/** The factory's answer when the run a message started never got going. */
+const notStarted = (body: StartAnswer): boolean => body.state === 'FAILED' && typeof body.error === 'string' && body.error.startsWith('start failed');
+
 /** One sentence for the channel when the agent could not be started. */
 export function notStartedText(agentName: string): string {
   return `⚠️ *${agentName} could not be started just now, so your message was not handled. Please send it again in a few minutes.*`;
@@ -181,14 +185,15 @@ export function createWakePath(opts: { factoryUrl: string; token?: string; fetch
     async wake(agentId, msg, requester) {
       const res = await post(agentId, 'wake', wakeBody(msg, requester), msg);
       if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
-      const body = (await res.json().catch(() => ({}))) as { runId?: unknown; state?: unknown; error?: unknown };
-      if (body.state === 'FAILED' && typeof body.error === 'string' && body.error.startsWith('start failed')) throw new NotStartedError();
+      const body = (await res.json().catch(() => ({}))) as StartAnswer;
+      if (notStarted(body)) throw new NotStartedError();
       return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
     },
     async handoff(agentId, msg, requester) {
       const res = await post(agentId, 'conversation', wakeBody(msg ?? {}, requester), msg);
       if (res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { runId?: unknown; woke?: unknown };
+        const body = (await res.json().catch(() => ({}))) as StartAnswer & { woke?: unknown };
+        if (notStarted(body)) throw new NotStartedError();
         return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
       }
       const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
