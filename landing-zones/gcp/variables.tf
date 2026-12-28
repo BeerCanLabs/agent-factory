@@ -487,3 +487,13 @@ variable "buzz_invite_code_secret_name" {
   default     = ""
 }
 
+
+variable "cloud_task_limit" {
+  description = "How many Cloud Run job executions this project can run at once in the region: its CPU quota divided by an agent job's CPU. The factory warns an admin at 80% of it and never holds a job back for it. 0 (default): not known, so the first warning is the cloud's own refusal."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.cloud_task_limit >= 0 && floor(var.cloud_task_limit) == var.cloud_task_limit
+    error_message = "cloud_task_limit is a whole number, 0 or more."
+  }
+}

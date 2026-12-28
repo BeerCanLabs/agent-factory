@@ -1,5 +1,5 @@
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { NotStartedError, WakeRefusedError, UnauthorizedCallerError, type WakeOrHandoffResult } from './wake.js';
+import { NotStartedError, TeamRefusedError, WakeRefusedError, UnauthorizedCallerError, type WakeOrHandoffResult } from './wake.js';
 
 export type { WakeOrHandoffResult };
 
@@ -51,6 +51,8 @@ export type DiscordClient = {
   refuseWake?(channelId: string, window: string, kind?: 'wake' | 'handoff'): Promise<void>;
   /** RT6: the agent could not be started for a message: tell the channel, replacing the standby message. */
   tellNotStarted?(channelId: string): Promise<void>;
+  /** RT9: the message was for no team the factory could settle on. */
+  refuseTeam?(channelId: string, code: TeamRefusedError['code']): Promise<void>;
   /** The factory refused the caller because they are unmapped or unauthorized. */
   refuseUnauthorized?(channelId: string): Promise<void>;
   recordActivity?(activity: AgentActivity): Promise<void>;
@@ -300,6 +302,7 @@ export function createGatekeeperIngress(opts: {
           // The agent is out of budget: say so from the Gatekeeper; the agent never sees the message.
           if (err instanceof WakeRefusedError) await state.discord.refuseWake?.(msg.channelId, err.window, err.kind).catch(() => {});
           else if (err instanceof UnauthorizedCallerError) await state.discord.refuseUnauthorized?.(msg.channelId).catch(() => {});
+          else if (err instanceof TeamRefusedError) await state.discord.refuseTeam?.(msg.channelId, err.code).catch(() => {});
           else if (err instanceof NotStartedError) await state.discord.tellNotStarted?.(msg.channelId).catch(() => {});
           else console.error(`[gatekeeper-ingress] handoff ${msg.agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -315,6 +318,7 @@ export function createGatekeeperIngress(opts: {
       } catch (err) {
         if (err instanceof WakeRefusedError) await state.discord.refuseWake?.(msg.channelId, err.window, err.kind).catch(() => {});
         else if (err instanceof UnauthorizedCallerError) await state.discord.refuseUnauthorized?.(msg.channelId).catch(() => {});
+        else if (err instanceof TeamRefusedError) await state.discord.refuseTeam?.(msg.channelId, err.code).catch(() => {});
         else if (err instanceof NotStartedError) await state.discord.tellNotStarted?.(msg.channelId).catch(() => {});
         else console.error(`[gatekeeper-ingress] wake ${msg.agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
         // Re-read: the control plane may have moved presence on while the wake was in flight.

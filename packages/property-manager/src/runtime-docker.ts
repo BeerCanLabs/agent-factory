@@ -60,7 +60,9 @@ export type DockerRuntimeOptions = {
  * because the API itself cannot be restricted by request body.
  */
 export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
+  // container id -> agent id: an agent may have several runs, and each container is one run's.
   const running = new Map<string, string>();
+  const runningFor = (id: string) => [...running].filter(([, a]) => a === id).map(([c]) => c);
   const api = opts.api;
 
   async function remove(id: string) {
@@ -68,11 +70,12 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
   }
 
   return {
-    running: (id) => running.has(id),
+    running: (id) => runningFor(id).length > 0,
     async start(agent, secrets, ctx) {
       const image = opts.images[agent.id] ?? (agent.createdFrom === 'configuration' ? (agent.artifact || opts.sharedImage) : undefined);
       if (!image) throw new Error(`no image mapped for ${agent.id} (FACTORY_DOCKER_IMAGES)`);
-      const prefix = agent.memoryPrefix ?? agent.id;
+      // RT9: a team's run is given that team's folder, and nothing else of the store is mounted.
+      const prefix = ctx.memoryPrefix ?? agent.memoryPrefix ?? agent.id;
       if (opts.mindVolume) opts.ensureMindPath?.(prefix);
       const env = {
         ...secrets,
@@ -116,15 +119,19 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
         await remove(id);
         throw new Error(`container start ${start.status}: ${JSON.stringify(start.body)}`);
       }
-      running.set(agent.id, id);
+      running.set(id, agent.id);
       return { handle: `docker:${id}` };
     },
     async stop(agent, handle) {
-      const id = handle?.startsWith('docker:') ? handle.slice(7) : running.get(agent.id);
-      if (!id) return null;
-      await api('POST', `/containers/${id}/stop?t=120`).catch(() => undefined);
-      await remove(id);
-      running.delete(agent.id);
+      const ids = handle?.startsWith('docker:') ? [handle.slice(7)] : runningFor(agent.id);
+      if (!ids.length) return null;
+      await Promise.all(
+        ids.map(async (id) => {
+          await api('POST', `/containers/${id}/stop?t=120`).catch(() => undefined);
+          await remove(id);
+          running.delete(id);
+        }),
+      );
       return 0;
     },
     async status(handle): Promise<TaskStatus> {
@@ -134,7 +141,7 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
       if (res.status !== 200) return { state: 'unknown' };
       const st = res.body.State as { Running?: boolean; ExitCode?: number; OOMKilled?: boolean };
       if (st.Running) return { state: 'running' };
-      for (const [a, c] of running) if (c === id) running.delete(a);
+      running.delete(id);
       await remove(id);
       return { state: 'stopped', exitCode: st.ExitCode ?? null, reason: st.OOMKilled ? 'OOMKilled' : undefined };
     },

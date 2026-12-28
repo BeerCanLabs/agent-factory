@@ -12,12 +12,10 @@
  */
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts';
 import { GoogleAuth } from 'google-auth-library';
+import { isTeamId } from '@beercanlabs/factory-contract';
 import type { StorageAccess } from '@beercanlabs/factory-hydrate';
 import { AWS_SDK_TIMEOUT_MS, sendWithSdkTimeout } from './aws/sdk-timeout.js';
 import { checkMindPrefix, MindPrefixRefusedError } from './mind-prefix.js';
-
-const TEAM_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
-export const isTeamId = (id: unknown): id is string => typeof id === 'string' && TEAM_ID.test(id);
 
 /** The folder one job may use: the agent's own, or one team's. */
 export function memoryFolder(agentPrefix: string, teamId?: string): string {

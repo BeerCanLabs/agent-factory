@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Partials, Events, ActivityType, ChannelType, PermissionFlagsBits } from 'discord.js';
 import type { DiscordClient, Conversation, Presence, AgentActivity } from './index.js';
-import { notStartedText, wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
+import { notStartedText, teamRefusedText, type TeamRefusedError, wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
 import {
   TYPING_MIN_GAP_MS,
   applyActivityToStats,
@@ -696,6 +696,9 @@ export function createDiscordClient(
     },
     async refuseWake(channelId: string, window: string, kind: 'wake' | 'handoff' = 'wake') {
       await endTurnWith(channelId, wakeRefusedText(agentName, window, kind));
+    },
+    async refuseTeam(channelId: string, code: TeamRefusedError['code']) {
+      await endTurnWith(channelId, teamRefusedText(agentName, code));
     },
     async tellNotStarted(channelId: string) {
       await endTurnWith(channelId, notStartedText(agentName));

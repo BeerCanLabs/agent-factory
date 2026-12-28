@@ -4,7 +4,7 @@ export {
   AdmissionRefusedError, BuildStatusUnavailableError, IdentityStatusUnavailableError, RunLogsUnavailableError, SKILLS_DIR, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, imageTagFor, memoryRuntime, noopRuntime, skillsHash,
 } from './runtime.js';
 export { checkMindPrefix, duplicateMindPrefixes, effectiveMindPrefix, mindPrefixHolder, MindPrefixRefusedError, ownMindPrefix } from './mind-prefix.js';
-export { MemoryAccessUnavailableError, folderAccessBoundary, folderPolicyDocument, isTeamId, memoryFolder, scopedMemoryAccess } from './memory-access.js';
+export { MemoryAccessUnavailableError, folderAccessBoundary, folderPolicyDocument, memoryFolder, scopedMemoryAccess } from './memory-access.js';
 export type { MemoryAccess, MemoryAccessOptions } from './memory-access.js';
 export { migrateAgentIdentities, MIGRATION_RETRY_DELAYS_MS } from './identity-migration.js';
 export type { IdentityMigrationResult } from './identity-migration.js';
@@ -29,10 +29,11 @@ export type { Run, RunStage, RunStages, RunState, RunStore } from './runs.js';
 export { pollQueueOnce, startQueuePollers } from './queues.js';
 export type { AwsCli, CreateRun, QueueAgent } from './queues.js';
 export {
-  SYSTEM, activeRun, applyKillSwitch, blockRun, bumpSecretGeneration, checkHealth, createRun, deliverToMailbox, finishRun, nextFromMailbox, restoreMailboxes, haltUnhealthy, reconcileRuns, resetAgent,
+  SYSTEM, activeRun, applyKillSwitch, cancelRuns, liveRuns, mailboxOfRun, blockRun, bumpSecretGeneration, checkHealth, createRun, deliverToMailbox, finishRun, nextFromMailbox, restoreMailboxes, haltUnhealthy, reconcileRuns, resetAgent,
   routeEvents, scheduleTimeout, markRunReady, secretGeneration, unblockRun,
 } from './lifecycle.js';
 export type { CreateRunOptions, PropertyManagerPolicies, PropertyManagerState, SecretGenerationState, MailboxMessage, MailboxQueue, Outcome } from './lifecycle.js';
 export { runtimeSecretPrefix, runtimeSecretName, isUnderRuntimePrefix, isHeldSecret } from './aws/gatekeeper-held.js';
 export { START_STAGES, noteStartStages, stageSeconds, startStages, type StartStage, type StartStages } from './start-timing.js';
+export { boxKey, conversationOf, laneOf, runsSideBySide } from './lanes.js';
 export { FileMailboxStore, type MailboxStore, type StoredMailbox, type StoredMessage } from './mailbox-store.js';

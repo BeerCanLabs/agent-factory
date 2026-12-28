@@ -158,7 +158,9 @@ export function cloudRunRuntime(opts: {
           ({ executionName } = await api.runJob(jobName, container, env));
           break;
         } catch (err) {
-          if (!/failed \(429\)/.test(err instanceof Error ? err.message : '') || Date.now() + delayMs > until) throw err;
+          const busy = /failed \(429\)/.test(err instanceof Error ? err.message : '');
+          if (busy) ctx.noRoom?.();
+          if (!busy || Date.now() + delayMs > until) throw err;
           if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
           await new Promise((r) => setTimeout(r, delayMs));
           if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
@@ -168,8 +170,13 @@ export function cloudRunRuntime(opts: {
       return { handle: executionName };
     },
     async stop(agent, handle) {
-      const executionName = handle ?? runningFor(agent.id).pop();
-      if (!executionName) return null;
+      // Without a handle: every execution this process started for the agent.
+      if (!handle) {
+        const all = runningFor(agent.id);
+        for (const one of all) await this.stop(agent, one);
+        return all.length ? 0 : null;
+      }
+      const executionName = handle;
       await api.cancelExecution(executionName);
       running.delete(executionName);
       return 0;

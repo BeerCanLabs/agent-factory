@@ -63,8 +63,9 @@ import {
   type SkillPackageStore,
   type SkillSource,
   type GroupStore,
+  type TeamStore,
 } from '@beercanlabs/factory-registrar';
-import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, effectiveMindPrefix, scheduleTimeout, scopedMemoryAccess, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, cancelRuns, conversationOf, laneOf, mailboxOfRun, runsSideBySide, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, effectiveMindPrefix, scheduleTimeout, scopedMemoryAccess, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
@@ -159,6 +160,8 @@ import { handleSignInContext } from './sign-in-context.js';
 import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from './identity-links.js';
 import { handleChannels, type ChannelStore } from './channels.js';
 import { handleGroupRoutes } from './group-routes.js';
+import { handleTeamRoutes } from './team-routes.js';
+import { chooseTeam, recordTeamRefusal, teamChannelOf, teamFromRun } from './teams.js';
 import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
 import { applySpeakAs, clientHasSpeakAsGrant, parseSpeakAsFromRequest, type VoiceConversation } from './speak-as-converse.js';
@@ -430,6 +433,8 @@ export type FactoryState = {
   authCutover?: boolean;
   /** User groups and group membership store (H6, A10, A17, GAP-203). */
   groups?: GroupStore;
+  /** RT9: the teams jobs can belong to. */
+  teams?: TeamStore;
   /** Canonical multi-email principal directory (`plans/factory-auth.md` S1, S2b). */
   principals?: PrincipalStore;
   /** Versioned factory grant store (`plans/factory-auth.md` S2, S2b). */
@@ -775,6 +780,8 @@ export function tapActAsLedger(state: FactoryState): void {
     const actAsCtx = actAsStorage.getStore();
     const mcpCtx = mcpContextStorage.getStore();
     let ev = event;
+    // RT9: a run's rows name its team, from the run's own record; what a sender wrote there is not used.
+    if (typeof ev.runId === 'string') ev = { ...ev, teamId: state.runs.get(ev.runId)?.teamId };
     if (actAsCtx && ev.onBehalfOf === undefined) {
       ev = { ...ev, onBehalfOf: actAsCtx.onBehalfOf };
     }
@@ -889,6 +896,12 @@ export function resolvePrincipalCaller(
     ...(state.principals ? { principals: state.principals } : {}),
   });
   return { ok: true, caller };
+}
+
+/** RT9: who a caller speaks for when a team is chosen. An address nobody verified stands in for no one (#527). */
+export function teamActor(principal: Principal, caller?: Pick<AuthenticatedCaller, 'actor'>): string | undefined {
+  const actor = caller?.actor ?? principal.onBehalfOf ?? principal.actor;
+  return actor === principal.actor && unverifiedOidcEmailPrincipal(principal) ? undefined : actor;
 }
 
 export function attachCallerToRunResult(
@@ -2311,7 +2324,8 @@ export function verifyWebhookHmac(
 export function handoffRefusal(state: FactoryState, agent: AgentRecord): string | undefined {
   const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
   if (isBuiltin || isHouseStaff(agent.id)) return undefined;
-  const run = activeRun(state, agent.id);
+  // RT9: with several jobs, one that ran out of its own budget does not speak for the others; the agent's day and month do.
+  const run = runsSideBySide(state.policies, agent.id) ? undefined : activeRun(state, agent.id);
   if (run?.state === 'BLOCKED_BUDGET_EXCEEDED') return 'blocked';
   const limits = effectiveAgentBudgetUsd(state, agent, Boolean(run));
   const selectedModelIsZeroPrice = isActiveAgentModelZeroPrice(state, agent.id, run?.model);
@@ -2349,6 +2363,21 @@ export function agentBudgetStanding(state: FactoryState, agent: AgentRecord, liv
 const round4 = (n: number) => Number(n.toFixed(4));
 
 /** Whether the record reads as stopped (PAUSED or ISOLATED with no live run), so its pause origin is worth reading. */
+/** The agent's live run when it has one at a time. RT9: with several, a row about the agent belongs to none of them. */
+const onlyRun = (state: FactoryState, agentId: string): Run | undefined => (runsSideBySide(state.policies, agentId) ? undefined : activeRun(state, agentId));
+
+/** RT9: what an agent that runs jobs side by side is doing, by team. */
+function jobsByTeam(state: FactoryState, agentId: string): Array<{ teamId: string | null; running: number; waiting: number }> {
+  const by = new Map<string | null, { teamId: string | null; running: number; waiting: number }>();
+  for (const r of state.runs.list({ agentId, active: true })) {
+    const key = r.teamId ?? null;
+    const row = by.get(key) ?? { teamId: key, running: 0, waiting: 0 };
+    row[r.state === 'QUEUED' ? 'waiting' : 'running'] += 1;
+    by.set(key, row);
+  }
+  return [...by.values()].sort((a, b) => (a.teamId ?? '').localeCompare(b.teamId ?? ''));
+}
+
 const readsStopped = (state: FactoryState, a: AgentRecord) => (a.state === 'PAUSED' || a.state === 'ISOLATED') && !activeRun(state, a.id);
 
 /**
@@ -2393,6 +2422,7 @@ export function enrichAgent(state: FactoryState, a: AgentRecord, origins?: Reado
     spendLimitMonthlyUsd: isBuiltin || isHouseStaff(a.id) ? null : Number((pol?.budgetUsd?.perMonth ?? 0).toFixed(2)),
     budgetUsd: isBuiltin || isHouseStaff(a.id) ? undefined : pol?.budgetUsd,
     lastRunId: activeR?.runId,
+    ...(runsSideBySide(state.policies, a.id) ? { teams: pol?.teams ?? [], jobs: jobsByTeam(state, a.id) } : {}),
     domain: (a as any).domain || (isBuiltin ? 'Platform Infrastructure' : 'Autonomous Operations'),
     mindPrefix: a.memoryPrefix ? `s3://beercanlabs-minds/${a.memoryPrefix}/` : `s3://beercanlabs-minds/${a.id}/`,
     sqliteSizeKb: (a as any).sqliteSizeKb ?? 0,
@@ -2460,6 +2490,9 @@ export function unblockAffordableRuns(state: FactoryState, agentId: string, limi
 
 export type VendorTarget = { upstream: string; adapter: string; discoveryPath?: string; secretName: string };
 
+/** The conversation a turn belongs to; where the head gives no reply address, everything one person says is one conversation. */
+const turnConversation = (input: unknown, actor: string): string => conversationOf(input, actor) ?? `person:${actor.toLowerCase()}`;
+
 /**
  * Hands a turn to the agent (GAP-176, §6.15): to its live run's mailbox, or, with no run to hand it to (live or queued),
  * by waking it through the one wake path, so it is never parked in a mailbox nobody reads.
@@ -2469,7 +2502,7 @@ async function handOff(
   agent: AgentRecord,
   actor: string,
   payload: unknown,
-  opts: { requestedBy?: { provider: string; id: string }; caller?: AuthenticatedCaller; factoryKind?: 'conversation-request' },
+  opts: { requestedBy?: { provider: string; id: string }; caller?: AuthenticatedCaller; factoryKind?: 'conversation-request'; teamId?: string },
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   // `factoryKind` is the factory's alone (RT1): whatever the sender wrote is removed, and only a request built here carries it.
   if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
@@ -2478,7 +2511,12 @@ async function handOff(
     if (opts.factoryKind) own.factoryKind = opts.factoryKind;
     payload = own;
   }
-  const active = state.runs.list({ agentId: agent.id, active: true });
+  // RT9: a message for one team never enters another team's run, and an agent that runs jobs side by side is given it in
+  // the run of the same conversation, if there is one.
+  const sideBySide = runsSideBySide(state.policies, agent.id);
+  const conversation = turnConversation(payload, opts.caller?.actor ?? actor);
+  const lane = sideBySide ? laneOf(opts.teamId, conversation) : undefined;
+  const active = state.runs.list({ agentId: agent.id, active: true }).filter((r) => r.teamId === opts.teamId && (!sideBySide || r.lane === lane));
   // A shared-runtime agent (created from a configuration) with no warm-down reads its input once and finishes: it never polls
   // `/mailbox`, whatever started it. A webhook or agent-wake run is that kind of run (Flow's GitHub events and hand-offs), so a
   // person's turn parked in one is silently dropped (Flow, Dec 7). Like a scheduled run, it never takes an interactive turn.
@@ -2522,6 +2560,8 @@ async function handOff(
       ...(opts.requestedBy ? { requestedBy: opts.requestedBy } : {}),
       ...(opts.caller ? { caller: opts.caller } : {}),
       ...(opts.factoryKind ? { factoryKind: opts.factoryKind } : {}),
+      ...(opts.teamId ? { teamId: opts.teamId } : {}),
+      ...(lane ? { lane } : {}),
       factoryTurn: true,
     });
     if (out.status >= 300) return { status: out.status, body: out.body as Record<string, unknown> };
@@ -2541,9 +2581,9 @@ async function handOff(
     const notStarted = woke.state === 'FAILED' && woke.error?.startsWith('start failed');
     return { status: 202, body: { ok: true, woke: true, runId: woke.runId, ...(notStarted ? { state: 'FAILED', error: 'start failed' } : {}) } };
   }
-  await state.runtime.deliver(agent, payload);
-  deliverToMailbox(state, agent.id, payload);
-  const liveCandidate = activeRun(state, agent.id);
+  if (!lane) await state.runtime.deliver(agent, payload);
+  deliverToMailbox(state, agent.id, payload, handoffTargets[0]);
+  const liveCandidate = activeRun(state, agent.id, lane);
   let currentRun = liveCandidate && !isBackgroundRun(liveCandidate.trigger) ? liveCandidate : handoffTargets[0];
   if (currentRun) {
     // GAP-521: once a second person speaks in a run, it is no longer one person's to read. Decided before the caller changes.
@@ -3941,9 +3981,11 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
     request: a.request ? { method: a.request.method, path: a.request.path } : undefined,
     ...(a.notes ? { notes: a.notes } : {}),
   };
-  const live = activeRun(state, a.agentId);
-  if (live) {
-    deliverToMailbox(state, a.agentId, sameRequester(live) ? full : plain);
+  // RT9: the answer goes back to the team the question came from.
+  const sideBySide = runsSideBySide(state.policies, a.agentId);
+  const live = sideBySide ? (originRun?.lane ? activeRun(state, a.agentId, originRun.lane) : undefined) : activeRun(state, a.agentId);
+  if (live && live.teamId === originRun?.teamId) {
+    deliverToMailbox(state, a.agentId, sameRequester(live) ? full : plain, live);
     return 'mailbox';
   }
   // A person's request stays that person's. An origin that cannot be placed starts a run that holds nothing: a
@@ -3960,7 +4002,7 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
         : typeof who === 'object' && who.kind === 'principal'
           ? { ...(originRun?.caller ? { caller: originRun.caller } : {}) }
           : {};
-  const out = await createRun(state, a.agentId, { actor: runActor, trigger: 'approval', input: who === 'unknown' ? plain : full, factoryKind: 'approval', ...forPerson });
+  const out = await createRun(state, a.agentId, { actor: runActor, trigger: 'approval', input: who === 'unknown' ? plain : full, factoryKind: 'approval', ...(originRun?.teamId ? { teamId: originRun.teamId } : {}), ...(originRun?.lane ? { lane: originRun.lane } : {}), ...forPerson });
   if (out.status < 300) return 'run';
   state.ledger.append({
     timestamp: new Date().toISOString(),
@@ -4425,6 +4467,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path.startsWith('/api/v1/me/identities') && (await handleMyIdentities(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
   if (path.startsWith('/api/v1/groups') && (await handleGroupRoutes(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/teams') && (await handleTeamRoutes(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/systems') || path === '/api/v1/system-templates' || path === '/api/v1/gatekeeper-egress/routes') && (await handleSystems(state, req, res, path))) return;
   if (path.startsWith('/api/v1/connectors') && (await handleConnectors(state, req, res, path))) return;
   if (path.startsWith('/api/v1/spend/') && (await handleSpend(state, req, res, path))) return;
@@ -4962,7 +5005,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // GAP-261: the plan this work is charged to, named by the waking run or inherited from it.
     const account = accountForWake(state, run, body.spendAccount);
     if (account && 'error' in account) return json(res, account.status, { error: account.error });
-    const out = await createRun(state, target, { actor, trigger: 'agent', input: body.input, model: body.model as string | undefined });
+    const team = teamFromRun(state, run, target, body.teamId);
+    if (!team.ok) {
+      recordTeamRefusal(state, target, actor, team);
+      return json(res, team.status, team.body);
+    }
+    const out = await createRun(state, target, { actor, trigger: 'agent', input: body.input, model: body.model as string | undefined, ...(team.teamId ? { teamId: team.teamId } : {}) });
     if (account && out.status < 300) bindRun(state, (out.body as Run).runId, account);
     json(res, out.status, out.body);
     return;
@@ -5146,12 +5194,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // Only a delivered conversation turn extends the idle window (see the conversation handler).
       // AM7: asking for the next message confirms the ones this run was given before.
       const nextMsg = nextFromMailbox(state, run);
-      const queue = state.mailboxes!.get(run.agentId)!;
+      const queue = mailboxOfRun(state, run);
       if (nextMsg) {
         json(res, 200, { ok: true, message: nextMsg });
         return;
       }
-      const hasQueuedRun = state.runs.list({ agentId: run.agentId, active: true }).some((r) => r.state === 'QUEUED');
+      const hasQueuedRun = state.runs.list({ agentId: run.agentId, active: true }).some((r) => r.state === 'QUEUED' && r.lane === run.lane);
       if (hasQueuedRun) {
         json(res, 200, { ok: true, message: { id: 'done', timestamp: new Date().toISOString(), payload: null } });
         return;
@@ -5381,6 +5429,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // AM2: the turn id and reply address are the factory's. A message from an ingress that wakes the agent is a turn like
     // any other (the first of a Discord session arrives here); an operator's run is a job and gets neither.
     let input = body.input;
+    let from: ReturnType<typeof replyAddress>;
     if (input && typeof input === 'object' && !Array.isArray(input)) {
       const copy = { ...(input as Record<string, unknown>) };
       delete copy.turnId;
@@ -5391,6 +5440,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       if (replyTo) Object.assign(copy, { turnId: randomUUID(), replyTo });
       if (audience) copy.audience = audience;
       input = copy;
+      from = replyTo;
+    }
+    const team = chooseTeam(state, { agentId: runCreate[1], requested: body.teamId, actor: teamActor(principal, caller), channel: isIngress ? teamChannelOf(from) : undefined });
+    if (!team.ok) {
+      recordTeamRefusal(state, runCreate[1], principal.actor, team);
+      json(res, team.status, team.body);
+      return;
     }
     const isMcpCall = Boolean(mcpContextStorage.getStore()?.via);
     // Wake and ingress turns keep the caller inside the stored input. Other runs record it on the run
@@ -5404,6 +5460,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       model: body.model as string | undefined,
       ...(requestedBy ? { requestedBy } : {}),
       ...(caller ? { caller, embedCallerInInput } : {}),
+      ...(team.teamId ? { teamId: team.teamId } : {}),
+      // RT9: the first message of a conversation. The ones after it find this run by the same name.
+      ...(from && isIngress ? { conversation: turnConversation(input, caller?.actor ?? principal.actor) } : {}),
       factoryTurn: true,
     });
     if (caller) {
@@ -5579,7 +5638,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       state.ledger.append({
         timestamp: new Date().toISOString(),
         agentId: agent.id,
-        runId: activeRun(state, agent.id)?.runId,
+        runId: onlyRun(state, agent.id)?.runId,
         type: 'action',
         action: 'CONVERSATION_REFUSED_BUDGET_EXCEEDED',
         actor: SYSTEM.policy,
@@ -5611,7 +5670,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       state.ledger.append({
         timestamp: new Date().toISOString(),
         agentId: agent.id,
-        runId: activeRun(state, agent.id)?.runId,
+        runId: onlyRun(state, agent.id)?.runId,
         type: 'action',
         action: 'CONVERSATION_REFUSED_UNAUTHORIZED_CALLER',
         actor: principal.actor,
@@ -5648,7 +5707,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         state.ledger.append({
           timestamp: new Date().toISOString(),
           agentId: agent.id,
-          runId: activeRun(state, agent.id)?.runId,
+          runId: onlyRun(state, agent.id)?.runId,
           type: 'action',
           action: 'CONVERSATION_REFUSED_UNAUTHORIZED_CALLER',
           actor: principal.actor,
@@ -5714,6 +5773,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
       const copy = { ...(payload as Record<string, unknown>) };
+      // RT9: the team is a field of the request, not of the message.
+      if (payload === rawBody) delete copy.teamId;
       delete copy.caller;
       delete copy.onBehalfOf;
       delete copy.speaker;
@@ -5757,7 +5818,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           : { replyTo: { channel: 'console' }, audience: emptyAudience }),
       };
     }
-    const shaped = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as { turnId?: string; replyTo?: { channel?: string } }) : undefined;
+    const shaped = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as { turnId?: string; replyTo?: { channel?: string; channelId?: string } }) : undefined;
     const replyTo = shaped?.replyTo;
     const answerable = shaped?.turnId === turnId ? { turnId, ...(conversationId ? { conversationId } : {}), ...(delivered ? { caller: delivered } : {}) } : {};
 
@@ -5765,10 +5826,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // E7-S7: a conversation handed to another agent routes there, with the hand-off summary and page context.
     const routed = caller ? routeToHolder(state, agent.id, caller.actor, caller.channel ?? 'console', payload) : { agentId: agent.id, payload };
     const target = routed.agentId === agent.id ? agent : (state.agents.get(routed.agentId) ?? agent);
+    const team = chooseTeam(state, { agentId: target.id, requested: rawBody?.teamId, actor: teamActor(principal, caller), channel: isIngress ? teamChannelOf(replyTo) : undefined });
+    if (!team.ok) {
+      recordTeamRefusal(state, target.id, principal.actor, team);
+      json(res, team.status, team.body);
+      return;
+    }
     // The answerable turn belongs to whoever receives it: a routed turn is answered by the holder, not the front door.
     if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, target.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId, ...(target.id !== agent.id ? { frontDoorAgentId: agent.id } : {}) });
     const causeBeforeSend = consoleSendCause(state, target.id);
-    const handed = await handOff(state, target, principal.actor, routed.payload, { requestedBy, caller });
+    const handed = await handOff(state, target, principal.actor, routed.payload, { requestedBy, caller, ...(team.teamId ? { teamId: team.teamId } : {}) });
 
     let replyText: string | undefined;
     const waitSeconds = typeof rawBody?.waitSeconds === 'number' && Number.isFinite(rawBody.waitSeconds)
@@ -5802,7 +5869,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (convReq && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'agents.converse', { agentId: convReq[1] });
     if (!principal) return;
-    const body = (await readJson(req)) as { op?: unknown; conversation?: unknown; limit?: unknown; subject?: unknown };
+    const body = (await readJson(req)) as { op?: unknown; conversation?: unknown; limit?: unknown; subject?: unknown; teamId?: unknown };
     const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
     if (body.op !== 'list' && body.op !== 'turns') {
       json(res, 400, { error: "op must be 'list' or 'turns'" });
@@ -5854,13 +5921,20 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const caller = resolvedConvCaller.caller;
+    // RT9: each team's memory is its own, so the question goes to one of them.
+    const team = chooseTeam(state, { agentId: agent.id, requested: body.teamId, actor: teamActor(principal, caller) });
+    if (!team.ok) {
+      recordTeamRefusal(state, agent.id, principal.actor, team);
+      json(res, team.status, team.body);
+      return;
+    }
     const request = { op: body.op, ...(body.conversation ? { conversation: body.conversation } : {}), ...(body.limit ? { limit: body.limit } : {}), ...(othersRead ? { subject } : {}) };
     const payload = { kind: 'conversation-request', request, caller, turnId, replyTo: { channel: 'console' } };
     rememberConsoleTurn(state, turnId, agent.id, caller.actor);
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: agent.id,
-      runId: activeRun(state, agent.id)?.runId,
+      runId: onlyRun(state, agent.id)?.runId,
       type: 'action',
       // AM5: an admin reading another person's conversation is always on the record.
       action: othersRead ? 'CONVERSATION_READ_BY_ADMIN' : 'CONVERSATION_REQUESTED',
@@ -5869,7 +5943,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       ...(othersRead ? { subject } : {}),
       content: request,
     });
-    const handed = await handOff(state, agent, principal.actor, payload, { caller, factoryKind: 'conversation-request' });
+    const handed = await handOff(state, agent, principal.actor, payload, { caller, factoryKind: 'conversation-request', ...(team.teamId ? { teamId: team.teamId } : {}) });
     json(res, handed.status, handed.status >= 300 ? handed.body : { ...handed.body, turnId });
     return;
   }
@@ -6768,6 +6842,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const addonProblem = addonGrantProblem(state, agentId, checked.policy);
     if (addonProblem) {
       json(res, 422, addonProblem);
+      return;
+    }
+    // RT9: a team that does not exist is a mistake now, not a surprise when someone later makes one with that id.
+    const unknownTeam = (checked.policy.teams ?? []).find((id) => !state.teams?.has(id));
+    if (unknownTeam) {
+      json(res, 422, { error: 'unknown_team', team: unknownTeam });
       return;
     }
     state.policies.set(agentId, checked.policy);
@@ -7878,6 +7958,8 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       action: 'AGENT_RETIRED_PENDING_PURGE',
       actor: principal.actor,
     });
+    // RT9: a retired agent has no jobs left, however many it had.
+    await cancelRuns(state, agentId, principal.actor, 'the agent was retired');
     dropOpsAgent(state, agentId, principal.actor, 'retired');
     registryOf(state).save(agent);
     json(res, 200, agent);
@@ -7930,6 +8012,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
 
     // Stop active runtime compute for the agent if running
     if (state.runtime) {
+      await cancelRuns(state, agentId, principal.actor, 'the agent was deleted');
       await state.runtime.stop(agent).catch(() => undefined);
     }
 
@@ -8086,6 +8169,11 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // #319: a wake allow-list is per agent only; a global/default policy may not carry one.
     if (checked.policy.wakeAgents !== undefined) {
       json(res, 400, { error: 'wakeAgents are set per agent, never in the global policy' });
+      return;
+    }
+    // RT9: the teams an agent serves are per agent only.
+    if (checked.policy.teams !== undefined) {
+      json(res, 400, { error: 'teams are set per agent, never in the global policy' });
       return;
     }
     // E7-S7: a hand-off allow-list is per agent only.

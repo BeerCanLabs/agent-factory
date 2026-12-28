@@ -118,6 +118,9 @@ export function isStartUnanswered(err: unknown): boolean {
 /** RT6: ECS answered that it created no task because there was no room for it. A moment later there may be. */
 const noRoom = (reason: string | undefined): boolean => /capacity|^RESOURCE:/i.test(reason ?? '');
 
+/** RunTask's own refusal when the account runs as many tasks as it may. */
+const isAccountLimit = (err: unknown): boolean => /reached the limit on the number of|LimitExceeded|ThrottlingException/i.test(err instanceof Error ? err.message : '');
+
 const START_RETRY_WINDOW_MS = 60_000;
 const START_RETRY_DELAY_MS = 5_000;
 
@@ -272,12 +275,14 @@ export function ecsRuntime(opts: {
           const none = JSON.parse(out || '{}') as { tasks?: unknown[]; failures?: Array<{ reason?: string }> };
           if (none.tasks?.length || !none.failures?.length || !none.failures.every((f) => noRoom(f.reason))) break;
           refused += 1;
+          ctx.noRoom?.();
           await again(new Error(`RunTask failed: ${none.failures.map((f) => f.reason).join(', ')}`));
         } catch (err) {
           if (isStartUnanswered(err)) {
             await again(err as Error);
             continue;
           }
+          if (isAccountLimit(err)) ctx.noRoom?.();
           if (!isRoleNotYetAssumable(err)) throw err;
           if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting for its task role');
           if (now() + delayMs > deadline) {
@@ -300,8 +305,13 @@ export function ecsRuntime(opts: {
       return { handle: arn };
     },
     async stop(agent, handle) {
-      const arn = handle ?? runningFor(agent.id).pop();
-      if (!arn) return null;
+      // Without a handle: every task this process started for the agent.
+      if (!handle) {
+        const all = runningFor(agent.id);
+        for (const one of all) await this.stop(agent, one);
+        return all.length ? 0 : null;
+      }
+      const arn = handle;
       try {
         await cli(['ecs', 'stop-task', '--cluster', opts.cluster, '--task', arn, '--reason', 'factory scale-to-zero']);
       } catch (err) {

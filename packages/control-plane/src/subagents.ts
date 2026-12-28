@@ -241,7 +241,8 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
   state.agents.set(id, record);
   // E3.2 (#299): GitHub only when the parent has it; the gatekeeper adds the parent's key and forces read-only.
   const routes = state.policies.get(parent.agentId).routes?.includes('github') ? ['models', 'github'] : ['models'];
-  state.policies.setEphemeral(id, { routes, models: [model] });
+  // RT9: a helper works for its parent run's team.
+  state.policies.setEphemeral(id, { routes, models: [model], ...(parent.teamId ? { teams: [parent.teamId] } : {}) });
   let out: { status: number; body: unknown };
   try {
     out = await createRun(state, id, {
@@ -250,6 +251,7 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
       input: { subagent: helperId, instructions: helper.prompt, prompt },
       model,
       parentRunId: parent.runId,
+      ...(parent.teamId ? { teamId: parent.teamId } : {}),
     });
   } catch (err) {
     out = { status: 500, body: { error: 'spawn_failed', message: err instanceof Error ? err.message : String(err) } };

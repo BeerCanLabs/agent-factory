@@ -22,6 +22,8 @@ import type {
   SystemFromTemplateRequest,
   ConnectorPackageView,
   ConnectorAddResult,
+  Team,
+  TeamCapacity,
   TriageIncident,
   StoredModel,
   StagedModel,
@@ -411,6 +413,19 @@ export const factoryApi = {
     return request<{ ok: boolean }>(`/registry/agents/${id}/deploy`, {
       method: 'POST',
     });
+  },
+
+  async listTeams(): Promise<{ teams: Team[]; capacity?: TeamCapacity }> {
+    return request<{ teams: Team[]; capacity?: TeamCapacity }>('/teams');
+  },
+  async createTeam(team: { id: string; name: string; members: string[]; channels: string[] }): Promise<{ team: Team }> {
+    return request<{ team: Team }>('/teams', { method: 'POST', body: JSON.stringify(team) });
+  },
+  async updateTeam(id: string, team: { name: string; members: string[]; channels: string[] }): Promise<{ team: Team }> {
+    return request<{ team: Team }>(`/teams/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(team) });
+  },
+  async deleteTeam(id: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/teams/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
   // The company's policy for an agent (E7): routes, models, hosts, tools, budget. Admin-only to change.

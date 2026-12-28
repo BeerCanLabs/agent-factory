@@ -59,6 +59,21 @@ export class NotStartedError extends Error {
   }
 }
 
+/** RT9: the factory could not tell which team the message is for, or the person may not write for this channel's team. */
+export class TeamRefusedError extends Error {
+  constructor(readonly code: 'team_required' | 'team_not_allowed' | 'agent_does_not_serve_team') {
+    super(code);
+    this.name = 'TeamRefusedError';
+  }
+}
+
+/** One sentence for the channel. It names no team: the channel may be open to others. */
+export function teamRefusedText(agentName: string, code: TeamRefusedError['code']): string {
+  if (code === 'team_required') return `*${agentName} works for more than one of your teams and cannot tell which one this is for. Write in your team's own channel, or ask the factory administrator to link this channel to a team.*`;
+  if (code === 'team_not_allowed') return `⛔ *This channel belongs to a team you are not in, so ${agentName} was not given your message. Please contact the factory administrator.*`;
+  return `*${agentName} does not work for this channel's team. Please contact the factory administrator.*`;
+}
+
 type StartAnswer = { runId?: unknown; state?: unknown; error?: unknown };
 /** The factory's answer when the run a message started never got going. */
 const notStarted = (body: StartAnswer): boolean => body.state === 'FAILED' && typeof body.error === 'string' && body.error.startsWith('start failed');
@@ -84,6 +99,14 @@ export function wakeFailure(status: number, body: string, kind: RefusedKind = 'w
       if (parsed.error === 'unauthorized_caller') {
         return new UnauthorizedCallerError(typeof parsed.reason === 'string' ? parsed.reason : undefined);
       }
+    } catch {
+      /* not a json refusal body */
+    }
+  }
+  if (status === 409 || status === 403) {
+    try {
+      const code = (JSON.parse(body) as { error?: unknown }).error;
+      if (code === 'team_required' || code === 'team_not_allowed' || code === 'agent_does_not_serve_team') return new TeamRefusedError(code);
     } catch {
       /* not a json refusal body */
     }
@@ -197,7 +220,7 @@ export function createWakePath(opts: { factoryUrl: string; token?: string; fetch
         return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
       }
       const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
-      if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError) throw failure;
+      if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError || failure instanceof TeamRefusedError) throw failure;
       console.error(`[gatekeeper-ingress] handoff ${agentId} ${res.status}`);
     },
     deliver: (agentId, msg, requester, state) => (state.asleep ? path.wake(agentId, msg, requester) : path.handoff(agentId, msg, requester)),

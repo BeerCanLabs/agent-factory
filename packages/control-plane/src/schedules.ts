@@ -14,12 +14,13 @@ import type { Principal, Role } from '@beercanlabs/factory-auth';
 import { authorize, authorizeIngress, PrincipalStoreUnavailableError, type AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { DEFAULT_TIMEZONE, cronIssue, isTimeZone, scheduleSurfaceOf, type ScheduledAction, type ScheduleRequester, type ScheduleSurface } from '@beercanlabs/factory-timekeeper';
-import { actorIsAdmin, agentKindOf, effectiveGrantsForActor, json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { actorIsAdmin, agentKindOf, teamActor, effectiveGrantsForActor, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { preferredDmForActor } from './dm-surfaces.js';
 import { createRun, isTerminal, SYSTEM, type Run } from '@beercanlabs/factory-property-manager';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { scheduleView } from './run-view.js';
+import { chooseTeam, mayActFor, teamFromRun, teamsServedBy, type TeamChoice } from './teams.js';
 
 function tokenRolesFromEnv(tokenName: string): Role[] | undefined {
   if (tokenName === 'admin') return ['admin'];
@@ -402,6 +403,31 @@ function resolveScheduleReplyTarget(
   }
 }
 
+/** RT9: who a schedule's requester is, when a team is checked. */
+const requesterActor = (state: FactoryState, r: ScheduleRequester | undefined): string | undefined =>
+  r?.kind === 'principal' ? r.actor : r?.kind === 'identity' ? state.identityLinks?.resolve(r.provider, r.id) : undefined;
+
+/** RT9: a run sees and changes only the schedules of its own team. */
+const runMayTouch = (state: FactoryState, caller: Extract<ScheduleCaller, { kind: 'run' }>, s: ScheduledAction): boolean =>
+  s.agentId === caller.agentId && s.teamId === state.runs.get(caller.runId)?.teamId;
+
+/**
+ * RT9: the team a new or changed schedule is for. A run's schedule is for the run's team. A person's needs both the
+ * person who saves it and the person it will run for to be allowed; left out, it is their one team, or none.
+ */
+function scheduleTeam(state: FactoryState, caller: ScheduleCaller, agentId: string, requested: unknown, requester: ScheduleRequester | undefined): TeamChoice {
+  if (caller.kind === 'run') {
+    const run = state.runs.get(caller.runId);
+    return run ? teamFromRun(state, run, agentId, requested) : { ok: false, status: 403, body: { error: 'team_not_allowed' } };
+  }
+  const saver = teamActor(caller.principal);
+  const chosen = chooseTeam(state, { agentId, requested, actor: requester?.kind === 'system' || !requester ? saver : requesterActor(state, requester) });
+  if (chosen.ok && chosen.teamId && !(saver && mayActFor(state, saver, chosen.teamId))) {
+    return requested === undefined ? { ok: true } : { ok: false, status: 403, body: { error: 'team_not_allowed', message: 'you may not act for that team' } };
+  }
+  return chosen;
+}
+
 /**
  * Fires a dynamic scheduled action by resolving the requester's authority and creating a run.
  * When the schedule has an explicit channel/room or a resolved preferred DM target (#779), passes turnId and replyTo
@@ -418,6 +444,23 @@ export async function fireScheduledAction(state: FactoryState, sched: ScheduledA
   }
   const who = scheduleRunOptions(state, sched);
   if (!who) return undefined;
+  if (sched.teamId) {
+    const legacySystem = sched.requestedBy === undefined || sched.requestedBy.kind === 'system';
+    const actor = legacySystem ? undefined : requesterActor(state, sched.requestedBy);
+    if (!teamsServedBy(state, sched.agentId).includes(sched.teamId) || (!legacySystem && !(actor && mayActFor(state, actor, sched.teamId)))) {
+      state.ledger.append({
+        timestamp: new Date().toISOString(),
+        agentId: sched.agentId,
+        type: 'action',
+        action: 'SCHEDULE_SKIPPED_UNAUTHORIZED',
+        actor: SYSTEM.scheduler,
+        teamId: sched.teamId,
+        reason: 'team_not_allowed',
+        payloadSha256: scheduleLedgerHash(sched, 'team_not_allowed'),
+      });
+      return undefined;
+    }
+  }
   const surface = scheduleSurfaceOf(sched);
   const replyTo = resolveScheduleReplyTarget(state, sched, who);
   const hasReplyTarget = replyTo !== undefined;
@@ -436,6 +479,7 @@ export async function fireScheduledAction(state: FactoryState, sched: ScheduledA
     trigger: 'schedule',
     ...who,
     ...(hasReplyTarget ? { factoryTurn: true } : {}),
+    ...(sched.teamId ? { teamId: sched.teamId } : {}),
     input,
   });
 }
@@ -508,7 +552,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
     if (!canWrite(caller, res)) return true;
     const id = decodeURIComponent(runNow[1]);
     const existing = state.schedules?.get(id);
-    if (caller.kind === 'run' && (!existing || existing.agentId !== caller.agentId)) {
+    if (caller.kind === 'run' && (!existing || !runMayTouch(state, caller, existing))) {
       json(res, 404, { error: 'not_found' });
       return true;
     }
@@ -565,7 +609,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
   if (req.method === 'GET') {
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const agentId = caller.kind === 'run' ? caller.agentId : url.searchParams.get('agent') || undefined;
-    const listed = store?.list(agentId ? { agentId } : undefined) ?? [];
+    const listed = (store?.list(agentId ? { agentId } : undefined) ?? []).filter((x) => caller.kind !== 'run' || runMayTouch(state, caller, x));
     json(res, 200, { schedules: listed.map((x) => shown(state, caller, { ...x, surface: scheduleSurfaceOf(x) })) });
     return true;
   }
@@ -664,6 +708,11 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
     const legacyChannel = (body.channelId as string | undefined) || (body.channel_id as string | undefined) || undefined;
     const surface: ScheduleSurface = explicitSurface ?? (legacyChannel ? { channel: 'discord', channelId: legacyChannel } : { channel: 'preferred' });
     const channelId = discordChannelOf(surface);
+    const team = scheduleTeam(state, caller, agentId, body.teamId ?? existing?.teamId, requestedBy);
+    if (!team.ok) {
+      json(res, team.status, team.body);
+      return true;
+    }
     const schedule: ScheduledAction = {
       id,
       agentId,
@@ -677,6 +726,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
       createdAt: existing ? existing.createdAt : new Date().toISOString(),
       createdVia: existing ? existing.createdVia : (caller.kind === 'run' ? 'agent' : 'api'),
       requestedBy,
+      ...(team.teamId ? { teamId: team.teamId } : {}),
     };
     if (!store) {
       json(res, 503, { error: 'schedules_unavailable' });
@@ -693,7 +743,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
     if (!canWrite(caller, res)) return true;
     const id = decodeURIComponent(one[1]);
     const existing = store?.get(id);
-    if (caller.kind === 'run' && (!existing || existing.agentId !== caller.agentId)) {
+    if (caller.kind === 'run' && (!existing || !runMayTouch(state, caller, existing))) {
       // Another agent's schedule looks exactly like a missing one: a run never learns which ids exist.
       json(res, 404, { error: 'not_found' });
       return true;
@@ -811,6 +861,17 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
     if (!updated.requestedBy) {
       delete updated.requestedBy;
     }
+    // A change of team or of whose authority it carries is checked again; `null` takes the team off.
+    if (caller.kind === 'principal' && body.teamId === null) delete updated.teamId;
+    else if (body.teamId !== undefined || (updated.teamId && caller.kind === 'principal' && body.requestedBy !== undefined)) {
+      const team = scheduleTeam(state, caller, existing.agentId, body.teamId ?? existing.teamId, updated.requestedBy);
+      if (!team.ok) {
+        json(res, team.status, team.body);
+        return true;
+      }
+      if (team.teamId) updated.teamId = team.teamId;
+      else delete updated.teamId;
+    }
     store.save(updated);
     ledgerSchedule(state, caller, 'SCHEDULE_UPDATED', updated);
     json(res, 200, { ok: true, schedule: shown(state, caller, updated) });
@@ -821,7 +882,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
   if (!canWrite(caller, res)) return true;
   const id = decodeURIComponent(one![1]);
   const existing = store?.get(id);
-  if (caller.kind === 'run' && (!existing || existing.agentId !== caller.agentId)) {
+  if (caller.kind === 'run' && (!existing || !runMayTouch(state, caller, existing))) {
     // Another agent's schedule looks exactly like a missing one: a run never learns which ids exist.
     json(res, 404, { error: 'not_found' });
     return true;

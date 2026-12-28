@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { addonGrantsIssue, evaluatePolicyEnvBudget, type AddonGrants } from '@beercanlabs/factory-contract';
+import { addonGrantsIssue, agentTeamsIssue, evaluatePolicyEnvBudget, type AddonGrants } from '@beercanlabs/factory-contract';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
 import { parseHostGrant } from '../egress/dial.js';
@@ -46,6 +46,8 @@ export type AgentPolicy = {
   env?: Record<string, string>;
   /** §6.20 AS6: what this agent may do at each add-on service. Admin-set, per agent only; none by default. */
   addons?: AddonGrants;
+  /** RT9: the teams this agent serves. A job for a team uses only that team's memory. Admin-set, per agent only; none by default. */
+  teams?: string[];
 };
 
 /**
@@ -167,12 +169,16 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons', 'teams']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (((r.routes as string[] | undefined) ?? []).some((id) => id === 'addons' || id.startsWith('addon:'))) return { ok: false, error: 'an add-on is granted in addons, by action, not in routes' };
   if (r.addons !== undefined) {
     const bad = addonGrantsIssue(r.addons);
+    if (bad) return { ok: false, error: bad };
+  }
+  if (r.teams !== undefined) {
+    const bad = agentTeamsIssue(r.teams);
     if (bad) return { ok: false, error: bad };
   }
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
