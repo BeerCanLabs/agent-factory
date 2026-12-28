@@ -266,6 +266,19 @@ describe('gatekeeper-egress kind: buzz route (TSK-388)', { concurrency: false },
     assert.ok(!serialized.includes(bytesToHex(rig.echoKey.sk)));
   });
 
+  it('RT3 the same post sent again with the same time is the same event, and a relay that has it already is a success', async () => {
+    const rig = await setup();
+    const createdAt = Math.floor(Date.now() / 1000) - 200;
+    const post = (over: Record<string, unknown> = {}) => call(rig.port, '/buzz/publish', { token: rig.token, body: { groupId: 'room-ops', content: 'hello', createdAt, ...over } });
+    const [first, again] = [await post(), await post()];
+    assert.equal(first.status, 200, first.text);
+    assert.equal(again.json().id, first.json().id);
+    assert.notEqual((await post({ createdAt: createdAt + 1 })).json().id, first.json().id);
+    for (const bad of [createdAt - 86_400, createdAt + 86_400, 1.5, 'now']) assert.equal((await post({ createdAt: bad })).json().error, 'invalid_created_at', String(bad));
+    const has = await setup({ rejectReason: 'duplicate: already have this event' });
+    assert.equal((await call(has.port, '/buzz/publish', { token: has.token, body: { groupId: 'room-ops', content: 'hello', createdAt } })).status, 200);
+  });
+
   it('S1: refuses pubkey spoofing with 403 pubkey_spoof_denied and unbound agents with 412', async () => {
     const rig = await setup();
     const spoof = await call(rig.port, '/buzz/publish', {

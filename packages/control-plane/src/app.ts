@@ -210,6 +210,7 @@ import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetO
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
+import { wakeKeyOf, wakeOnce } from './wake-key.js';
 import { heldApprovalView, isAnotherPerson, listedRun, mayListRunError, openedRun, openRunContent, shownRun, type StoredRun } from './run-view.js';
 import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
@@ -5267,6 +5268,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (runCreate && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'agents.wake', { agentId: runCreate[1] });
     if (!principal) return;
+    const wakeKey = runCreate[2] === 'wake' ? idempotencyKeyOf(req) : undefined;
+    if (wakeKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
     const body = await readJson(req);
     if (body.callbackUrl !== undefined && typeof body.callbackUrl !== 'string') {
       json(res, 400, { error: 'callbackUrl must be a string' });
@@ -5376,7 +5379,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // Wake and ingress turns keep the caller inside the stored input. Other runs record it on the run
     // so GET /runs/:id/input can deliver it without changing the stored input shape.
     const embedCallerInInput = !isMcpCall && Boolean(caller && (requestedBy || runCreate[2] === 'wake'));
-    const out = await createRun(state, runCreate[1], {
+    const key = wakeKey ? wakeKeyOf(wakeKey, { actor: principal.actor, caller, requestedBy }, body) : undefined;
+    const start = () => createRun(state, runCreate[1], {
       actor: principal.actor,
       trigger: isMcpCall ? 'mcp' : (runCreate[2] === 'wake' ? 'manual' : 'api'),
       input,
@@ -5385,11 +5389,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       ...(requestedBy ? { requestedBy } : {}),
       ...(caller ? { caller, embedCallerInInput } : {}),
       factoryTurn: true,
+      ...(key ? { wakeKey: key } : {}),
     });
-    if (caller) {
+    const out: { status: number; body: unknown; repeated?: boolean } = key ? await wakeOnce(state, runCreate[1], key, start) : await start();
+    if (caller && !out.repeated) {
       attachCallerToRunResult(state, out, caller);
     }
-    json(res, out.status, out.body);
+    json(res, out.status, out.status < 300 ? shownRun(out.body as Run) : out.body);
     return;
   }
 

@@ -73,6 +73,8 @@ export type Run = {
   /** E1.5 (#296): the run that started this helper run, and its agent. Set by the server from the parent run record, never by caller input. */
   parentRunId?: string;
   parentAgentId?: string;
+  /** RT3 (GAP-545): which wake started this run, so the same one sent again finds it. Never shown. */
+  wakeKey?: { id: string; requestSha256: string };
 };
 
 export function isTerminal(state: RunState): boolean {

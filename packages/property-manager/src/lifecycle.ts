@@ -512,6 +512,8 @@ export type CreateRunOptions = {
    * body. The parent agent is read from that run's record, so a caller cannot name it.
    */
   parentRunId?: string;
+  /** RT3 (GAP-545): kept on the run, so a wake sent again with the same key finds it. */
+  wakeKey?: { id: string; requestSha256: string };
 };
 
 /** The single entry point for waking an agent: manual, webhook, cron, event route, gatekeeper-ingress. */
@@ -706,6 +708,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     ...(opts.requestedBy && !isSmoke ? { requestedBy: opts.requestedBy } : {}),
     ...(opts.caller && !isSmoke ? { caller: opts.caller } : {}),
     ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.wakeKey ? { wakeKey: opts.wakeKey } : {}),
     ...parent,
   });
   record(state, run, 'RUN_QUEUED', opts.actor);

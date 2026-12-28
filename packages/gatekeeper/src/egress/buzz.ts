@@ -21,6 +21,8 @@ const GROUP_ID = /^[\w.'-]{1,128}$/;
 const MAX_CONTENT_BYTES = 64 * 1024;
 const RELAY_TIMEOUT_MS = 10_000;
 const AUTH_GRACE_MS = 150;
+/** RT3: how far from now the time a sender gives its post may be. A repeat keeps the first one's time for about 5 minutes. */
+const CREATED_AT_WINDOW_S = 600;
 
 export type BuzzRouteDeps = {
   req: http.IncomingMessage;
@@ -200,7 +202,8 @@ async function runBuzzRelaySession<T>(
         return;
       }
       if (pendingEvent && id === pendingEvent.id) {
-        if (accepted) {
+        // NIP-01: `duplicate` means the relay already has this event, so the first try arrived.
+        if (accepted || msg.startsWith('duplicate')) {
           const ev = pendingEvent;
           pendingEvent = undefined;
           ev.resolve({ ok: true, message: msg });
@@ -396,6 +399,16 @@ async function handleBuzzPublish(deps: BuzzRouteDeps, body: Record<string, unkno
     taskRef = body.taskRef.trim();
   }
 
+  // RT3: the same post sent again with the same time is the same event, with the same id, which a relay keeps once.
+  const now = Math.floor(Date.now() / 1000);
+  let createdAt = now;
+  if (body.createdAt !== undefined) {
+    if (!Number.isInteger(body.createdAt) || Math.abs((body.createdAt as number) - now) > CREATED_AT_WINDOW_S) {
+      return deny(res, ctx, route, 400, 'invalid_created_at');
+    }
+    createdAt = body.createdAt as number;
+  }
+
   const mentionHexes: string[] = [];
   if (body.mentions !== undefined) {
     if (!Array.isArray(body.mentions) || body.mentions.length > 32) {
@@ -429,7 +442,7 @@ async function handleBuzzPublish(deps: BuzzRouteDeps, body: Record<string, unkno
   try {
     signed = await buzzExchange.sign(ctx.run.agentId, {
       kind: 9,
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: createdAt,
       tags,
       content,
     });

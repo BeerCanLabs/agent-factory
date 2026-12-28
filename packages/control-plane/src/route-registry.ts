@@ -3411,6 +3411,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/agents/:id/wake",
     summary: "Wake agent with optional requester attestation",
+    description: "An optional Idempotency-Key header makes a retry safe: the same key, agent and caller gets the run the first request started. 409 idempotency_key_reused when the request is different.",
     staff: "property-manager",
     mcpExposure: "tool",
     toolset: "agents",

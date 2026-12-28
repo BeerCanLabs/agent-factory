@@ -309,7 +309,10 @@ class TestLoop(Base):
     def test_replies_go_where_the_turn_came_from(self):
         _, fake, _ = self.wake(PA, [turn("hi", reply={"channel": "discord", "channelId": "123"})])
         posts = [r for r in fake.requests if r[1] == "/discord/channels/123/messages"]
-        self.assertEqual(posts[0][2], {"content": "ok"})
+        self.assertEqual(posts[0][2]["content"], "ok")
+        # RT3: a repeat after a restart carries the same nonce, so the channel shows the reply once.
+        self.assertTrue(posts[0][2]["enforce_nonce"])
+        self.assertRegex(posts[0][2]["nonce"], r"^[0-9a-f]{25}$")
         self.assertFalse([r for r in fake.requests if r[1].endswith("/reply")])
 
     def test_buzz_replies_route_through_egress_with_thread_hop_and_mentions(self):
@@ -323,6 +326,8 @@ class TestLoop(Base):
         )
         posts = [r for r in fake.requests if r[1] == "/buzz/publish"]
         self.assertEqual(len(posts), 1)
+        # RT3: the event time is fixed once, so a repeat after a restart is the same event.
+        self.assertIsInstance(posts[0][2].pop("createdAt"), int)
         self.assertEqual(
             posts[0][2],
             {"groupId": "room-ops", "content": f"hello {peer_npub}", "hop": 1, "threadId": root_id, "replyTo": msg_id, "mentions": [peer_npub]},
@@ -337,7 +342,8 @@ class TestLoop(Base):
     def test_a_model_failure_is_a_failed_run_not_a_silent_success(self):
         fake = FakeFactory(PA, [turn("hi")])
         self.fakes.append(fake)
-        code = loop.main(Factory({**fake.env(), "FACTORY_MODEL_BASE_URL": "http://127.0.0.1:9/models/v1"}))
+        with mock.patch.object(factory_client, "RETRY_SECONDS", 0.2):  # RT3: a refused connection is given time to come back
+            code = loop.main(Factory({**fake.env(), "FACTORY_MODEL_BASE_URL": "http://127.0.0.1:9/models/v1"}))
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(self.result.read_text())["status"], "failed")
 
@@ -478,7 +484,7 @@ class TestLoop(Base):
         # Verify reply posted to discord route
         discord_msgs = [r for r in fake.requests if r[1] == "/discord/channels/1490373419240521769/messages"]
         self.assertEqual(len(discord_msgs), 1)
-        self.assertEqual(discord_msgs[0][2], {"content": "Here is the rundown."})
+        self.assertEqual(discord_msgs[0][2]["content"], "Here is the rundown.")
 
         # Verify turn remembered in SQLite with surface="discord" and channel_id="1490373419240521769"
         import sqlite3
