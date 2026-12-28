@@ -311,6 +311,8 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_SHUTDOWN_GRACE_MS", value = "110000" },
         # E1: private systems agents may reach, by name. Empty: none.
         { name = "FACTORY_GATEKEEPER_PRIVATE_HOSTS", value = join(",", var.gatekeeper_private_hosts) },
+        # E11: an action no skill declares is refused, unless this is false; then it is recorded and still sent.
+        { name = "FACTORY_ENFORCE_DECLARED_ACTIONS", value = tostring(var.enforce_declared_actions) },
         { name = "FACTORY_GATEKEEPER_EGRESS_ROUTES", value = local.gatekeeper_egress_allowlist },
         { name = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS", value = join(",", local.held_secret_names) },
         # E4: reserved prefix of runtime-added system secrets (control plane writes only; the gatekeeper-egress reads).

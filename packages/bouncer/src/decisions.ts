@@ -290,23 +290,45 @@ export function namesRestliMethod(headers: Record<string, unknown>): boolean {
 }
 
 /**
- * E11, first step: whether a request is one its route's skills declared. True on a route no skill declares actions for,
- * and for GET and HEAD. A held action counts as declared: it still waits for its approval. The path must match as
- * written, whichever way it is normalised; one that cannot be read is not declared.
+ * E11 for a run with no action grants (the factory's own agents): whether a request is one its route's skills declared.
+ * True on a route no skill declares actions for, and for GET and HEAD.
  */
 export function isDeclaredAction(req: { actions?: readonly DeclaredAction[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
   const method = req.method.toUpperCase();
   const declared = (req.actions ?? []).filter((a) => a.route === req.route);
   if (!declared.length || method === 'GET' || method === 'HEAD') return true;
+  return isGrantedAction(req);
+}
+
+/**
+ * E11: whether a request is one of `actions` on its route, reads included. A route with none has nothing it allows. A
+ * held action counts: it still waits for its approval. The path must match as written, whichever way it is normalised;
+ * one that cannot be read matches nothing.
+ */
+export function isGrantedAction(req: { actions?: readonly DeclaredAction[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
   const candidates = req.suffixCandidates ?? [];
   if (req.malformedPath || !candidates.length) return false;
-  const same = declared.filter((a) => a.method.toUpperCase() === method);
+  const same = (req.actions ?? []).filter((a) => a.route === req.route && a.method.toUpperCase() === req.method.toUpperCase());
   return same.some((a) => a.hold && matchPatternInAnyCase(a.path, candidates)) || candidates.every((c) => same.some((a) => matchPatternAgainstCandidates(a.path, [c])));
 }
 
-/** The shape of a path for the record: only words the route's own declared actions use are kept. Anything else could name a person or a thing, and becomes `{}`. */
+/** Words many APIs use for kinds of things. None of them names a person or one thing, so a path's shape may keep them. */
+const API_WORDS = new Set(
+  ('api rest graphql v1 v2 v3 v4 v5 v1.0 v2.0 beta me self user users account accounts org orgs organizations team teams group groups member members ' +
+    'message messages mail mailFolders inbox drafts send reply replyAll forward thread threads attachments labels channel channels chat chats conversations reactions ' +
+    'event events calendar calendars calendarView file files folder folders drive drives documents pages databases blocks query search batch ' +
+    'repo repos repository repositories issue issues comment comments pull pulls merge reviews commit commits branches contents git refs actions runs workflows releases tags ' +
+    'project projects board boards card cards task tasks item items list lists record records contact contacts company companies deals tickets orders invoices customers products ' +
+    'payments reports status health settings permissions roles webhooks').split(' '),
+);
+
+/**
+ * The shape of a path for the record: only words the route's own declared actions use are kept, or common API words when
+ * none is declared there. Anything else could name a person or a thing, and becomes `{}`.
+ */
 export function pathShape(path: string, actions: readonly DeclaredAction[], route: string): string {
-  const words = new Set(actions.filter((a) => a.route === route).flatMap((a) => a.path.split('/')).filter((s) => s && !/[{}*]/.test(s)));
+  const here = actions.filter((a) => a.route === route);
+  const words = here.length ? new Set(here.flatMap((a) => a.path.split('/')).filter((s) => s && !/[{}*]/.test(s))) : API_WORDS;
   const segs = (path.split(/[?#]/, 1)[0] ?? '').split('/').filter(Boolean).slice(0, 12);
   return `/${segs.map((s) => (words.has(s) ? s : '{}')).join('/')}`;
 }

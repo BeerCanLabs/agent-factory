@@ -608,6 +608,11 @@ export interface RequestSummary {
 }
 
 const VERBS: Record<string, string> = { GET: 'read something', POST: 'send something', PUT: 'change something', PATCH: 'change something', DELETE: 'delete something' };
+/** A method in plain words, with the method itself for whoever fixes the skill: "Send something (POST)". */
+export const actionWords = (method: string) => {
+  const words = VERBS[method.toUpperCase()] ?? 'send something';
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)} (${method.toUpperCase()})`;
+};
 const readable = (key: string) => {
   const words = key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);

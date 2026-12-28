@@ -55,6 +55,7 @@ locals {
       -e FACTORY_SECRETS_GCP_PROJECT=${var.project_id} -e FACTORY_SECRETS_GCP_PREFIX=${local.secrets_prefix} \
       -e FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS=${join(",", var.provider_secret_names)} \
       -e FACTORY_RUN_TOKEN_ALG=ES256 -e FACTORY_SHUTDOWN_GRACE_MS=20000 -e FACTORY_GATEKEEPER_PRIVATE_HOSTS=${join(",", var.gatekeeper_private_hosts)} \
+      -e FACTORY_ENFORCE_DECLARED_ACTIONS=${var.enforce_declared_actions} \
       -e FACTORY_GCP_BILLING_PROJECT=${var.gcp_billing_project} \
       -e FACTORY_TRACE_PROMPTS=${var.trace_prompts ? "on" : "off"} -e FACTORY_TRACE_DIR=/tmp/traces \
       -e FACTORY_GATEKEEPER_EGRESS_ROUTES -e FACTORY_MODEL_CATALOG -e FACTORY_DEFAULT_MODEL -e FACTORY_PRICES \

@@ -24,6 +24,7 @@ import { CheckStateLog, DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
+import { grantExistingAgentsOnce } from './action-grants.js';
 import { reconcileAddons } from './addons.js';
 import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
@@ -834,6 +835,17 @@ syncAdmittedFinleyOnStart(state);
 await refreshAdmittedFinleySoulOnStart(state);
 // GAP-413: refresh an unedited shipped Manager soul before serving, so an upgrade hands Chuck the opening budget guide.
 await refreshAdmittedManagerSoulOnStart(state);
+
+// E11: before any request is served. It reads what each agent's skills declare, so not without the configuration store.
+if (state.configs) {
+  try {
+    const granted = grantExistingAgentsOnce(state);
+    if (granted.length) console.log(`[control-plane] approved the declared actions of ${granted.length} existing agent(s): ${granted.join(', ')}`);
+  } catch (err) {
+    // Fails closed: those agents' actions wait for approval, and the next start tries again.
+    console.error(`[control-plane] existing agents' actions not approved: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
 
 const server = createFactoryServer(state);
 // AM7: before any request is served, and after everything a run needs is in place: it may wake agents.

@@ -1,6 +1,6 @@
 spec: 1
 id: gmail
-version: 1.2.0
+version: 1.3.0
 name: Gmail
 description: Search Gmail, create drafts, and read Google Calendar through the factory gatekeeper-egress. Direct sending stays gated. Calendar writes stay off.
 language: python
@@ -20,6 +20,16 @@ actions:
     route: google-gmail
     method: GET
     path: /gmail/v1/users/{userId}/threads
+    hold: false
+  - id: read_thread
+    route: google-gmail
+    method: GET
+    path: /gmail/v1/users/{userId}/threads/{threadId}
+    hold: false
+  - id: read_attachment
+    route: google-gmail
+    method: GET
+    path: /gmail/v1/users/{userId}/messages/{messageId}/attachments/{attachmentId}
     hold: false
   - id: create_draft
     route: google-gmail
