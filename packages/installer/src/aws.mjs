@@ -69,6 +69,7 @@ export function imagesFromRunning(rec, cluster = `factory-${rec.environment || '
   out.console_image = img('console');
   out.garrison_image = img('garrison');
   if (env.FACTORY_RUNTIME_IMAGE) out.shared_runtime_image = env.FACTORY_RUNTIME_IMAGE; // RT1: by commit tag
+  if (env.FACTORY_WORKSPACE_IMAGE) out.workspace_image = digest(env.FACTORY_WORKSPACE_IMAGE); // RT10
   if (env.FACTORY_RUNTIME_COMMIT) out.shared_runtime_commit = env.FACTORY_RUNTIME_COMMIT;
   if (env.FACTORY_RUNTIME_REPO) out.shared_runtime_repo = env.FACTORY_RUNTIME_REPO;
   // Landing-zone agents (var.agents): task families <cluster>-agent-<id>.

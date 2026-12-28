@@ -91,7 +91,7 @@ describe('optional connector packages', () => {
     const catalog = await call(port, '/api/v1/connectors', 'GET', VIEWER);
     assert.equal(catalog.status, 200);
     const ids = (catalog.body.connectors as Array<{ id: string }>).map((c) => c.id).sort();
-    assert.deepEqual(ids, ['buzz', 'discord', 'gmail', 'hotmail', 'tavily-search']);
+    assert.deepEqual(ids, ['buzz', 'discord', 'github-actions', 'gmail', 'hotmail', 'tavily-search']);
     assert.equal(ids.includes('slack'), false);
     const search = (catalog.body.connectors as Array<{ id: string; skill: { present: boolean } | null; systems: string[] }>).find((c) => c.id === 'tavily-search');
     assert.equal(search?.skill?.present, true);
@@ -233,6 +233,20 @@ describe('optional connector packages', () => {
     assert.equal(added.status, 201, JSON.stringify(added.body));
     assert.equal(added.body.skill, null);
     assert.equal(added.body.adoptsSkill, false);
+  });
+
+  it('RT10 adding github-actions adds the GitHub systems and the CI job skill, and approves no job', async () => {
+    const added = await call(port, '/api/v1/connectors/github-actions/add', 'POST', ADMIN, {});
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    assert.deepEqual(added.body.added, ['github', 'github-git']);
+    assert.equal(added.body.skill?.registered, true, JSON.stringify(added.body.skill));
+    const routes = await call(port, '/api/v1/gatekeeper-egress/routes', 'GET', EGRESS);
+    const git = (routes.body.routes as Array<{ id: string; upstream?: string; credential?: { encoding?: string } }>).find((r) => r.id === 'github-git');
+    assert.equal(git?.upstream, 'https://github.com');
+    assert.equal(git?.credential?.encoding, 'basic');
+    const policy = await call(port, '/api/v1/agents/owner-agent/policy', 'GET', VIEWER);
+    assert.equal((policy.body.routes as string[]).includes('github'), false);
+    assert.equal(policy.body.ciJobs, undefined);
   });
 
   it('a viewer cannot add a connector', async () => {

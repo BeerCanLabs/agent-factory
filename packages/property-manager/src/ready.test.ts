@@ -142,6 +142,26 @@ describe('RT7 an agent that is always warm', () => {
     assert.equal((await w.ask(c!, true)).status, 401, 'too late: it may not begin');
   });
 
+  it('RT7, RT10 an agent given a workspace keeps none waiting, and its run starts a container with the workspace', async () => {
+    const w = make();
+    const asked: (boolean | undefined)[] = [];
+    const start = w.state.runtime.start.bind(w.state.runtime);
+    w.state.runtime.start = (agent, secrets, c) => (asked.push(c.workspace), start(agent, secrets, c));
+    await w.ready.tick();
+    const [c] = w.started;
+    await w.ask(c!);
+    w.agent.deployedWorkspace = 'workspace:1';
+    (w.policy as { workspace?: unknown }).workspace = { repositories: ['o/r'] };
+    const out = await w.wake();
+    const run = w.run((out.body as { runId: string }).runId);
+    assert.equal(run.state, 'WORKING');
+    assert.equal(run.startedFrom, undefined, 'not the one that waits');
+    assert.equal(asked.at(-1), true);
+    await w.ready.tick();
+    assert.equal(w.waiting().length, 0);
+    assert.ok(w.actions().includes('READY_CONTAINER_STOPPED:HAS_WORKSPACE'));
+  });
+
   it('RT7 pause, isolate, out of budget and retire stop it, and it stays stopped', async () => {
     for (const [stop, why] of [
       [(w: ReturnType<typeof make>) => applyKillSwitch(w.state, 'a', 'PAUSE', 'admin'), 'PAUSED'],

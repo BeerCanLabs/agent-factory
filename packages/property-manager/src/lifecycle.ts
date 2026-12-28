@@ -48,6 +48,7 @@ export type PropertyManagerPolicies = {
     addons?: Record<string, unknown>;
     /** RT9: the teams the agent serves. */
     teams?: string[];
+    workspace?: object;
   };
   has(agentId: string): boolean;
   /** E1.4 (#295): drops a helper run's in-memory policy when the run ends. */
@@ -805,6 +806,11 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
   return { status: 202, body: await startRun(state, run, bound.env) };
 }
 
+/** RT10: whether this agent's runs have a workspace: its own policy gives one, and its image was built with one. */
+export function hasWorkspace(state: PropertyManagerState, agent: AgentRecord): boolean {
+  return Boolean(agent.deployedWorkspace && !agent.ephemeral && state.policies.has(agent.id) && state.policies.get(agent.id).workspace);
+}
+
 /** Runs whose runtime.start is in flight in this process. The reconciler must not call them lost: a start can wait
  * about 90s for a new agent's task role, and only a run with no start in flight (a restart) is truly lost. */
 const startsInFlight = new Set<string>();
@@ -923,9 +929,10 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       toldNoRoom = true;
     };
     noteStartStages(state, run.runId, { launchRequested: new Date().toISOString() });
-    // RT7, SK4: a container that is already waiting for this agent, or a new one.
-    const ready = await state.ready?.take(agent, run, runEnv, env);
-    const { handle } = ready ?? (await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned, noRoom, ...(memoryPrefix ? { memoryPrefix } : {}), ...(run.lane ? { sideBySide: true } : {}) }));
+    // RT7, SK4: a container that is already waiting for this agent, or a new one. A waiting one has no workspace (RT10).
+    const workspace = hasWorkspace(state, agent);
+    const ready = workspace ? undefined : await state.ready?.take(agent, run, runEnv, env);
+    const { handle } = ready ?? (await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned, noRoom, ...(memoryPrefix ? { memoryPrefix } : {}), ...(run.lane ? { sideBySide: true } : {}), ...(workspace ? { workspace: true } : {}) }));
     if (abandoned()) {
       await state.runtime.stop(agent, handle).catch((e) => console.warn(`could not stop the abandoned task of run ${run.runId}: ${e instanceof Error ? e.message : e}`));
       const now = state.runs.get(run.runId);

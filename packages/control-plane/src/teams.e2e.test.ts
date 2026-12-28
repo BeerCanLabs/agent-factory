@@ -238,6 +238,21 @@ describe('RT9 an agent that serves teams runs its jobs side by side', () => {
     assert.equal(f.state.agents.size, 3);
   });
 
+  it('RT10 two coding jobs of one team on one repository each get a container with a workspace of their own', async () => {
+    f = await factory();
+    Object.assign(f.state.agents.get('coder')!, { createdFrom: 'configuration', deployedWorkspace: 'workspace:1' });
+    f.state.policies.set('coder', { routes: [], teams: ['alpha'], workspace: { repositories: ['acme/app'] } });
+    const started: Array<{ runId: string; workspace?: boolean }> = [];
+    const start = f.runtime.start.bind(f.runtime);
+    f.runtime.start = async (agent, spec, ctx) => (started.push({ runId: ctx.runEnv.FACTORY_RUN_ID, workspace: ctx.workspace }), start(agent, spec, ctx));
+    const [one, two] = await Promise.all([1, 2].map(() => f.call('user:ann', 'POST', '/agents/coder/wake', { input: { text: 'fix it' } })));
+    assert.deepEqual([one.body.state, two.body.state, one.body.teamId, two.body.teamId], ['WORKING', 'WORKING', 'alpha', 'alpha']);
+    assert.notEqual(one.body.runId, two.body.runId);
+    assert.deepEqual(started.map((s) => s.runId).sort(), [one.body.runId, two.body.runId].sort(), 'one container for each job');
+    assert.ok(started.every((s) => s.workspace === true));
+    assert.equal(live().length, 2);
+  });
+
   it('one conversation has one live run: later messages go to it, in order, and another channel has its own', async () => {
     f = await factory();
     const one = await f.say('1', '5', 'm1');
