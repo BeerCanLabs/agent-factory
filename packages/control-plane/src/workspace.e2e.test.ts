@@ -101,6 +101,19 @@ describe('RT10 a workspace is given by an admin', { concurrency: false }, () => 
     assert.equal(state.policies.get('coder').workspace, undefined);
   });
 
+  it('RT10 so are the CI jobs an agent may start', async () => {
+    const ciJobs = [{ repository: 'acme/app', workflow: 'test.yml', ref: 'main' }];
+    assert.equal((await call('PUT', '/agents/coder/policy', { routes: ['models'], ciJobs }, 'user:ann')).status, 403);
+    assert.equal((await call('PUT', '/registry/agents/coder/budget', { routes: ['models'], ciJobs })).status, 403);
+    assert.equal((await call('PUT', '/policies/budget', { routes: [], ciJobs })).status, 400);
+    assert.equal((await call('PUT', '/agents/coder/policy', { routes: [], ciJobs: [{ ...ciJobs[0], ref: '*' }] })).status, 400);
+    assert.equal((await call('PUT', '/agents/coder/policy', { routes: ['models'], ciJobs })).status, 200);
+    assert.equal((await call('PUT', '/registry/agents/coder/budget', { routes: ['models'], budgetUsd: { perDay: 2 } })).status, 200);
+    assert.deepEqual(state.policies.get('coder').ciJobs, ciJobs, 'the budget route keeps them');
+    assert.equal((await call('PUT', '/agents/coder/policy', { routes: ['models'] })).status, 200);
+    assert.equal(state.policies.get('coder').ciJobs, undefined);
+  });
+
   it('is refused where no image could carry it', async () => {
     assert.equal((await call('PUT', '/agents/cartridge/policy', { routes: [], workspace: WORKSPACE })).body.error, 'workspace_needs_shared_runtime');
     delete state.workspaceImage;

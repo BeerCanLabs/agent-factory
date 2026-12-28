@@ -25,8 +25,9 @@ import { CredentialCache } from './credential-cache.js';
 import { EchoGuard } from './echo-guard.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import { ADDON_ASSERTION_HEADER } from '@beercanlabs/factory-auth';
-import { addonRoute, isAddonHost, type WorkspaceSetting } from '@beercanlabs/factory-contract';
+import { addonRoute, isAddonHost, type CiJob, type WorkspaceSetting } from '@beercanlabs/factory-contract';
 import { addonHeaders, addonTemplateProblem, addonUpstream, matchAddonAction, parseAddonUrl, type RunAddon } from './addon-route.js';
+import { ciCall, download, type CiCall } from './ci-jobs.js';
 import { MAX_PUSH_BYTES, defaultBranchOf, readPush, workspaceCall } from './workspace.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
@@ -111,6 +112,8 @@ export type Policy = {
   secondaryModel?: string;
   /** RT10: the repositories and package sites of the agent's workspace. */
   workspace?: WorkspaceSetting;
+  /** RT10: the CI jobs the agent may start. */
+  ciJobs?: CiJob[];
 };
 
 export type RunContext = {
@@ -1553,6 +1556,35 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     m?.requests.add(1, { route: route.id, outcome: 'address_not_allowed', agent: ctx.run.agentId });
     ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ADDRESS_NOT_ALLOWED', host: err.host, reason: err.reason });
     send(res, 403, { error: 'address_not_allowed', host: err.host });
+  }
+
+  /** RT10: a CI job's log or output file, fetched from where GitHub keeps it. */
+  async function sendCiResult(res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, call: Extract<CiCall, { kind: 'download' }>, credHeader: string | undefined, cred: string | undefined): Promise<void> {
+    const target = resolveUpstreamTarget(route.upstream!, rest);
+    if (!target.ok) return deny(res, ctx, route, 400, 'bad_path');
+    const gone = new AbortController();
+    const onGone = () => gone.abort();
+    res.once('close', onGone);
+    const got = await download({
+      url: target.dest,
+      headers: { 'user-agent': 'factory', accept: 'application/vnd.github+json', ...(credHeader && cred ? { [credHeader]: cred } : {}) },
+      log: call.log,
+      addressesOf: (url, own) => resolveChecked(url.hostname, own ? reachOf(route, url) : 'public', opts.resolveHost),
+      signal: gone.signal,
+    });
+    res.off('close', onGone);
+    if (!got.ok) return deny(res, ctx, route, got.status, got.error);
+    // S1: an answer that holds a credential is not passed on.
+    if ([...secretValues].some((v) => got.body.includes(v))) {
+      ledger(ctx, route, { type: 'action', action: 'SECRET_ECHO_BLOCKED', host: got.host });
+      return deny(res, ctx, route, 502, 'secret_echo_blocked');
+    }
+    ledger(ctx, route, { type: 'action', action: got.status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS', host: got.host, bytes: got.body.length });
+    if (got.status === 401) evictCredential(route, ctx);
+    if (got.status >= 200 && got.status < 300) replies.sawDataRead(ctx.run.runId);
+    m?.requests.add(1, { route: route.id, outcome: String(got.status) });
+    res.writeHead(got.status, { 'content-type': got.type, 'content-length': String(got.body.length), ...(got.truncated ? { 'x-factory-truncated': '1' } : {}) });
+    res.end(got.body);
   }
 
   /**
@@ -3689,6 +3721,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       // RT10: a push is checked just before it is sent, which only an ordinary route does.
       if (workspace && (route.kind !== 'http' || route.connection || gatedName)) return deny(res, ctx, route, 403, 'workspace_route_not_supported');
+      // RT10: a CI job is started only when an admin approved it. Before any hold, so a person is never asked about another.
+      const sentTo = route.upstream && route.kind === 'http' ? resolveUpstreamTarget(route.upstream, rest) : undefined;
+      if (sentTo && !sentTo.ok) return deny(res, ctx, route, 400, 'bad_path');
+      const ci = sentTo && ciCall(ctx.policy.ciJobs, githubKindOf(route), route.id, req.method, rest, sentTo.dest.pathname, req.headers, raw);
+      if (ci?.kind === 'refused') return deny(res, ctx, route, 403, ci.why);
+      if (ci?.kind === 'start') raw = ci.body;
       let gated: { secret: string; destination: string; value?: string } | undefined;
       // Model routes report their start once the model is known (handleLlm, handleModels).
       if (route.kind !== 'llm' && route.kind !== 'models') call?.start();
@@ -3863,7 +3901,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           if (push.branches.includes(main)) return deny(res, ctx, route, 403, 'push_not_allowed', { reason: 'default_branch' });
         }
       }
+      if (ci?.kind === 'download') return await sendCiResult(res, ctx, route, rest, ci, appCred ? 'authorization' : route.credential?.header?.toLowerCase(), cred);
       const status = await forward(req, res, route, rest, raw, cred, undefined, undefined, appCred ? 'authorization' : undefined);
+      if (ci?.kind === 'start' && status >= 200 && status < 300) ledger(ctx, route, { type: 'action', action: 'CI_JOB_STARTED', repository: ci.job.repository, workflow: ci.job.workflow, ref: ci.job.ref });
       if (app) ledger(ctx, route, { type: 'action', action: 'GITHUB_APP_KEY_USED', org: app.org });
       // AP3.2: a successful read consults the system; a write, or anything on the Discord route, does not.
       if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);

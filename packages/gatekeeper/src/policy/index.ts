@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { addonGrantsIssue, agentTeamsIssue, evaluatePolicyEnvBudget, workspaceIssue, type AddonGrants, type WorkspaceSetting } from '@beercanlabs/factory-contract';
+import { addonGrantsIssue, agentTeamsIssue, ciJobsIssue, evaluatePolicyEnvBudget, workspaceIssue, type AddonGrants, type CiJob, type WorkspaceSetting } from '@beercanlabs/factory-contract';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
 import { parseHostGrant } from '../egress/dial.js';
@@ -50,6 +50,8 @@ export type AgentPolicy = {
   teams?: string[];
   /** RT10: the repositories and package sites of this agent's workspace. Admin-set, per agent only; none by default. */
   workspace?: WorkspaceSetting;
+  /** RT10: the CI jobs this agent may start. Admin-set, per agent only; none by default. */
+  ciJobs?: CiJob[];
 };
 
 /**
@@ -171,7 +173,7 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons', 'teams', 'workspace']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons', 'teams', 'workspace', 'ciJobs']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (((r.routes as string[] | undefined) ?? []).some((id) => id === 'addons' || id.startsWith('addon:'))) return { ok: false, error: 'an add-on is granted in addons, by action, not in routes' };
@@ -181,6 +183,10 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
   }
   if (r.teams !== undefined) {
     const bad = agentTeamsIssue(r.teams);
+    if (bad) return { ok: false, error: bad };
+  }
+  if (r.ciJobs !== undefined) {
+    const bad = ciJobsIssue(r.ciJobs);
     if (bad) return { ok: false, error: bad };
   }
   if (r.workspace !== undefined) {

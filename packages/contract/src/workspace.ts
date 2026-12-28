@@ -13,7 +13,7 @@ export type WorkspaceSetting = {
 export const WORKSPACE_GIT_ROUTE = 'github-git';
 export const WORKSPACE_API_ROUTE = 'github';
 
-const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+export const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 const SITE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/;
 /** Code comes only from the approved repositories, so the code host is never a package site. */
 const CODE_HOST = /(^|\.)github\.com(:\d+)?$/;

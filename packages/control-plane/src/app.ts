@@ -7914,7 +7914,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // refuses a different one (the console saves the whole policy it read, env included, unchanged).
     const currentEnv = state.policies.get(agentId)?.env;
     if (policyInput && typeof policyInput === 'object' && !Array.isArray(policyInput)) {
-      const { env: sentEnv, addons: sentAddons, teams: sentTeams, workspace: sentWorkspace, ...rest } = policyInput as Record<string, unknown>;
+      const { env: sentEnv, addons: sentAddons, teams: sentTeams, workspace: sentWorkspace, ciJobs: sentCiJobs, ...rest } = policyInput as Record<string, unknown>;
       const sorted = (e: unknown) => JSON.stringify(e && typeof e === 'object' ? Object.entries(e).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)) : e);
       if (sentEnv !== undefined && sorted(sentEnv) !== sorted(currentEnv ?? {})) {
         json(res, 403, { error: 'env is set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
@@ -7926,13 +7926,13 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
         json(res, 403, { error: 'addons are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
         return;
       }
-      // RT9, RT10: and so are the teams an agent serves and its workspace.
-      const { teams, workspace } = state.policies.get(agentId) ?? {};
-      if ((sentTeams !== undefined && canonicalJson(sentTeams) !== canonicalJson(teams ?? [])) || (sentWorkspace !== undefined && canonicalJson(sentWorkspace) !== canonicalJson(workspace ?? {}))) {
-        json(res, 403, { error: 'teams and workspace are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
+      // RT9, RT10: and so are the teams an agent serves, its workspace and its CI jobs.
+      const { teams, workspace, ciJobs } = state.policies.get(agentId) ?? {};
+      if ((sentTeams !== undefined && canonicalJson(sentTeams) !== canonicalJson(teams ?? [])) || (sentWorkspace !== undefined && canonicalJson(sentWorkspace) !== canonicalJson(workspace ?? {})) || (sentCiJobs !== undefined && canonicalJson(sentCiJobs) !== canonicalJson(ciJobs ?? []))) {
+        json(res, 403, { error: 'teams, workspace and ciJobs are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
         return;
       }
-      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}), ...(teams ? { teams } : {}), ...(workspace ? { workspace } : {}) };
+      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}), ...(teams ? { teams } : {}), ...(workspace ? { workspace } : {}), ...(ciJobs ? { ciJobs } : {}) };
     }
     const checked = validatePolicy(policyInput);
     if (!checked.ok) {
@@ -8204,6 +8204,10 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // RT10: so is a workspace.
     if (checked.policy.workspace !== undefined) {
       json(res, 400, { error: 'workspace is set per agent, never in the global policy' });
+      return;
+    }
+    if (checked.policy.ciJobs !== undefined) {
+      json(res, 400, { error: 'ciJobs are set per agent, never in the global policy' });
       return;
     }
     // E7-S7: a hand-off allow-list is per agent only.
