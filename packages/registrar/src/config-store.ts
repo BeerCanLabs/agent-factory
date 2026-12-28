@@ -628,11 +628,11 @@ export class GcsConfigBackend implements ConfigBackend {
 }
 
 /** `FACTORY_CONFIG_STORE_URI`: `s3://bucket/prefix`, `gs://bucket/prefix`, `gcs://bucket/prefix`, `file:///path` or a plain path. Unset: `fallbackDir`. */
-export function configBackendFromEnv(uri: string | undefined, fallbackDir: string, cli?: AwsCli, s3Reader?: S3ObjectReader, cacheFile?: string): ConfigBackend {
+export function configBackendFromEnv(uri: string | undefined, fallbackDir: string, cli?: AwsCli, s3Reader?: S3ObjectReader, cacheFile?: string, gcs?: GcsConfigBackendOptions): ConfigBackend {
   const u = uri?.trim();
   if (!u) return new FileConfigBackend(fallbackDir);
   if (u.startsWith('s3://')) return new S3ConfigBackend(u, cli, cacheFile ? { cacheFile } : undefined, s3Reader);
-  if (u.startsWith('gs://') || u.startsWith('gcs://')) return new GcsConfigBackend(u);
+  if (u.startsWith('gs://') || u.startsWith('gcs://')) return new GcsConfigBackend(u, gcs);
   if (u.startsWith('file://')) return new FileConfigBackend(u.slice('file://'.length));
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) throw new Error(`FACTORY_CONFIG_STORE_URI must be s3://, gs://, gcs://, file:// or a path, got ${u}`);
   return new FileConfigBackend(u);

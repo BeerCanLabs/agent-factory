@@ -3,7 +3,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rea
 import { readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
-import { StateFile, stateFileNames, writeFileAtomic } from '@beercanlabs/factory-ledger';
+import { assertStateWriter, StateFile, stateFileNames, writeFileAtomic } from '@beercanlabs/factory-ledger';
 
 export const TERMINAL_STATES = [
   'DONE',
@@ -210,23 +210,38 @@ async function gcsRuns(uri: string, opts: FileRunStoreOpenOptions): Promise<{ na
       if (!res.ok) throw new Error(`Cloud Storage answered ${res.status}`);
       return res;
     };
-    const names: string[] = [];
-    let pageToken: string | undefined;
-    do {
-      // The delimiter leaves the archive's own folder out.
-      const params = new URLSearchParams({ prefix, delimiter: '/', fields: 'items(name),nextPageToken', ...(pageToken ? { pageToken } : {}) });
-      const page = (await (await get(`${objects}?${params}`)).json()) as { items?: Array<{ name: string }>; nextPageToken?: string };
-      for (const { name } of page.items ?? []) {
-        const own = name.startsWith(prefix) ? name.slice(prefix.length) : '';
-        if (own && !own.includes('/')) names.push(own);
-      }
-      pageToken = page.nextPageToken;
-    } while (pageToken);
-    return { names, read: async (name) => (await get(`${objects}/${encodeURIComponent(prefix + name)}?alt=media`)).text() };
+    const names = new Set<string>();
+    /** One listing, or its first page; whether there was more. */
+    const list = async (range: Record<string, string>, all: boolean): Promise<boolean> => {
+      let pageToken: string | undefined;
+      do {
+        // The delimiter leaves the archive's own folder out.
+        const params = new URLSearchParams({ prefix, delimiter: '/', fields: 'items(name,generation),nextPageToken', ...range, ...(pageToken ? { pageToken } : {}) });
+        const page = (await (await get(`${objects}?${params}`)).json()) as { items?: Array<{ name: string }>; nextPageToken?: string };
+        for (const { name } of page.items ?? []) {
+          const own = name.startsWith(prefix) ? name.slice(prefix.length) : '';
+          if (own && !own.includes('/')) names.add(own);
+        }
+        pageToken = page.nextPageToken;
+      } while (pageToken && all);
+      return Boolean(pageToken);
+    };
+    // Pages of one listing come one after another; a store with many is listed in parts, by the first digit of the run id.
+    if (await list({}, false)) {
+      const edges = [...'123456789abcdef'].map((digit) => prefix + digit);
+      await Promise.all([undefined, ...edges].map((from, k) => list({ ...(from ? { startOffset: from } : {}), ...(edges[k] ? { endOffset: edges[k] } : {}) }, true)));
+    }
+    return { names: [...names], read: async (name) => (await get(`${objects}/${encodeURIComponent(prefix + name)}?alt=media`)).text() };
   } catch (err) {
     console.warn(`[runs] reading runs from the mounted directory: ${err instanceof Error ? err.message : String(err)}`);
     return undefined;
   }
+}
+
+/** LG1: read every run document through `opts.fetch`, which keeps them for the start that follows. Writes nothing. */
+export async function readRunsAhead(uri: string, opts: FileRunStoreOpenOptions): Promise<void> {
+  const bucket = await gcsRuns(uri, opts);
+  if (bucket) await eachOf(runFileNames(bucket.names), opts.concurrency ?? READERS, async (name) => void (await bucket.read(name).catch(() => undefined)));
 }
 
 /** A finished run leaves the store for its month's archive after this long, and never before last month is over. */
@@ -310,6 +325,7 @@ export class FileRunStore extends MemoryRunStore {
       // Skip a run that changed while an earlier file was being moved.
       const runs = planned.filter((run) => this.runs.get(run.runId) === run);
       if (!runs.length) continue;
+      assertStateWriter();
       mkdirSync(dirname(path), { recursive: true });
       const fd = openSync(path, 'a');
       try {
@@ -322,6 +338,7 @@ export class FileRunStore extends MemoryRunStore {
       for (const run of runs) this.forget(run);
       await eachOf(runs, READERS, async ({ runId }) => {
         if (!this.runs.has(runId)) {
+          assertStateWriter();
           await rm(join(this.dir, `${runId}.json`), { force: true });
           await rm(join(this.dir, `${runId}.json.prev`), { force: true });
         }

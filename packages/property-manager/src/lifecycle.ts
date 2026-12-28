@@ -135,7 +135,8 @@ export type MailboxMessage = StoredMessage;
 
 export type MailboxQueue = {
   messages: MailboxMessage[];
-  waiters: Array<(msg: MailboxMessage) => void>;
+  /** Runs waiting for a message; `null` tells one there is none yet. */
+  waiters: Array<(msg: MailboxMessage | null) => void>;
   /** AM7: handed to a run that has not asked for its next message yet, so not known to be handled. */
   handed?: MailboxMessage[];
 };

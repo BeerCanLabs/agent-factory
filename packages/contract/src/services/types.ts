@@ -310,6 +310,7 @@ export const SPLIT_FILES: readonly string[] = [
 /** Entry points that wire the members together; they belong to no one member. */
 export const COMPOSITION_ROOT_FILES: readonly string[] = [
   'packages/control-plane/src/index.ts',
+  'packages/control-plane/src/standby.ts',
   'packages/gatekeeper/src/index.ts',
 ];
 

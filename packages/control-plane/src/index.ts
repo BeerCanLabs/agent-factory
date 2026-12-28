@@ -4,7 +4,7 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Checkpointer, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SEAL_ROWS, SharedLease, StateFile, StateFileDamagedError, checkpointSinkFromEnv, dataDirFromEnv, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, openLedger, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment, type SegmentRecord } from '@beercanlabs/factory-ledger';
+import { answerStateFilesFrom, Checkpointer, fenceStateFiles, FileLedger, GcsReadAhead, LedgerFencedError, LedgerLease, LeaseHeldError, SEAL_ROWS, SharedLease, StateFile, StateFileDamagedError, checkpointSinkFromEnv, dataDirFromEnv, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, openLedger, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment, type SegmentRecord } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -17,6 +17,7 @@ import {
   registryOf,
   VersionedConfigStore,
 } from '@beercanlabs/factory-registrar';
+import { READ_ELSEWHERE, readAhead } from './standby.js';
 import { createFactoryServer, createProbeServer, FactoryState, privateHealthProbeConfigured, relinkVendorModels } from './app.js';
 import { sdkAwsCli } from './aws/sdk-cli.js';
 import { sdkS3Reader } from './aws/s3-reader.js';
@@ -102,7 +103,7 @@ const probeEnabled = privateHealthProbeConfigured();
 if (probeEnabled) {
   createProbeServer(() => factoryReady).listen(PROBE_PORT, '0.0.0.0', () => console.log(`[control-plane] health probe listener on :${PROBE_PORT} (503 until ready)`));
 }
-// LG1: exactly one writer per ledger. Take the lease before loading any state; never share it with another process.
+// LG1: exactly one writer per ledger. The lease is held before any state is trusted, served or written; never share it with another process.
 mkdirSync(dirname(LEDGER_PATH), { recursive: true });
 const LEASE_TTL_MS = parseInt(process.env.FACTORY_LEDGER_LEASE_TTL_MS || '30000', 10);
 const leaseLost = (why: string) => {
@@ -115,10 +116,13 @@ let sharedLease: SharedLease | undefined;
 let handOver: (() => void) | undefined;
 let handOverAsked = false;
 let releaseLease: () => Promise<void>;
+/** Reads made before the lease was held, and every later write to Cloud Storage. Only where instances overlap. */
+let ahead: GcsReadAhead | undefined;
 if (leaseStore) {
   // Instances that do not share a disk, on a platform that starts the new one first: ask the old one to hand over.
   sharedLease = new SharedLease(leaseStore, {
     ttlMs: LEASE_TTL_MS,
+    pollMs: 250,
     onLost: leaseLost,
     onHandOver: (to) => {
       console.log(`[control-plane] ${to} asked for the ledger lease`);
@@ -127,8 +131,16 @@ if (leaseStore) {
     },
     log: (m) => console.log(`[control-plane] ${m}`),
   });
+  // LG1: an old instance that wakes after another took over writes nothing: not a row, a state file or a document.
+  const writer = () => sharedLease!.held;
+  fenceStateFiles(writer);
+  // The old one goes on serving while this one reads; it is asked to hand over only when there is little left to do.
+  ahead = new GcsReadAhead({ mayWrite: writer });
+  await readAhead(ahead, process.env, DATA_DIR, (m) => console.log(`[control-plane] ${m}`));
+  startupMark('read-ahead');
   await sharedLease.acquire();
   sharedLease.keepAlive();
+  ahead.takeOver();
   releaseLease = () => sharedLease!.release();
   console.log(`[control-plane] ledger lease held by ${sharedLease.holder} in ${leaseStore.description}`);
 } else {
@@ -150,6 +162,15 @@ if (leaseStore) {
 let acceptingRows = true;
 const mayAppend = sharedLease ? () => acceptingRows && sharedLease!.held : undefined;
 startupMark('lease');
+if (ahead && process.env.FACTORY_DATA_STORE_URI) {
+  try {
+    answerStateFilesFrom(await ahead.documents(process.env.FACTORY_DATA_STORE_URI, DATA_DIR, READ_ELSEWHERE));
+    startupMark('state-files');
+  } catch (err) {
+    console.warn(`[control-plane] state files are read from the mounted directory: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+const gcs = ahead ? { fetch: ahead.fetch } : undefined;
 
 // S3 reads at start-up go over one SDK client (the kernel packages shell out to the AWS CLI otherwise: a Python start per call).
 // #726: every kernel AWS call (S3 writes and deletes, SQS, EventBridge) goes through the SDK, never an `aws` subprocess.
@@ -158,7 +179,7 @@ const s3Reader = [process.env.FACTORY_CONFIG_STORE_URI, process.env.FACTORY_LEDG
 // The configuration store is read-only to open and independent of the ledger: read it while the ledger is verified.
 const configOpening = (async () => {
   try {
-    return { store: await VersionedConfigStore.open(configBackendFromEnv(process.env.FACTORY_CONFIG_STORE_URI, join(DATA_DIR, 'config'), awsCli, s3Reader, join(DATA_DIR, 'config-cache.json'))) };
+    return { store: await VersionedConfigStore.open(configBackendFromEnv(process.env.FACTORY_CONFIG_STORE_URI, join(DATA_DIR, 'config'), awsCli, s3Reader, join(DATA_DIR, 'config-cache.json'), gcs)) };
   } catch (err) {
     return { err };
   }
@@ -206,7 +227,7 @@ const inspector = createInspector();
   let bootSegment = readSegment(LEDGER_PATH);
   const highestOccupied = occupied.at(-1) ?? 1;
   if (!bootSegment && highestOccupied > 1) {
-    const restoreSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(wormUri, { segment: highestOccupied } as never) }, s3Reader, awsCli);
+    const restoreSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(wormUri, { segment: highestOccupied } as never) }, s3Reader, awsCli, gcs);
     if (restoreSink) {
       try {
         const hydrated = await hydrateLedgerFromSink(LEDGER_PATH, restoreSink);
@@ -223,7 +244,7 @@ const inspector = createInspector();
       console.warn(`[control-plane] restored missing ledger segment record for segment ${highestOccupied} from write-once checkpoints`);
     }
   }
-  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(wormUri, bootSegment) }, s3Reader, awsCli);
+  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(wormUri, bootSegment) }, s3Reader, awsCli, gcs);
   if (bootSink) {
     try {
       const hydrated = await hydrateLedgerFromSink(LEDGER_PATH, bootSink);
@@ -241,7 +262,7 @@ const SEGMENT_ROWS = parseInt(process.env.FACTORY_LEDGER_SEGMENT_ROWS || '', 10)
 const monthStart = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
 const wormSegments = async () => occupiedSegmentsFromKeys(await listLedgerWormKeys(process.env.FACTORY_LEDGER_WORM_URI, s3Reader, awsCli));
 const wormSinkOf = (record: SegmentRecord | undefined) =>
-  checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, record) }, s3Reader, awsCli);
+  checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, record) }, s3Reader, awsCli, gcs);
 const wormCopyOf = (segment: number) => wormSinkOf({ segment } as SegmentRecord);
 const openSegments = () =>
   openLedger(LEDGER_PATH, {
@@ -354,14 +375,15 @@ const modelStore = new ModelStore(
 // M6 (GAP-460): which agents may use which restricted models.
 const modelAccess = new ModelAccessStore(join(DATA_DIR, 'models', 'access.json'));
 
+const docOptions = { cli: awsCli, ...(gcs ? { gcs } : {}) };
 const GROUPS_DIR = process.env.FACTORY_GROUPS_DIR || join(DATA_DIR, 'groups');
 const groups = await GroupStore.open(GROUPS_DIR);
 const principals = await PrincipalStore.open(
-  docBackendFromUri<PrincipalsDoc>(process.env.FACTORY_PRINCIPALS_STORE_URI, join(DATA_DIR, 'auth', 'principals'), awsCli),
+  docBackendFromUri<PrincipalsDoc>(process.env.FACTORY_PRINCIPALS_STORE_URI, join(DATA_DIR, 'auth', 'principals'), docOptions),
   { startDamaged: true },
 );
 const grants = await GrantStore.open(
-  docBackendFromUri<GrantsDoc>(process.env.FACTORY_GRANTS_STORE_URI, join(DATA_DIR, 'auth', 'grants'), awsCli),
+  docBackendFromUri<GrantsDoc>(process.env.FACTORY_GRANTS_STORE_URI, join(DATA_DIR, 'auth', 'grants'), docOptions),
   {
     startDamaged: true,
     principals,
@@ -370,7 +392,7 @@ const grants = await GrantStore.open(
 );
 
 const keys = await ApiKeyStore.open(
-  docBackendFromUri<ApiKeysDoc>(process.env.FACTORY_KEYS_STORE_URI, join(DATA_DIR, 'auth', 'keys'), awsCli),
+  docBackendFromUri<ApiKeysDoc>(process.env.FACTORY_KEYS_STORE_URI, join(DATA_DIR, 'auth', 'keys'), docOptions),
 );
 // S10 (#376): a fresh install's generated gatekeeper keys (FACTORY_SEED_KEY_*), registered by hash if absent. Unset on
 // an existing deployment, so nothing happens there.
@@ -379,16 +401,16 @@ for (const r of await seedServiceKeys(keys)) {
   else console.log(`[control-plane] service key seed for ${r.owner}: ${r.outcome}`);
 }
 const speakAs = await SpeakAsGrantStore.open(
-  docBackendFromUri<SpeakAsDoc>(process.env.FACTORY_SPEAK_AS_STORE_URI, join(DATA_DIR, 'auth', 'speak-as'), awsCli),
+  docBackendFromUri<SpeakAsDoc>(process.env.FACTORY_SPEAK_AS_STORE_URI, join(DATA_DIR, 'auth', 'speak-as'), docOptions),
 );
 
 const idpConfig = await IdpConfigStore.open(
-  docBackendFromUri<IdpConfigDoc>(process.env.FACTORY_IDP_CONFIG_STORE_URI, join(DATA_DIR, 'auth', 'idp-config'), awsCli),
+  docBackendFromUri<IdpConfigDoc>(process.env.FACTORY_IDP_CONFIG_STORE_URI, join(DATA_DIR, 'auth', 'idp-config'), docOptions),
 );
 // #940: first-run setup (claim session, pending provider, lock).
-const setup = await SetupStore.open(docBackendFromUri<SetupDoc>(process.env.FACTORY_SETUP_STORE_URI, join(DATA_DIR, 'auth', 'setup'), awsCli));
+const setup = await SetupStore.open(docBackendFromUri<SetupDoc>(process.env.FACTORY_SETUP_STORE_URI, join(DATA_DIR, 'auth', 'setup'), docOptions));
 const mcpOAuthStore = await McpOAuthStore.open(
-  docBackendFromUri<McpOAuthDoc>(process.env.FACTORY_MCP_OAUTH_STORE_URI, join(DATA_DIR, 'auth', 'mcp-oauth'), awsCli),
+  docBackendFromUri<McpOAuthDoc>(process.env.FACTORY_MCP_OAUTH_STORE_URI, join(DATA_DIR, 'auth', 'mcp-oauth'), docOptions),
 );
 const factoryOrigin = process.env.FACTORY_FACTORY_ORIGIN?.trim();
 if (factoryOrigin) {
@@ -399,17 +421,17 @@ if (factoryOrigin) {
   });
 }
 const sessions = await SessionStore.open(
-  docBackendFromUri<SessionsDoc>(process.env.FACTORY_SESSIONS_STORE_URI, join(DATA_DIR, 'auth', 'sessions'), awsCli),
+  docBackendFromUri<SessionsDoc>(process.env.FACTORY_SESSIONS_STORE_URI, join(DATA_DIR, 'auth', 'sessions'), docOptions),
 );
 const revocations = await RevocationSet.open(
-  docBackendFromUri<RevocationDoc>(process.env.FACTORY_REVOCATION_STORE_URI, join(DATA_DIR, 'auth', 'revocations'), awsCli),
+  docBackendFromUri<RevocationDoc>(process.env.FACTORY_REVOCATION_STORE_URI, join(DATA_DIR, 'auth', 'revocations'), docOptions),
 );
 const providers = providersFromEnv();
 const asKeys = await loadAsKeySetFromEnv(process.env, providers);
 logAsKeyStartupNotice(process.env, asKeys);
 
 // R1: finished runs older than a month move to monthly archives, once the factory answers and then once a day.
-const runStore = await FileRunStore.open(RUNS_DIR, { gcsUri: process.env.FACTORY_RUNS_STORE_URI });
+const runStore = await FileRunStore.open(RUNS_DIR, { gcsUri: process.env.FACTORY_RUNS_STORE_URI, ...gcs });
 startupMark('runs-store');
 const archiveRuns = async () => {
   try {
@@ -420,7 +442,7 @@ const archiveRuns = async () => {
   }
 };
 
-const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'), awsCli);
+const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'), docOptions);
 
 const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
   agents: new Map(allAgents.map((a) => [a.id, a])),
@@ -613,6 +635,8 @@ const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
           },
         }),
 };
+// LG1: an instance that lost the lease while it stood still answers nothing.
+if (sharedLease) state.mayServe = () => sharedLease!.held;
 auditFleetStateLoad(state);
 // LG3: before anything can start a run.
 // Rebuilt now, from last month's rows on: the first request must not wait for it.
@@ -852,6 +876,9 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`[control-plane] listening on :${PORT} with ${state.agents.size} cartridges`);
   // S16 (D22): load balancers and container health checks probe the private port opened at the top; healthy from here on.
   factoryReady = true;
+  answerStateFilesFrom();
+  if (ahead) console.log(`[control-plane] since the handover: ${ahead.counts.read} document(s) read, ${ahead.counts.unchanged} unchanged`);
+  ahead?.done();
   startupMark('listening');
   console.log(`[control-plane] startup (ms since process start): ${startupMarks.join(', ')}`);
   void archiveRuns();
@@ -871,8 +898,14 @@ handOver = () => {
     process.on('uncaughtException', lateRow);
     const closed = new Promise<void>((resolve) => server.close(() => resolve()));
     for (const client of stream.clients) client.terminate();
-    server.closeIdleConnections();
-    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    // A run waiting for a message is told there is none, and asks the new instance.
+    const settle = setInterval(() => {
+      for (const queue of state.mailboxes?.values() ?? []) for (const answer of queue.waiters.splice(0)) answer(null);
+      server.closeIdleConnections();
+    }, 50);
+    // An answer that takes longer than this was never given: the caller asks the new instance.
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    clearInterval(settle);
     server.closeAllConnections();
     acceptingRows = false;
     for (let attempt = 1; ; attempt++) {

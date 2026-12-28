@@ -22,7 +22,7 @@ export { assignPublicIpFromEnv, defaultEcsCli, ecsRuntime, parseTaskMap } from '
 export type { EcsCli } from './runtime-ecs.js';
 export { cloudRunRuntime, defaultCloudRunApi, parseJobMap } from './runtime-cloudrun.js';
 export type { CloudRunApi, CloudRunExecutionDesc } from './runtime-cloudrun.js';
-export { MemoryRunStore, FileRunStore, RUN_STAGES, RunTokens, TERMINAL_STATES, isTerminal, stampStage } from './runs.js';
+export { MemoryRunStore, FileRunStore, readRunsAhead, RUN_STAGES, RunTokens, TERMINAL_STATES, isTerminal, stampStage } from './runs.js';
 export type { Run, RunStage, RunStages, RunState, RunStore } from './runs.js';
 export { pollQueueOnce, startQueuePollers } from './queues.js';
 export type { AwsCli, CreateRun, QueueAgent } from './queues.js';

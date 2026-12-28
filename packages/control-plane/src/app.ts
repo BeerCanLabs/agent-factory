@@ -30,7 +30,7 @@ import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer, resol
 import { installOfferedUpdate } from './updates-install.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import { canonicalJson, LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { canonicalJson, LedgerFencedError, LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
 import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
@@ -297,6 +297,8 @@ export type FactoryState = {
    * #605: the private probe listener was configured at startup. Health reports this boolean and never the port.
    */
   privateHealthProbe?: boolean;
+  /** LG1: false once another instance is the writer; every request is then refused with 503. */
+  mayServe?: () => boolean;
   /** S12 / D-4: server-backed browser sessions. Durable when the process opened a document backend. */
   sessions?: SessionStore;
   /** Slice 3: revoked session ids, refresh-family ids, legacy anchor ids and access-token jtis. */
@@ -4184,11 +4186,14 @@ export async function dispatchControlPlaneHttp(state: FactoryState, req: http.In
     json(res, 404, { error: 'not found' });
     return;
   }
+  const elsewhere = () => json(res, 503, { error: 'not_the_writer', message: 'another instance of the control plane is serving now; try again' });
+  if (state.mayServe && !state.mayServe()) return elsewhere();
   try {
     if (await forwardIngressHook(state.gatekeeperIngressUrl, req, res)) return;
     await route(state, req, res);
   } catch (err) {
     const status = (err as { status?: number }).status ?? 400;
+    if (err instanceof LedgerFencedError && !res.headersSent) return elsewhere();
     // R2: a change to a damaged state file is refused. The path stays in the log.
     if (err instanceof StateFileDamagedError && !res.headersSent) {
       console.error(`[control-plane] ${err.message}`);
@@ -5160,7 +5165,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         return;
       }
       let resolved = false;
-      const waiter = (msg: MailboxMessage) => {
+      const waiter = (msg: MailboxMessage | null) => {
         if (resolved) return;
         resolved = true;
         clearTimeout(timer);
