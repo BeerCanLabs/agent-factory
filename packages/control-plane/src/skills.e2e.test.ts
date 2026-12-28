@@ -621,26 +621,37 @@ describe('A5 raw application/gzip package upload intake, A8 role gating, and pac
       unsuppServer.close();
     }
 
-    // 2. AWS CodeBuild checker supports packages in Sub-slice 2d; GCP CloudBuild remains false (honest 501) until GCP landing zone slice (Finding G1)
+    // 2. Both cloud checkers check packages: each landing zone has a package store its checker may read (GAP-490).
     const { codeBuildSkillChecker } = await import('./aws/skill-checker.js');
     const { cloudBuildSkillChecker } = await import('./gcp/skill-checker.js');
     assert.equal(codeBuildSkillChecker().supportsPackages, true);
-    assert.equal(cloudBuildSkillChecker().supportsPackages, false);
+    assert.equal(cloudBuildSkillChecker().supportsPackages, true);
 
+    // On Google Cloud an upload is taken, and the check it starts is of that package, from this factory's store.
+    const builds: Array<{ steps: Array<{ env?: string[] }> }> = [];
     const gcpState = {
       ...state,
       agents: new Map(state.agents),
-      skillChecker: cloudBuildSkillChecker(),
+      skillChecker: cloudBuildSkillChecker({
+        projectId: 'acme',
+        serviceAccount: 'checker@acme.iam.gserviceaccount.com',
+        pollMs: 1,
+        handoff: { bucket: 'handoff', folder: () => 'skills/1' } as never,
+        api: {
+          createBuild: async (_project: string, build: (typeof builds)[number]) => (builds.push(build), { id: 'b1' }),
+          getBuild: async () => ({ status: 'FAILURE' }),
+        } as never,
+      }),
     } as FactoryState;
-    loadSkills(gcpState, join(dataDir, 'skills-gcp-unsupp'));
+    loadSkills(gcpState, join(dataDir, 'skills-gcp'));
     const gcpServer = createFactoryServer(gcpState);
     const gcpPort = await listen(gcpServer);
     try {
-      const pkg = makeValidPackage('gcp-unsupp-skill', '1.0.0');
+      const pkg = makeValidPackage('gcp-skill', '1.0.0');
       const res = await call(gcpPort, '/api/v1/registry/skills', 'POST', ADMIN, pkg);
-      assert.equal(res.status, 501);
-      assert.equal(res.body.error, 'package_checks_unsupported');
-      assert.ok(res.body.message.includes('cloudbuild'));
+      assert.equal(res.status, 201);
+      for (let i = 0; i < 100 && !builds.length; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(builds[0]?.steps[0].env?.includes(`PACKAGE_HASH=${createHash('sha256').update(pkg).digest('hex')}`));
     } finally {
       gcpServer.close();
     }

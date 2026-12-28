@@ -138,6 +138,13 @@ describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-4
     for (const id of ['OPENAI_API_KEY', 'JIRA_API_TOKEN', 'ada_GITHUB_TOKEN']) assert.ok(allows(keys, ...version(PREFIX + id)), id);
     for (const id of ['connections---x_API_KEY', 'shared---x_API_TOKEN', 'users---x_GITHUB_TOKEN']) assert.ok(!allows(keys, ...version(PREFIX + id)), id);
     assert.ok(allows(bots, ...version(`${PREFIX}ada_DISCORD_BOT_TOKEN`)));
+    // gatekeeper-ingress listens with each agent's own bot token (AWS: aws_iam_role_policy.gatekeeper_ingress), and reads no other of these secrets.
+    const listener = resource('google_project_iam_member', 'dm_discord_bot_tokens');
+    assert.match(listener, /google_service_account\.gatekeeper_ingress\.email/);
+    assert.match(listener, /roles\/secretmanager\.secretAccessor/);
+    assert.ok(allows(listener, ...version(`${PREFIX}ada_DISCORD_BOT_TOKEN`)));
+    for (const id of ['OPENAI_API_KEY', 'ada_GITHUB_TOKEN', 'FACTORY_TOKEN', 'FACTORY_AS_SIGNING_KEY']) assert.ok(!allows(listener, ...version(PREFIX + id)), `gatekeeper-ingress does not read ${id}`);
+    assert.ok(!allows(listener, ...version('other-ada_DISCORD_BOT_TOKEN')), 'only this factory’s');
     for (const b of [keys, bots]) for (const id of ['FACTORY_TOKEN', 'ada_WEBHOOK_SECRET']) assert.ok(!allows(b, ...version(PREFIX + id)), id);
   });
 });

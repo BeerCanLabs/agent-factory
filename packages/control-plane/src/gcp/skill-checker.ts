@@ -294,7 +294,7 @@ export function cloudBuildSkillChecker(
   };
   return stagedSkillChecker({
     name: 'cloudbuild',
-    supportsPackages: false,
+    supportsPackages: true,
     handoff,
     startRead: (req, folder) =>
       startBuild('skill-check', opts.serviceAccount ?? process.env.FACTORY_SKILL_CHECKER_SA, GCP_SKILL_CHECK_STEP_SCRIPT, {
