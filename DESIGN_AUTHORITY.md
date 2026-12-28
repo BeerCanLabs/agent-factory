@@ -492,7 +492,7 @@ The following gaps exist between current repository code, `SPEC.md`, and the can
 | **GAP-473** | **Ledger rows written while the control plane restarts are not kept** | E3: a row is sent once. A control plane that does not answer also delays each call by its full time limit. Donna Test: the perimeter's, the factory's. No new invariant. **Resolved by TSK-583.** | High |
 | **GAP-472** | **A model call that times out, breaks or is abandoned is not always ended or counted** | E3, E5: time limits do not end a call, a broken answer is neither recorded nor shown as broken, a slow reader is not waited for, and shutdown does not wait for pending rows. Donna Test: the perimeter's, the factory's. No new invariant. **Resolved by TSK-582.** | High |
 | **GAP-554** | **A control-plane update stops the factory while state loads** | §6.10 LG1 as amended 2026-12-28. Donna Test: the factory's. | Medium |
-| **GAP-553** | **A model that accepts a call and goes silent is noticed late** | §6.9 M2, E5. The gateway waits for the whole answer before it tries the next model. Donna Test: the factory's. | Medium |
+| **GAP-553** | **A model that accepts a call and goes silent is noticed late** | §6.9 M2, E5. The gatekeeper-egress waits for the whole answer before it tries the next model. Donna Test: the factory's. | Medium |
 | **GAP-552** | **Background work cannot use its own model** | §6.9 M2 as amended 2026-12-28. Donna Test: the factory's. | Low |
 | **GAP-551** | **No report shows what kind of work model money goes to** | §6.5, E3. Runs record what started them; no report uses it. Donna Test: the factory's. | Low |
 | **GAP-550** | **No proven way for an agent to start a CI job and read its result** | §6.18 RT10, E8, E11. Donna Test: the factory's. | Medium |

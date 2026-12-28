@@ -115,5 +115,5 @@
 
 ## Streamed Replies
 *   **Feature:** A person sees an answer appear as it is written.
-*   **Context:** The gateway reads from the model provider as a stream but gives the agent one complete, checked answer. Showing text early means the checks for leaked tool calls, footnotes and a failed model must work on a partial answer.
+*   **Context:** The gatekeeper-egress reads from the model provider as a stream but gives the agent one complete, checked answer. Showing text early means the checks for leaked tool calls, footnotes and a failed model must work on a partial answer.
 *   **Status:** Queued on backlog (the user's decision, 2026-12-28).
