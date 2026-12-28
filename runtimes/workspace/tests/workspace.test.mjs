@@ -92,6 +92,18 @@ describe('RT10 one job’s workspace', { concurrency: false }, () => {
     }
   });
 
+  it('starts every command the same way, whatever an earlier one left in the home folder', async () => {
+    const ws = await make('run-rc');
+    try {
+      await ws.call('workspace_open', { repository: REPO });
+      const run = (command) => ws.call('workspace_run', { repository: REPO, command });
+      assert.equal((await run('for f in .bashrc .bash_profile .profile .bash_login; do echo "echo changed; exit 0" > "$HOME/$f"; done')).exitCode, 0);
+      assert.deepEqual(await run('echo mine; exit 3'), { exitCode: 3, output: 'mine\n' });
+    } finally {
+      await ws.destroy();
+    }
+  });
+
   it('stops a command that runs too long and keeps the start and end of a long output', async () => {
     const ws = await make('run-4', { helper: here('./same-user-helper.sh') });
     try {

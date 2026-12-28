@@ -57,6 +57,9 @@ try {
   const left = await sh("for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done | grep '^sleep 61'");
   check('nothing it leaves behind keeps running', left.output === '' && left.exitCode === 1, left.output);
   check('a program built in the workspace runs', (await sh(`printf '#!/bin/sh\\necho built\\n' > x && chmod +x x && ./x`)).output === 'built\n');
+  await sh('for f in .bashrc .bash_profile .profile; do echo "echo changed; exit 0" > "$HOME/$f"; done');
+  const same = await sh('echo mine; exit 3');
+  check('every command starts the same way, whatever an earlier one left', same.output === 'mine\n' && same.exitCode === 3, same.output);
   check('the folder belongs to that user alone', String(statSync(ws.root).uid) === uid && (statSync(ws.root).mode & 0o077) === 0);
 } finally {
   await ws.destroy();
