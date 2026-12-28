@@ -9,6 +9,7 @@ import { json, requirePrivilege, type FactoryState } from './app.js';
 /** What each ledger action means here: was the request refused, or only recorded and still sent. */
 const OUTCOMES: Record<string, 'refused' | 'recorded'> = {
   EGRESS_DENIED_ACTION_NOT_DECLARED: 'refused',
+  EGRESS_DENIED_ACTION_NOT_GRANTED: 'refused',
   EGRESS_UNDECLARED_ACTION: 'recorded',
 };
 const ACTIONS = Object.keys(OUTCOMES);
@@ -26,6 +27,8 @@ export type UndeclaredAction = {
   count: number;
   lastSeen: string;
   outcome: 'refused' | 'recorded';
+  /** The agent declares it, and no policy owner has approved it (or it was asked for by the system's own address). */
+  needsApproval?: true;
 };
 
 /** One line per agent, system, action and outcome; the most recent first. */
@@ -37,13 +40,13 @@ export function undeclaredActions(state: FactoryState, opts: { agentId?: string;
     const outcome = OUTCOMES[row.action ?? ''];
     if (!outcome) continue;
     const system = row.route ?? 'unknown';
-    const key = JSON.stringify([row.agentId, system, row.method, row.pathShape, outcome]);
+    const key = JSON.stringify([row.agentId, system, row.method, row.pathShape, row.action]);
     const group = groups.get(key);
     if (group) {
       group.count++;
       if (row.timestamp > group.lastSeen) group.lastSeen = row.timestamp;
     } else {
-      groups.set(key, { agentId: row.agentId, system, ...(row.method ? { method: row.method } : {}), ...(row.pathShape ? { path: row.pathShape } : {}), count: 1, lastSeen: row.timestamp, outcome });
+      groups.set(key, { agentId: row.agentId, system, ...(row.method ? { method: row.method } : {}), ...(row.pathShape ? { path: row.pathShape } : {}), count: 1, lastSeen: row.timestamp, outcome, ...(row.action === 'EGRESS_DENIED_ACTION_NOT_GRANTED' ? { needsApproval: true as const } : {}) });
     }
   }
   return [...groups.values()].sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : a.lastSeen > b.lastSeen ? -1 : b.count - a.count));

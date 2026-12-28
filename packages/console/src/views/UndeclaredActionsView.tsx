@@ -23,7 +23,7 @@ export const UndeclaredActionsTable: React.FC<{ actions: UndeclaredAction[]; day
         </thead>
         <tbody>
           {actions.map((a) => (
-            <tr key={JSON.stringify([a.agentId, a.system, a.method, a.path, a.outcome])} data-undeclared={a.agentId} className="border-t border-slate-200 dark:border-slate-800 align-top">
+            <tr key={JSON.stringify([a.agentId, a.system, a.method, a.path, a.outcome, a.needsApproval])} data-undeclared={a.agentId} className="border-t border-slate-200 dark:border-slate-800 align-top">
               <th scope="row" className="px-3 py-2 font-medium text-left text-slate-800 dark:text-slate-200">{a.agentId}</th>
               <td className="px-3 py-2">{a.system}</td>
               <td className="px-3 py-2">
@@ -37,7 +37,7 @@ export const UndeclaredActionsTable: React.FC<{ actions: UndeclaredAction[]; day
               </td>
               <td className="px-3 py-2 font-mono tabular-nums">{a.count}</td>
               <td className="px-3 py-2 font-mono tabular-nums text-slate-500 whitespace-nowrap" title={a.lastSeen}>{formatLegacyTimestamp(a.lastSeen)}</td>
-              <td className="px-3 py-2">{a.outcome === 'refused' ? 'Refused' : 'Sent, only recorded'}</td>
+              <td className="px-3 py-2">{a.outcome === 'recorded' ? 'Sent, only recorded' : a.needsApproval ? 'Refused: listed, but not approved' : 'Refused: not listed'}</td>
             </tr>
           ))}
         </tbody>
@@ -69,7 +69,7 @@ export const UndeclaredActionsView: React.FC = () => {
         <h2 id={headingId} className="text-sm font-semibold text-slate-900 dark:text-white">Actions not approved</h2>
         <p className="text-slate-500 dark:text-slate-400">
           What agents tried to do at a connected service that is not on their approved list. If an agent needs one, the skill
-          that uses it has to list it, and then an admin approves it. In an action, {'{}'} stands for a part that is left out here.
+          that uses it has to list it, and then an admin approves it in the agent’s rules. In an action, {'{}'} stands for a part that is left out here.
         </p>
       </div>
       {error ? <ErrorBanner error={error} /> : null}

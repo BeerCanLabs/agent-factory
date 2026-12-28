@@ -228,7 +228,8 @@ describe('KPF 1: Agent Registry & Lifecycle E2E', { concurrency: false }, () => 
       // An owner's policy without a budget is kept too, and the agent still waits for one.
       assert.equal((await http_(cpPort, '/api/v1/agents/sm-rereg-test/policy', 'PUT', ADMIN, { routes: ['discord'] })).status, 200);
       assert.equal((await reg()).body.state, 'PENDING_BUDGET');
-      assert.deepEqual(state.policies.get('sm-rereg-test'), { routes: ['discord'] });
+      const { actionGrants: _approved, ...left } = state.policies.get('sm-rereg-test');
+      assert.deepEqual(left, { routes: ['discord'] });
     } finally {
       state.policies.set('__global__', { routes: [] });
     }

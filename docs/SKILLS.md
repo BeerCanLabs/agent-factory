@@ -61,6 +61,25 @@ source:                             # Optional provenance metadata (untrusted in
 > [!NOTE]
 > Under `spec: 1`, the manifest **drops** `visibility` and `owner` (A22). Ownership is bound at upload time to the authenticated user, and visibility is determined by publishing status and group assignment.
 
+### What declaring an action does (E11)
+
+An agent may take only the actions a policy owner approved for it, and only a declared action can be approved. List every
+action the skill takes at a system, reads included, with the narrowest path that covers it.
+
+- **Approval.** Approving a skill for an agent also approves the actions it lists, at the systems the agent's policy
+  already allows. Allowing a system later approves what is listed there at that time. An action added in a new version is
+  approved with that version. An agent's own code lists its actions under `egress.actions` in `cartridge.yaml`.
+- **Everything else is refused** with `403 action_not_declared` or `403 action_not_granted`, and is recorded.
+  `GET /api/v1/egress/undeclared-actions` and the console's Security screen list the last 7 days.
+- **Hold.** `hold: true` makes a person approve each such request (E9). An admin can add a hold to one action for one
+  agent, or take an approved action away, on the agent's Rules tab or with `PUT /api/v1/agents/:id/action-grants`. The
+  change applies to the next request, without a redeploy. A hold the skill declares cannot be taken off.
+- **Not covered here:** model calls (E5), MCP tools (the policy's `tools`), chat posts through a `buzz` route, and add-on
+  services (AS6) have their own rules, and so do the factory's own agents.
+
+On the first start with this version, an agent that already existed keeps the declared actions at the systems its policy
+allows. Anything it does that nothing declares is refused from then on.
+
 ---
 
 ## 2. Directory Layout & Vendoring (A2)

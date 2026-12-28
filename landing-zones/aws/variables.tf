@@ -970,7 +970,7 @@ variable "enforce_declared_actions" {
   type        = bool
   default     = true
   nullable    = false
-  description = "Refuse any action at a connected system that an agent's skills do not declare (E11). On by default. false records such actions and still sends them."
+  description = "Refuse any action at a connected system that the agent does not declare or no admin has approved (E11). On by default. false records such actions and still sends them."
 }
 
 variable "gatekeeper_private_hosts" {

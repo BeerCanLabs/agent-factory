@@ -153,4 +153,87 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
     assert.equal((await send(enforcing, '/microsoft-graph/v1.0/me/events')).status, 200);
     assert.equal(rows.some((r) => String(r.action).includes('DECLARED')), false);
   });
+
+  describe('E11 E8 an agent may take only the actions approved for it (TSK-722)', () => {
+    const approved: SkillActionHoldRule[] = [
+      { actionId: 'list', route: 'microsoft-graph', method: 'GET', path: '/v1.0/me/messages', hold: false },
+      { actionId: 'draft', route: 'microsoft-graph', method: 'POST', path: '/v1.0/me/messages', hold: false },
+    ];
+    const g = '/microsoft-graph/v1.0/me';
+    const last = () => rows.filter((r) => String(r.action).startsWith('EGRESS_DENIED')).at(-1)!;
+    beforeEach(() => {
+      ctx.actionGrants = approved;
+      ctx.grantedActions = grantedOf('hotmail');
+    });
+    it('forwards an approved action and refuses every other one there, reads included, each with a ledger row', async () => {
+      assert.equal((await send(enforcing, `${g}/messages`, 'GET')).status, 200);
+      assert.equal((await send(enforcing, `${g}/messages`)).status, 200);
+      assert.equal(seen, 2);
+      for (const [p, m] of [[`${g}/contacts`, 'GET'], [`${g}/messages`, 'HEAD'], [`${g}/messages`, 'DELETE'], [`${g}/messages/%zz`, 'GET'], [`${g}/messages/../contacts`, 'GET']]) {
+        const before = rows.length;
+        const r = await send(enforcing, p, m);
+        assert.ok(r.status === 403 || r.status === 400, `${m} ${p}: ${r.status}`);
+        assert.ok(rows.slice(before).some((x) => String(x.action).startsWith('EGRESS_DENIED')), `${m} ${p} is in the ledger`);
+      }
+      assert.equal(seen, 2, 'none was sent');
+    });
+    it('says whether an action is undeclared or only waits for approval', async () => {
+      const undeclared = await send(unset, `${g}/contacts/ann`, 'GET');
+      assert.deepEqual([undeclared.status, JSON.parse(undeclared.text).error, last().action], [403, 'action_not_declared', 'EGRESS_DENIED_ACTION_NOT_DECLARED']);
+      const waiting = await send(unset, `${g}/messages/1/send`);
+      const body = JSON.parse(waiting.text);
+      assert.deepEqual([waiting.status, body.error, last().action], [403, 'action_not_granted', 'EGRESS_DENIED_ACTION_NOT_GRANTED']);
+      assert.match(body.message, /admin can approve it/);
+      assert.ok(!JSON.stringify(rows).includes('ann'));
+    });
+    it('refuses everything at a system with no approved action, and records a useful shape', async () => {
+      const r = await send(enforcing, '/plain/v1/users/ann.smith/messages', 'GET');
+      assert.equal(r.status, 403);
+      assert.deepEqual([last().method, last().pathShape], ['GET', '/v1/users/{}/messages']);
+      ctx.actionGrants = [];
+      assert.equal((await send(enforcing, `${g}/messages`, 'GET')).status, 403);
+      assert.equal(seen, 0);
+    });
+    it('E9 a hold on the grant holds that action and no other, a read too', async () => {
+      ctx.actionGrants = approved.map((a) => ({ ...a, hold: a.actionId === 'list' }));
+      assert.equal((await send(enforcing, `${g}/messages`, 'GET')).status, 202);
+      assert.equal((await send(enforcing, `${g}/messages`)).status, 200);
+      assert.equal(seen, 1);
+    });
+    it('a changed grant applies to the next request', async () => {
+      assert.equal((await send(enforcing, `${g}/messages`, 'GET')).status, 200);
+      ctx.actionGrants = approved.filter((a) => a.actionId !== 'list');
+      assert.equal((await send(enforcing, `${g}/messages`, 'GET')).status, 403);
+      ctx.actionGrants = approved;
+      assert.equal((await send(enforcing, `${g}/messages`, 'GET')).status, 200);
+    });
+    it('the system’s own address is not a way around its grant, by proxy or by tunnel', async () => {
+      const { port: up } = upstream.address() as net.AddressInfo;
+      const gk = createGatekeeperEgress({
+        routes: [{ id: 'crm', kind: 'http', upstream: `http://localhost:${up}/crm` }],
+        prices: {}, runTokens: tokens, control, providers: [], contextTtlMs: 0, privateHosts: ['localhost'], resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
+      });
+      gks.push(gk);
+      const port = await listen(gk);
+      const tunnel = () => new Promise<number>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, method: 'CONNECT', path: `localhost:${up}`, headers: { 'proxy-authorization': `Bearer ${token}` } });
+        req.on('connect', (r, socket) => (socket.destroy(), resolve(r.statusCode ?? 0)));
+        req.on('error', reject);
+        req.end();
+      });
+      ctx.policy = { routes: [], hosts: [`localhost:${up}`] };
+      assert.equal((await send(port, `http://localhost:${up}/crm/x`, 'GET')).status, 200, 'the host alone, with no grant for a system there');
+      assert.equal(await tunnel(), 200);
+      ctx.policy = { routes: ['crm'], hosts: [`localhost:${up}`] };
+      const r = await send(port, `http://localhost:${up}/crm/x`, 'GET');
+      assert.deepEqual([r.status, JSON.parse(r.text).error, JSON.parse(r.text).route], [403, 'action_not_granted', 'crm']);
+      assert.equal(await tunnel(), 403);
+      assert.deepEqual(rows.filter((x) => x.action === 'EGRESS_DENIED_ACTION_NOT_GRANTED').map((x) => [x.route, x.host]), [['crm', 'localhost'], ['crm', 'localhost']]);
+      assert.equal(seen, 1);
+    });
+    it('with enforcement off it is sent, and recorded', async () => {
+      assert.equal((await send(recordOnly, `${g}/contacts`, 'GET')).status, 200);
+      assert.equal(rows.filter((r) => r.action === 'EGRESS_UNDECLARED_ACTION').length, 1);
+    });
+  });
 });

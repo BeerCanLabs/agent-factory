@@ -684,6 +684,7 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',
   }),
+  actionGrants: jsonSchema.object({}, { description: 'The approved actions, by system. Read only here: leave it out or send back what GET returned; change it with PUT /api/v1/agents/:id/action-grants (E11). Allowing a new route approves the actions declared there' }),
   addons: jsonSchema.object({}, { description: 'What the agent may do at each add-on service: { <name>: { actions: [{ method, path, hold }] } } (§6.20 AS6). Each action must be declared by the agent or a skill it has adopted' }),
 });
 
@@ -1165,6 +1166,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',
   }),
+  actionGrants: jsonSchema.object({}, { description: 'The approved actions, by system. Read only here: leave it out or send back what GET returned; change it with PUT /api/v1/agents/:id/action-grants (E11). Allowing a new route approves the actions declared there' }),
   addons: jsonSchema.object({}, { description: 'What the agent may do at each add-on service: { <name>: { actions: [{ method, path, hold }] } } (§6.20 AS6). Each action must be declared by the agent or a skill it has adopted' }),
 });
 
@@ -3670,6 +3672,38 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: AgentPolicyBodySchema,
     querySchema: AgentPolicyQuerySchema,
     responseSchema: AgentPolicyResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_action_grants",
+    method: "GET",
+    pattern: "/api/v1/agents/:id/action-grants",
+    summary: "Read which actions an agent may take at each system",
+    description: "Every action the agent and its skills declare, by system: whether the policy allows the system, whether a policy owner approved the action, and whether it waits for a person each time (E11, E9).",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "policy.read",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "set_action_grants",
+    method: "PUT",
+    pattern: "/api/v1/agents/:id/action-grants",
+    summary: "Approve an agent's actions at one system",
+    description: "Replaces the approved actions at one system. An action left out is refused from then on; hold: true makes one wait for a person each time. Only a declared action can be approved, and a hold its author declared cannot be taken off (E8, E9, E11).",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "policy.set",
+    requestBodySchema: jsonSchema.object({
+      system: jsonSchema.string({ description: "The system's id. The policy must already allow it" }),
+      actions: jsonSchema.array(jsonSchema.object({
+        method: jsonSchema.string({ description: "HTTP method" }),
+        path: jsonSchema.string({ description: "Path pattern, as declared" }),
+        hold: jsonSchema.boolean({ description: "true: a person approves each request first" }),
+      }, { required: ["method", "path"] }), { description: "Every action to approve at this system" }),
+    }, { required: ["system", "actions"] }),
+    responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },
   {

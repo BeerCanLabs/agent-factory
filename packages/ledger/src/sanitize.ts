@@ -329,7 +329,7 @@ function sanitizeCarried(raw: unknown): CarriedTotals | undefined {
   return { day: c.day, month: c.day.slice(0, 7), verifiedRows: amount(c.verifiedRows), unverifiedRows: amount(c.unverifiedRows), agents };
 }
 
-const UNDECLARED_WRITE = new Set<unknown>(['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED']);
+const REFUSED_ACTION = new Set<unknown>(['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED', 'EGRESS_DENIED_ACTION_NOT_GRANTED']);
 
 /** The gatekeeper-egress decides which words a shape keeps. This only holds each part to the form of a word. */
 function sanitizePathShape(raw: unknown): string | undefined {
@@ -406,7 +406,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
   if (typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(raw.dueAt)) event.dueAt = raw.dueAt;
   if (typeof raw.dueCount === 'number' && Number.isSafeInteger(raw.dueCount) && raw.dueCount > 0) event.dueCount = raw.dueCount;
-  if (UNDECLARED_WRITE.has(raw.action)) {
+  if (REFUSED_ACTION.has(raw.action)) {
     if (typeof raw.method === 'string' && METHODS.includes(raw.method)) event.method = raw.method;
     const shape = sanitizePathShape(raw.pathShape);
     if (shape) event.pathShape = shape;

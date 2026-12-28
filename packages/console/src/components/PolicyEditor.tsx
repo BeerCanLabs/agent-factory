@@ -5,6 +5,7 @@ import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from './models-model.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
+import { ActionGrantsPanel } from './ActionGrantsPanel.js';
 import { agentState } from '../copy/plain-state.js';
 import { awaitsDeploy, connectionRows, deployProblem, deployStillInProgress, MODELS_LABEL, MODELS_ROUTE, noModelConnectionText, policyForSave } from './rules-model.js';
 import { budgetLine } from './spend-model.js';
@@ -278,6 +279,10 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
               r.locked ? tag(r.locked, 'warn') : undefined,
               Boolean(r.locked) && !routes.includes(r.id),
             ),
+          )}
+
+          {policy && !isBuiltin && (
+            <ActionGrantsPanel agentId={agent.id} agentName={agent.name} canEdit={canEdit} labels={new Map(routeRows.map((r) => [r.id, r.label]))} rulesVersion={policy} />
           )}
 
           {hostRows.length > 0 && <h4 className={`${heading} pt-3`}>Web addresses</h4>}

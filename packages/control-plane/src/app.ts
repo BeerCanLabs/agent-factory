@@ -127,6 +127,7 @@ import { handleSetupAction } from './setup-action.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { handleAddons, type AddonRecord } from './addons.js';
 import { handleUndeclaredActions } from './undeclared-actions.js';
+import { actionGrantsForRun, approveNewSystems, declaredActions, hasActionGrants, handleActionGrants, pruneActionGrants } from './action-grants.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
@@ -4399,6 +4400,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleAddons(state, req, res, path)) return;
   if (await handleAddonAssertion(state, req, res, path)) return;
   if (await handleUndeclaredActions(state, req, res, path)) return;
+  if (await handleActionGrants(state, req, res, path)) return;
   if (await handleConvertAgent(state, req, res, path)) return;
   if (await handleRuntimeRoutes(state, req, res, path)) return;
   if (await handleAgentBundle(state, req, res, path)) return;
@@ -6752,13 +6754,19 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 422, addonProblem);
       return;
     }
-    state.policies.set(agentId, checked.policy);
+    // E11: approved actions are changed on their own route, one system at a time. Here they may only be sent back as read.
+    if (checked.policy.actionGrants !== undefined && canonicalJson(checked.policy.actionGrants) !== canonicalJson(state.policies.get(agentId).actionGrants ?? {})) {
+      json(res, 409, { error: 'action_grants_differ', message: 'approved actions are changed with PUT /api/v1/agents/:id/action-grants; leave actionGrants out here, or send back what GET returned' });
+      return;
+    }
+    const nextPolicy = approveNewSystems(state, agentId, checked.policy, principal.actor);
+    state.policies.set(agentId, nextPolicy);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
     unblockAffordableRuns(state, agentId, effectiveAgentBudgetUsd(state, agent, true), principal.actor);
-    const newRevision = policyRevision(checked.policy);
+    const newRevision = policyRevision(nextPolicy);
     res.setHeader('ETag', `"${newRevision}"`);
-    json(res, 200, wantsRevision || expectedRevision !== undefined ? { ...checked.policy, revision: newRevision } : checked.policy);
+    json(res, 200, wantsRevision || expectedRevision !== undefined ? { ...nextPolicy, revision: newRevision } : nextPolicy);
     return;
   }
 
@@ -6772,14 +6780,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-    // §6.20 AS6: the egress is given the add-on grants in force (`addons`), never the raw policy field.
-    const { addons: _granted, ...pol } = state.policies.get(run.agentId);
+    // §6.20 AS6, E11: the egress is given the add-on and action grants in force, never the raw policy fields.
+    const { addons: _granted, actionGrants: _approved, ...pol } = state.policies.get(run.agentId);
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
     const skillModels = isBuiltin ? {} : skillModelsForAgent(state, run.agentId);
-    // GAP-520 (E11, K3): the actions the agent's adopted skills declare, and a number that rises when any credential changes.
+    // GAP-520 (E11, K3): the actions the agent and its adopted skills declare, and a number that rises when any credential changes.
     const runGrants = {
-      grantedActions: skillHolds.map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
+      grantedActions: (hasActionGrants(state, run.agentId) ? declaredActions(state, run.agentId).filter((a) => a.skillId || pol.routes?.includes(a.route)) : skillHolds).map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
       credentialGeneration: ledgerIndexOf(state).credentialGeneration,
       // S1, GAP-479: named, so the egress never uses one as an ordinary credential. A helper's parent's count too.
       gatedSecrets: [...new Set([...(agent.gated ?? []), ...((run.parentAgentId && state.agents.get(run.parentAgentId)?.gated) || [])])],
@@ -6790,6 +6798,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const smokeRoutes = Array.isArray(inputObj.smokeRoutes) ? (inputObj.smokeRoutes as string[]) : [];
       const agentRoutes = pol?.routes ?? [];
       const mergedRoutes = Array.from(new Set(['models', ...agentRoutes, ...smokeRoutes])).filter((r) => r !== 'discord');
+      const smokeActions = actionGrantsForRun(state, run, mergedRoutes);
       const perRunCap = state.smokeBudgetUsd?.perRun ?? 0.25;
       const perActivationCap = state.smokeBudgetUsd?.perActivation ?? 1.00;
       const activationId = typeof inputObj.activationId === 'string' ? inputObj.activationId : undefined;
@@ -6829,9 +6838,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         ...(skillHolds.length ? { skillHolds } : {}),
         ...(Object.keys(skillModels).length ? { skillModels } : {}),
         ...runGrants,
+        ...(smokeActions ? { actionGrants: smokeActions } : {}),
       });
       return;
     }
+    const runActions = actionGrantsForRun(state, run, pol.routes);
 
     // E2.1 (#297): a helper run is judged on its parent's budget and spend; the egress names the parent in a refusal.
     const payer = budgetHolder(run);
@@ -6868,6 +6879,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       ...(skillHolds.length ? { skillHolds } : {}),
       ...(Object.keys(skillModels).length ? { skillModels } : {}),
       ...runGrants,
+      ...(runActions ? { actionGrants: runActions } : {}),
     });
     return;
   }
@@ -7797,7 +7809,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // refuses a different one (the console saves the whole policy it read, env included, unchanged).
     const currentEnv = state.policies.get(agentId)?.env;
     if (policyInput && typeof policyInput === 'object' && !Array.isArray(policyInput)) {
-      const { env: sentEnv, addons: sentAddons, ...rest } = policyInput as Record<string, unknown>;
+      const { env: sentEnv, addons: sentAddons, actionGrants: sentActions, ...rest } = policyInput as Record<string, unknown>;
       const sorted = (e: unknown) => JSON.stringify(e && typeof e === 'object' ? Object.entries(e).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)) : e);
       if (sentEnv !== undefined && sorted(sentEnv) !== sorted(currentEnv ?? {})) {
         json(res, 403, { error: 'env is set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
@@ -7809,7 +7821,13 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
         json(res, 403, { error: 'addons are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
         return;
       }
-      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}) };
+      // E11: and the approved actions.
+      const currentActions = state.policies.get(agentId)?.actionGrants;
+      if (sentActions !== undefined && canonicalJson(sentActions) !== canonicalJson(currentActions ?? {})) {
+        json(res, 403, { error: 'approved actions are set with PUT /api/v1/agents/:id/action-grants (policy.set), not the budget route' });
+        return;
+      }
+      policyInput = { ...rest, ...(currentActions ? { actionGrants: currentActions } : {}), ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}) };
     }
     const checked = validatePolicy(policyInput);
     if (!checked.ok) {
@@ -7821,7 +7839,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       json(res, 400, { error: budgetEnvError });
       return;
     }
-    state.policies.set(agentId, checked.policy);
+    state.policies.set(agentId, pruneActionGrants(checked.policy));
     unblockAffordableRuns(state, agentId, checked.policy?.budgetUsd, principal.actor);
     if (agent.state === 'PENDING_BUDGET') {
       agent.state = 'PENDING_DEPLOY';
@@ -8088,6 +8106,11 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // §6.20 AS6: add-on grants are per agent only.
     if (checked.policy.addons !== undefined) {
       json(res, 400, { error: 'addons are granted per agent, never in the global policy' });
+      return;
+    }
+    // E11: so are approved actions.
+    if (checked.policy.actionGrants !== undefined) {
+      json(res, 400, { error: 'actions are approved per agent, never in the global policy' });
       return;
     }
     // M6(2): the global policy is copied into new agents, so it never names a restricted model.

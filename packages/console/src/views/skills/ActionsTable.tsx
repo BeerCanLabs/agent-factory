@@ -1,19 +1,19 @@
 import React from 'react';
 import type { SkillAction } from '../../api/types.js';
 import { HoldBadge } from './StatusBadge.js';
-import { actionCounts, sortActions } from './skills-model.js';
+import { actionCounts, freeWrites, sortActions } from './skills-model.js';
 import { label } from './ui.js';
 
 /**
  * What a skill does at each system, and which actions wait for a person (SK2, E9). The author declares each hold and an
- * admin reviews it when approving the version. It is shown here, not yet enforced: the gatekeeper-egress cannot tell
- * actions on one route apart until grants carry actions (GAP-070).
+ * admin reviews it when approving the version. The gatekeeper-egress enforces it for each action (E11).
  */
 export const ActionsTable: React.FC<{ actions?: SkillAction[]; loading?: boolean }> = ({ actions, loading }) => {
   if (loading) return <p className="text-[11px] text-slate-500">Loading actions…</p>;
   const rows = sortActions(actions);
   if (!rows.length) return <p className="text-[11px] text-slate-500">Declares no actions. It was written before skills listed what they do, so nothing says which of its calls need a person.</p>;
   const { hitl, autonomous } = actionCounts(rows);
+  const free = freeWrites(rows);
   return (
     <div className="space-y-1.5">
       <p className="text-[11px] text-slate-600 dark:text-slate-400">
@@ -43,7 +43,12 @@ export const ActionsTable: React.FC<{ actions?: SkillAction[]; loading?: boolean
           </tbody>
         </table>
       </div>
-      <p className="text-[10px] text-slate-500">A hold is the author’s declaration, reviewed at approval. It is recorded and shown here; the factory does not yet enforce it action by action.</p>
+      {free.length > 0 && (
+        <p data-free-writes className="text-[11px] text-amber-700 dark:text-amber-400">
+          {free.length === 1 ? 'This one changes' : 'These change'} something and {free.length === 1 ? 'does' : 'do'} not wait for a person: <span className="font-mono">{free.map((a) => a.id).join(', ')}</span>.
+        </p>
+      )}
+      <p className="text-[10px] text-slate-500">A hold is the author’s declaration, reviewed at approval. The factory holds each such request until a person approves it. An admin can add a hold for one agent, never take one off.</p>
     </div>
   );
 };

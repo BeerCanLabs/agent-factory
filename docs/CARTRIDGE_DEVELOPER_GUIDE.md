@@ -160,6 +160,12 @@ egress:
     - discord          # derived automatically if a discord trigger is present
   hosts:
     - api.pagerduty.com # allowed target hosts for HTTP_PROXY / CONNECT tunneling
+  actions:             # every action your own code takes at a connected system, reads included (E11)
+    - id: list-issues
+      route: github
+      method: GET
+      path: /repos/{owner}/{repo}/issues
+      hold: false      # true: a person approves each request first (E9)
 
 # Optional: Environmental MCP peripherals and skills
 skills:

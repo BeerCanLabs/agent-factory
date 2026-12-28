@@ -45,6 +45,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/workload-identity.ts',
       'packages/control-plane/src/oauth-scopes.ts',
       'packages/control-plane/src/addon-grants.ts',
+      'packages/control-plane/src/action-grants.ts',
       'packages/control-plane/src/undeclared-actions.ts',
       'packages/control-plane/src/as-discovery.ts',
       'packages/control-plane/src/resource-verifier.ts',

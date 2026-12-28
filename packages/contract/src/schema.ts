@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { skillActionSchema } from './actions.js';
 import { addonDeclarationSchema, addonOfRoute } from './addon.js';
 
 export const secretName = z
@@ -373,6 +374,8 @@ export const cartridgeSchema = z
         hosts: z.array(z.string()).optional(),
         /** §6.20 AS6: the add-on actions the agent needs, by add-on name. */
         addons: addonDeclarationSchema.optional(),
+        /** E11: what the agent's own code does at each system. An action no skill or cartridge declares is refused. */
+        actions: z.array(skillActionSchema).max(500).optional(),
       })
       .strict()
       .optional(),
@@ -402,6 +405,8 @@ export const egressSchema = z
     hosts: z.array(z.string()).optional(),
     /** §6.20 AS6: the add-on actions the agent needs, by add-on name. */
     addons: addonDeclarationSchema.optional(),
+    /** E11: what the agent's own code does at each system. An action no skill or cartridge declares is refused. */
+    actions: z.array(skillActionSchema).max(500).optional(),
   })
   .strict();
 
@@ -423,9 +428,9 @@ export function deriveEgress(cartridge?: {
   models?: string[];
   approvedModels?: string[];
   model?: string;
-  egress?: { routes?: string[]; hosts?: string[] };
+  egress?: { routes?: string[]; hosts?: string[]; actions?: Array<{ route: string }> };
 }): { routes: string[]; hosts: string[] } {
-  const routes = new Set<string>(cartridge?.egress?.routes ?? []);
+  const routes = new Set<string>([...(cartridge?.egress?.routes ?? []), ...(cartridge?.egress?.actions ?? []).map((a) => a.route)]);
   const hosts = new Set<string>(cartridge?.egress?.hosts ?? []);
 
   // 1. Triggers requiring dedicated egress routes

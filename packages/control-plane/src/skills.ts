@@ -79,6 +79,7 @@ import { registryOf } from '@beercanlabs/factory-registrar';
 import { applyConfig, triggerApply, type ApplyOutcome } from './apply.js';
 import { handleSkillGrantTransfer } from './transfers.js';
 import { sdkAwsCli } from './aws/sdk-cli.js';
+import { approveSkillActions } from './action-grants.js';
 import { accountableLeadOf, configOf, explicitOwnerOf, ledgerVersion, ownersOf } from './config-store.js';
 import {
   AdoptionStore,
@@ -1475,6 +1476,7 @@ async function autoAdoptPrivate(state: FactoryState, rec: SkillVersionRecord, pr
   });
   if (result.ok) {
     if (result.created) {
+      approveSkillActions(state, owner, rec.id, principal);
       ledgerAdoption(state, owner, 'SKILL_ADOPTED_PRIVATE', principal.actor, rec.id, rec.version, undefined, rec.commit);
       triggerApply(state, owner, principal.actor, `adopt private skill ${rec.id}@${rec.version}`);
     }
@@ -1899,6 +1901,8 @@ async function decideAdoption(state: FactoryState, req: http.IncomingMessage, re
       provenance: [{ id: skillId, version: request.version, requestedBy: request.requestedBy, requestedAt: request.requestedAt, approvedBy: principal.actor, approvedAt: new Date().toISOString() }],
     });
     if (!written.ok) return { status: 500, body: { error: written.error, message: 'the adoption could not be written; the request is still pending' } };
+    // E11: the approval shows the skill's actions, so it approves them too.
+    approveSkillActions(state, agentId, skillId, principal);
     adoptions.clear(agentId, skillId);
     ledgerAdoption(state, agentId, 'SKILL_ADOPTION_APPROVED', principal.actor, skillId, request.version, reason, check.record.commit);
     // The approver's explicit flag wins. Otherwise the owner's request is honored, and an older request with no flag redeploys.

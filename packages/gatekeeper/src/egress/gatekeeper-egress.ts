@@ -4,7 +4,7 @@ import net from 'node:net';
 import stream from 'node:stream';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { RunTokenVerifier } from '../run-token/index.js';
-import { canonicalizeRouteRequest, checkHold, gatedSecretOf, shownHeaders, type SecretCheckout, type SecretCheckoutOutcome, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
+import { canonicalizeRouteRequest, checkHold, gatedSecretOf, shownHeaders, type SecretCheckout, type SecretCheckoutOutcome, isDeclaredAction, isGrantedAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
@@ -23,7 +23,7 @@ import { handleBuzzRoute } from './buzz.js';
 import { BudgetHolds, estimateInputTokens, type Hold, type Payer } from './holds.js';
 import { CredentialCache } from './credential-cache.js';
 import { EchoGuard } from './echo-guard.js';
-import { notDeclaredBody } from './action-grants.js';
+import { notByHostBody, notDeclaredBody, notGrantedBody } from './action-grants.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import { ADDON_ASSERTION_HEADER } from '@beercanlabs/factory-auth';
 import { addonRoute, isAddonHost } from '@beercanlabs/factory-contract';
@@ -118,7 +118,12 @@ export type RunContext = {
   credentialGeneration?: number | string;
   /** The secrets the agent declares as gated (for a helper, its parent's): each is used only for one approved request (S1). */
   gatedSecrets?: string[];
-  /** Every action the agent's adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
+  /**
+   * E11: every action the agent may take at each connected system, reads included; anything else there is refused.
+   * Absent for the factory's own agents, and from an older control plane: then only `grantedActions` is judged.
+   */
+  actionGrants?: SkillActionHoldRule[];
+  /** Every action the agent and its adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
   grantedActions?: DeclaredAction[];
   run: { runId: string; agentId: string; state: string; live: boolean; model?: string };
   agentState: string;
@@ -490,6 +495,23 @@ function roleDeniedHost(access: RoleAccess, routes: Map<string, Route>, host: st
     } catch {}
   }
   return false;
+}
+
+/**
+ * E11: the connected system a raw host belongs to, when the agent's policy allows that system. Its actions are judged on
+ * its own route, so its host is not a way around them.
+ */
+function grantedSystemOfHost(ctx: RunContext, routes: Map<string, Route>, host: string): Route | undefined {
+  if (!ctx.actionGrants) return undefined;
+  const norm = (h: string) => h.toLowerCase().replace(/\.$/, '');
+  return ctx.policy.routes.map((id) => routes.get(id)).find((r) => {
+    if (r?.kind !== 'http' || !r.upstream) return false;
+    try {
+      return norm(new URL(r.upstream).hostname) === norm(host);
+    } catch {
+      return false;
+    }
+  });
 }
 
 function tryJson(buf: Buffer): unknown {
@@ -3529,6 +3551,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           return send(res, 403, { error: 'host_not_allowed', host: parsed.hostname });
         }
 
+        const system = opts.enforceDeclaredActions !== false ? grantedSystemOfHost(ctx, routes, parsed.hostname) : undefined;
+        if (system) {
+          markOutcome(res, 'denied');
+          ledger(ctx, system, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_GRANTED', host: parsed.hostname });
+          return send(res, 403, notByHostBody(system.id, parsed.hostname));
+        }
+
         const raw = await readBody(req, limit);
         const routeStub: Route = { id: `proxy-${parsed.hostname}`, kind: 'http', upstream: `${parsed.protocol}//${parsed.host}` };
         askedBy.set(res, { ctx, route: routeStub });
@@ -3715,17 +3744,17 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         holdMalformedPath = target.canonical.malformed;
         if (gatedName) gated = { secret: gatedName, destination: target.dest.origin + target.dest.pathname };
       }
-      // E11: on a route whose adopted skills declare actions, any other write is refused, or only recorded when the operator
-      // has turned enforcement off.
-      if (
-        route.kind === 'http' &&
-        !isDeclaredAction({ actions: ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])], route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath })
-      ) {
+      // E11: at a connected system only an approved action goes on, reads included. The factory's own agents have no grants:
+      // for them, a write their skills do not declare is refused. The operator can have both only recorded.
+      const asked = { route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath };
+      const declared = ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])];
+      if (route.kind === 'http' && !(ctx.actionGrants ? isGrantedAction({ ...asked, actions: ctx.actionGrants }) : isDeclaredAction({ ...asked, actions: declared }))) {
+        const notApproved = ctx.actionGrants !== undefined && isGrantedAction({ ...asked, actions: declared });
         const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest, ctx.grantedActions ?? [], route.id) };
         if (opts.enforceDeclaredActions !== false) {
-          ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_DECLARED', ...what });
+          ledger(ctx, route, { type: 'action', action: notApproved ? 'EGRESS_DENIED_ACTION_NOT_GRANTED' : 'EGRESS_DENIED_ACTION_NOT_DECLARED', ...what });
           markOutcome(res, 'denied');
-          return send(res, 403, notDeclaredBody(route.id, req.method, rest));
+          return send(res, 403, (notApproved ? notGrantedBody : notDeclaredBody)(route.id, req.method, rest));
         }
         console.warn(`[gatekeeper-egress] undeclared action by ${ctx.run.agentId} on ${route.id}: ${what.method} ${what.pathShape}`);
         ledger(ctx, route, { type: 'action', action: 'EGRESS_UNDECLARED_ACTION', ...what });
@@ -3733,7 +3762,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (
         (gated || checkHold({
           hold: route.hold,
-          skillActions: ctx.skillHolds,
+          skillActions: [...(ctx.skillHolds ?? []), ...(ctx.actionGrants ?? [])],
           route: route.id,
           method: req.method ?? 'GET',
           path: rest,
@@ -3939,6 +3968,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           type: 'action',
           action: `EGRESS_DENIED_HOST_${destHost}`,
         }).catch(() => {});
+        return refuse('403 Forbidden', 403);
+      }
+
+      const system = opts.enforceDeclaredActions !== false ? grantedSystemOfHost(ctx, routes, destHost) : undefined;
+      if (system) {
+        ledger(ctx, system, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_GRANTED', host: destHost });
         return refuse('403 Forbidden', 403);
       }
 

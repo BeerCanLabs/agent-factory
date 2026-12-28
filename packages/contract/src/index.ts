@@ -140,3 +140,5 @@ export * from './ecs-env-budget.js';
 export * from './buzz-a2a.js';
 export * from './surface-capabilities.js';
 export { FIRST_RUN_ORDER, FIRST_RUN_IDS, FIRST_RUN_REQUIRED_IDS, firstRunTitle, firstRunOptional, firstRunNext, type FirstRunStepDef, type FirstRunStepId } from './first-run-order.js';
+export { actionGrantsIssue, actionKey, grantedActionsSchema } from './actions.js';
+export type { ActionGrant, ActionGrants, GrantedAction } from './actions.js';
