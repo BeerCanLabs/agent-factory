@@ -380,6 +380,7 @@ export async function listVertexModels(opts: VertexListOptions): Promise<CloudMo
       seen.add(base);
       const stage = m.launchStage ?? 'GA';
       if (stage === 'EXPERIMENTAL' || stage === 'DEPRECATED') continue;
+      if ((publisher === 'google' && !/^gemini-/i.test(base)) || (publisher === 'anthropic' && !/^claude-/i.test(base))) continue;
       if (modelCapabilities(base).kind !== 'chat' || /embedding|tts|live|transcribe|translate|native-audio|image/i.test(base)) continue;
       const id = publisher === 'anthropic' && m.versionId && m.versionId !== 'default' ? `${base}@${m.versionId}` : base;
       const location = regionalIds.has(base) ? opts.region : 'global';

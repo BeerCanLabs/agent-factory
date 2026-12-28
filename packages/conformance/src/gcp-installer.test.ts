@@ -273,4 +273,15 @@ describe('GCP installer provider: deployment record rules', () => {
       assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"[\\s\\S]{0,80}?value\\s*=\\s*"gcs://\\$\\{google_storage_bucket\\.state\\.name\\}/auth/`), `${name} points at the versioned state bucket`);
     }
   });
+  it('egress secret IAM conditions scope SecretVersion and extract secret id before /versions/ (GAP-472)', () => {
+    const iam = readFileSync(new URL('../../../landing-zones/gcp/iam.tf', import.meta.url), 'utf8');
+    for (const res of ['gw_provider_api_keys', 'gw_discord_bot_tokens']) {
+      const start = iam.indexOf(`resource "google_project_iam_member" "${res}"`);
+      assert.ok(start >= 0, `${res} exists`);
+      const block = iam.slice(start, iam.indexOf('\n}\n', start));
+      assert.match(block, /resource\.type == 'secretmanager\.googleapis\.com\/SecretVersion'/, `${res} scopes SecretVersion`);
+      assert.match(block, /resource\.name\.extract\('\/secrets\/\{name\}\/versions\/'\)/, `${res} extracts secret id before /versions/`);
+      assert.doesNotMatch(block, /extract\('\/secrets\/\{name\}'\)\.endsWith\(/, `${res} must not match endsWith against /versions/<n>`);
+    }
+  });
 });

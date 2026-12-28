@@ -184,7 +184,7 @@ resource "google_project_iam_member" "gw_provider_api_keys" {
   condition {
     title       = "platform-api-keys-only"
     description = "Egress may read prefixed secrets ending in _API_KEY, _API_TOKEN, or _GITHUB_TOKEN (no Keymaster grant paths)"
-    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}connections---') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}shared---') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}users---') && (resource.name.extract('/secrets/{name}').endsWith('_API_KEY') || resource.name.extract('/secrets/{name}').endsWith('_API_TOKEN') || resource.name.extract('/secrets/{name}').endsWith('_GITHUB_TOKEN'))"
+    expression  = "resource.type == 'secretmanager.googleapis.com/SecretVersion' && resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && !resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}connections---') && !resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}shared---') && !resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}users---') && (resource.name.extract('/secrets/{name}/versions/').endsWith('_API_KEY') || resource.name.extract('/secrets/{name}/versions/').endsWith('_API_TOKEN') || resource.name.extract('/secrets/{name}/versions/').endsWith('_GITHUB_TOKEN'))"
   }
 }
 
@@ -228,7 +228,7 @@ resource "google_project_iam_member" "gw_discord_bot_tokens" {
   condition {
     title       = "discord-bot-tokens-only"
     description = "Egress may read only prefixed Discord bot token secrets"
-    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}').endsWith('_DISCORD_BOT_TOKEN')"
+    expression  = "resource.type == 'secretmanager.googleapis.com/SecretVersion' && resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}/versions/').endsWith('_DISCORD_BOT_TOKEN')"
   }
 }
 

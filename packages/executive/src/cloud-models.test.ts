@@ -157,6 +157,7 @@ describe('listVertexModels', () => {
             : [
                 { name: 'publishers/google/models/gemini-2.5-flash', launchStage: 'GA' },
                 { name: 'publishers/google/models/gemini-4-argon', launchStage: 'GA' },
+                { name: 'publishers/google/models/alphafold3', launchStage: 'GA' },
                 { name: 'publishers/google/models/gemini-2.5-pro-exp-03-25', launchStage: 'EXPERIMENTAL' },
                 { name: 'publishers/google/models/gemini-2.5-flash-tts', launchStage: 'GA' },
                 { name: 'publishers/google/models/gemini-3.1-flash-image', launchStage: 'GA' },
