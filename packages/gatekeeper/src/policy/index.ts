@@ -46,6 +46,8 @@ export type AgentPolicy = {
   env?: Record<string, string>;
   /** §6.20 AS6: what this agent may do at each add-on service. Admin-set, per agent only; none by default. */
   addons?: AddonGrants;
+  /** §6.18 RT7: keep one container waiting for this agent. Set by its owner or an admin; off unless true. */
+  alwaysWarm?: boolean;
 };
 
 /**
@@ -167,7 +169,7 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons', 'alwaysWarm']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (((r.routes as string[] | undefined) ?? []).some((id) => id === 'addons' || id.startsWith('addon:'))) return { ok: false, error: 'an add-on is granted in addons, by action, not in routes' };
@@ -175,6 +177,7 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
     const bad = addonGrantsIssue(r.addons);
     if (bad) return { ok: false, error: bad };
   }
+  if (r.alwaysWarm !== undefined && typeof r.alwaysWarm !== 'boolean') return { ok: false, error: 'alwaysWarm must be true or false' };
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
   if (r.hosts !== undefined && !isStringArray(r.hosts)) return { ok: false, error: 'hosts must be an array of hostnames' };
   const badHost = ((r.hosts as string[] | undefined) ?? []).find((h) => !parseHostGrant(h));

@@ -23,6 +23,8 @@ export const ROUTE_PROTECTION_MECHANISMS = [
   'oauth-state-pkce',
   'webhook-hmac',
   'run-token',
+  // RT7: the secret one waiting container was started with, good for one run and kept only as a hash.
+  'container-secret',
   'identity-probe',
   'transitional',
   'oauth-metadata',
@@ -225,6 +227,11 @@ export const ROUTE_EXCEPTIONS = {
     id: 'run-token',
     protection: 'run-token',
     rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and from then on accepts only that kind (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
+  },
+  'ready-container': {
+    id: 'ready-container',
+    protection: 'container-secret',
+    rationale: 'A container that waits for work has no run token yet (§6.18 RT7). It proves itself with a random secret of its own, stored as a SHA-256 hash and good for one claim of one run',
   },
   'ui-session': {
     id: 'ui-session',
@@ -653,6 +660,16 @@ const AgentSettingsResponseSchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent identifier' }),
   managed: jsonSchema.boolean({ description: 'Whether settings are config-managed' }),
   version: jsonSchema.integer({ description: 'Configuration version' }),
+  alwaysWarm: jsonSchema.boolean({ description: 'Whether one container is kept waiting for this agent (RT7)' }),
+  warm: jsonSchema.object({
+    supported: jsonSchema.boolean({ description: 'Whether this factory can keep a container waiting' }),
+    estMonthlyUsd: jsonSchema.number({ description: 'Estimated cost of one waiting container for a month' }),
+    waiting: jsonSchema.boolean({ description: 'Whether one is waiting now' }),
+    secondsToFirstModelCall: jsonSchema.object({
+      cold: jsonSchema.number({ description: 'Median of recent runs that started their own container' }),
+      ready: jsonSchema.number({ description: 'Median of recent runs given to a waiting container' }),
+    }, { description: 'Seconds from the start request to the first model call' }),
+  }, { description: 'What always warm costs and does' }),
 });
 
 const AgentRenameResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -1121,6 +1138,7 @@ const AgentSettingsBodySchema: JsonSchemaObject = jsonSchema.object({
   memory: jsonSchema.object({}, { description: 'Memory configuration block' }),
   roles: jsonSchema.array(jsonSchema.object({}, { description: 'Role definitions' })),
   timezone: jsonSchema.string({ description: 'IANA timezone name for the agent clock' }),
+  alwaysWarm: jsonSchema.boolean({ description: 'Keep one container waiting so the agent answers sooner (RT7). Off by default; GET shows its estimated monthly cost' }),
   facts: jsonSchema.array(jsonSchema.object({
     subject: jsonSchema.string({ description: 'Who or what the fact is about (one line, at most 200 characters)' }),
     fact: jsonSchema.string({ description: 'The fact itself (at most 2000 characters)' }),
@@ -4121,6 +4139,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     exception: "run-token",
     responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "ready_container_claim",
+    method: "POST",
+    pattern: "/api/v1/ready-containers/:id/claim",
+    summary: "A waiting container asks for its run (its own secret)",
+    description: "RT7: held open until there is a run (200 with the run's environment) or for 25 seconds (204: ask again). `confirm: true` says the run was taken, before it begins; the secret opens nothing after that. 401: this container is not wanted and ends. 410: the run started elsewhere.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "ready-container",
+    requestBodySchema: jsonSchema.object({ confirm: jsonSchema.boolean({ description: 'The run was taken' }) }),
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 204, 401, 410],
   },
   {
     operationId: "run_get_memory_access",

@@ -68,6 +68,7 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
   }
 
   return {
+    readyContainers: true,
     running: (id) => running.has(id),
     async start(agent, secrets, ctx) {
       const image = opts.images[agent.id] ?? (agent.createdFrom === 'configuration' ? (agent.artifact || opts.sharedImage) : undefined);
@@ -116,7 +117,7 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
         await remove(id);
         throw new Error(`container start ${start.status}: ${JSON.stringify(start.body)}`);
       }
-      running.set(agent.id, id);
+      if (!ctx.ready) running.set(agent.id, id);
       return { handle: `docker:${id}` };
     },
     async stop(agent, handle) {
@@ -124,7 +125,7 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
       if (!id) return null;
       await api('POST', `/containers/${id}/stop?t=120`).catch(() => undefined);
       await remove(id);
-      running.delete(agent.id);
+      if (running.get(agent.id) === id) running.delete(agent.id);
       return 0;
     },
     async status(handle): Promise<TaskStatus> {

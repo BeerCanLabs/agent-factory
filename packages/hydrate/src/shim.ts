@@ -12,6 +12,7 @@ import type { MindStore, StorageAccess } from './index.js';
 import { Mind } from './mind.js';
 import { VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
 import { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';
+import { waitForWork } from './wait-for-work.js';
 
 export { gatekeeperEgressEnv };
 
@@ -272,6 +273,10 @@ export async function main(argv: string[]): Promise<number> {
   if (!cmd.length) {
     console.error('usage: factory-shim [--] <worker command...>');
     return 2;
+  }
+  if (process.env.FACTORY_READY_ID) {
+    if (!(await waitForWork())) return 0;
+    stages = {}; // RT4: this container started before its run was asked for
   }
   const dir = process.env.MEMORY_DIR;
   if (!dir) {

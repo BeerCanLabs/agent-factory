@@ -73,6 +73,8 @@ export type Run = {
   /** E1.5 (#296): the run that started this helper run, and its agent. Set by the server from the parent run record, never by caller input. */
   parentRunId?: string;
   parentAgentId?: string;
+  /** RT7, SK4: the run was given to a container that was already waiting. */
+  startedFrom?: 'warm' | 'pool';
   /** RT9: the team this run works for. Set by the control plane after it checked who asked and which teams the agent serves; never read from input. */
   teamId?: string;
 };

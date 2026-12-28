@@ -118,6 +118,7 @@ import { handleGitHubAppLink } from './github-app-link.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
+import { handleReadyContainers } from './ready-containers.js';
 import { handleAgentMemory } from './agent-memory.js';
 import { handleAgentBundle } from './agent-bundle.js';
 import { decidePendingAction, listPendingActions } from './delegated-actions.js';
@@ -342,6 +343,8 @@ export type FactoryState = {
   mind?: { store: import('@beercanlabs/factory-hydrate').MindStore };
   /** In-process mutexes per mind prefix for memory writes. */
   mindLocks?: Map<string, Promise<void>>;
+  /** RT7: the containers that wait for work. */
+  ready?: import('@beercanlabs/factory-property-manager').ReadyContainers;
   /** RT9: tests only; production makes access limited to one memory folder with `scopedMemoryAccess`. */
   memoryAccess?: typeof scopedMemoryAccess;
   /**
@@ -4394,6 +4397,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if ((path.startsWith('/api/v1/keymaster/') || path === '/api/v1/gatekeeper-egress/github-app/token') && (await handleGitHubAppInstall(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleCredentials(state, req, res, path))) return;
   if (await handleAgentSettings(state, req, res, path)) return;
+  if (await handleReadyContainers(state, req, res, path)) return;
   if (await handleAgentMemory(state, req, res, path)) return;
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
@@ -6720,6 +6724,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         };
       }
     }
+    // RT7: the agent's owner sets this one in its settings; a policy that does not name it leaves it as it is.
+    if (existing?.alwaysWarm !== undefined && toValidate && typeof toValidate === 'object' && !Array.isArray(toValidate) && !('alwaysWarm' in toValidate)) {
+      toValidate = { ...toValidate, alwaysWarm: existing.alwaysWarm };
+    }
     const checked = validatePolicy(toValidate);
     if (!checked.ok) {
       json(res, 400, { error: checked.error });
@@ -6774,6 +6782,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
     unblockAffordableRuns(state, agentId, effectiveAgentBudgetUsd(state, agent, true), principal.actor);
+    void state.ready?.tick();
     const newRevision = policyRevision(checked.policy);
     res.setHeader('ETag', `"${newRevision}"`);
     json(res, 200, wantsRevision || expectedRevision !== undefined ? { ...checked.policy, revision: newRevision } : checked.policy);
@@ -7880,6 +7889,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     });
     dropOpsAgent(state, agentId, principal.actor, 'retired');
     registryOf(state).save(agent);
+    void state.ready?.tick(); // RT7: a retired agent keeps no container waiting
     json(res, 200, agent);
     return;
   }

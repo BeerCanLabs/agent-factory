@@ -20,6 +20,7 @@ import { isTerminal, type Run, type RunState, type RunStore, type RunTokens } fr
 import type { Runtime } from './runtime.js';
 import { isHeldSecret } from './aws/gatekeeper-held.js';
 import type { MailboxStore, StoredMessage } from './mailbox-store.js';
+import type { ReadyContainers } from './ready.js';
 import { noteStartStages, stageSeconds, startStages } from './start-timing.js';
 
 export type Outcome<T> = { status: number; body: T | { error: string; [k: string]: unknown } };
@@ -36,6 +37,8 @@ export type PropertyManagerPolicies = {
     secondaryModel?: string | null;
     /** GAP-255: an admin's non-secret deployment settings for the agent's runs. */
     env?: Record<string, string>;
+    /** RT7: keep one container waiting for this agent. */
+    alwaysWarm?: boolean;
     /** §6.20 AS6: the add-ons the agent is granted, by name. */
     addons?: Record<string, unknown>;
   };
@@ -129,6 +132,8 @@ export type PropertyManagerState = {
     routes?: string[];
   }) => Promise<{ ok: boolean; error?: string; result?: unknown; egressRoutes?: string[]; omitEgress?: boolean; costUsd?: number }>;
   configs?: { current(agentId: string): { agent?: { memory?: { archetype?: string } } } | undefined };
+  /** RT7: the containers that wait for work. Absent: every run starts its own. */
+  ready?: ReadyContainers;
 };
 
 export type MailboxMessage = StoredMessage;
@@ -390,7 +395,7 @@ export function bumpSecretGeneration(state: SecretGenerationState, name: string)
   gens.set(name, (gens.get(name) ?? 0) + 1);
 }
 
-async function bindAgentSecrets(state: PropertyManagerState, names: string[]): Promise<{ ok: true; env: Record<string, string> } | { ok: false; missing: string[] }> {
+export async function bindAgentSecrets(state: PropertyManagerState, names: string[]): Promise<{ ok: true; env: Record<string, string> } | { ok: false; missing: string[] }> {
   const cache = (state.secretCache ??= new Map());
   const now = Date.now();
   const env: Record<string, string> = {};
@@ -506,6 +511,46 @@ export type CreateRunOptions = {
   parentRunId?: string;
 };
 
+/** Whether the agent may spend now, before any run exists (so perRun does not apply). Undefined: it carries no budget of its own. */
+export function agentStanding(state: PropertyManagerState, agent: AgentRecord, model?: string): ReturnType<typeof checkStanding> | undefined {
+  // Built-ins, house staff and smoke runs stay exempt from agent budget.
+  // X1207: house staff carry no per-agent budget. An unallocated personal house-staff agent is not a $0 ceiling.
+  if (agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id) || isHouseStaffId(agent.id)) return undefined;
+  const policy = state.policies.get(agent.id);
+  const budget = policy.budgetUsd;
+  // M5(8) / D25: unallocated `kind: 'personal'` agents evaluate to an explicit $0 USD ceiling ({ perDay: 0, perMonth: 0 }),
+  // never `undefined` (unlimited). When the active/selected entry is $0-priced, standing succeeds even at { perDay: 0, perMonth: 0 }.
+  const effectiveLimits = budget
+    ? { perDay: budget.perDay, perMonth: budget.perMonth }
+    : agent.kind === 'personal'
+      ? ZERO_BUDGET_LIMITS
+      : undefined;
+  const catalog = state.modelStore?.toEgressCatalog() ?? state.modelCatalog;
+  const hasExplicitModels = state.policies.has(agent.id) && policy.models !== undefined;
+  const candidateModel =
+    model ??
+    (policy.currentModel !== undefined
+      ? (policy.currentModel ?? undefined)
+      : hasExplicitModels
+        ? (policy.primaryModel !== undefined ? (policy.primaryModel ?? undefined) : policy.models?.[0])
+        : state.defaultModel);
+  const candidateAllowed =
+    candidateModel !== undefined && (!hasExplicitModels || Boolean(policy.models?.includes(candidateModel)));
+  const candidateEntry = candidateAllowed && catalog ? catalog[candidateModel] : undefined;
+  const candidateOwnerOk =
+    !candidateEntry ||
+    !(candidateEntry.credentialMode === 'subscription' && candidateEntry.scope === 'personal') ||
+    (agent.kind === 'personal' &&
+      Boolean(candidateEntry.ownerPrincipalId) &&
+      state.activePersonalOwnerOf?.(agent.id) === candidateEntry.ownerPrincipalId);
+  const selectedModelIsZeroPrice = Boolean(candidateEntry && candidateOwnerOk && isZeroPrice(candidateEntry.price));
+  return checkStanding({
+    limits: effectiveLimits,
+    spend: state.spend.get(agent.id, undefined),
+    selectedModelIsZeroPrice,
+  });
+}
+
 /** The single entry point for waking an agent: manual, webhook, cron, event route, gatekeeper-ingress. */
 export async function createRun(state: PropertyManagerState, agentId: string, opts: CreateRunOptions): Promise<Outcome<Run>> {
   const agent = state.agents.get(agentId);
@@ -611,56 +656,19 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     }
   }
 
-  // No run exists yet, so perRun does not apply. Built-ins, house staff and smoke runs stay exempt from agent budget.
-  // X1207: house staff carry no per-agent budget. An unallocated personal house-staff agent is not a $0 ceiling.
-  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-  if (!isBuiltin && !isHouseStaffId(agent.id) && !isSmoke) {
-    const policy = state.policies.get(agentId);
-    const budget = policy.budgetUsd;
-    // M5(8) / D25: unallocated `kind: 'personal'` agents evaluate to an explicit $0 USD ceiling ({ perDay: 0, perMonth: 0 }),
-    // never `undefined` (unlimited). When the active/selected entry is $0-priced, standing succeeds even at { perDay: 0, perMonth: 0 }.
-    const effectiveLimits = budget
-      ? { perDay: budget.perDay, perMonth: budget.perMonth }
-      : agent.kind === 'personal'
-        ? ZERO_BUDGET_LIMITS
-        : undefined;
-    const catalog = state.modelStore?.toEgressCatalog() ?? state.modelCatalog;
-    const hasExplicitModels = state.policies.has(agentId) && policy.models !== undefined;
-    const candidateModel =
-      opts.model ??
-      (policy.currentModel !== undefined
-        ? (policy.currentModel ?? undefined)
-        : hasExplicitModels
-          ? (policy.primaryModel !== undefined ? (policy.primaryModel ?? undefined) : policy.models?.[0])
-          : state.defaultModel);
-    const candidateAllowed =
-      candidateModel !== undefined && (!hasExplicitModels || Boolean(policy.models?.includes(candidateModel)));
-    const candidateEntry = candidateAllowed && catalog ? catalog[candidateModel] : undefined;
-    const candidateOwnerOk =
-      !candidateEntry ||
-      !(candidateEntry.credentialMode === 'subscription' && candidateEntry.scope === 'personal') ||
-      (agent.kind === 'personal' &&
-        Boolean(candidateEntry.ownerPrincipalId) &&
-        state.activePersonalOwnerOf?.(agentId) === candidateEntry.ownerPrincipalId);
-    const selectedModelIsZeroPrice = Boolean(candidateEntry && candidateOwnerOk && isZeroPrice(candidateEntry.price));
-    const standing = checkStanding({
-      limits: effectiveLimits,
-      spend: state.spend.get(agentId, undefined),
-      selectedModelIsZeroPrice,
-    });
-    if (!standing.inGoodStanding) {
-      // A queue message is left for SQS to redeliver, so a refusal row on every visibility timeout would flood the ledger.
-      if (opts.trigger !== 'queue') {
-        state.ledger.append({
-          timestamp: new Date().toISOString(),
-          agentId,
-          type: 'action',
-          action: 'WAKE_REFUSED_BUDGET_EXCEEDED',
-          actor: SYSTEM.policy,
-        });
-      }
-      return { status: 402, body: { error: 'budget_exceeded', window: standing.window } };
+  const standing = isSmoke ? undefined : agentStanding(state, agent, opts.model);
+  if (standing && !standing.inGoodStanding) {
+    // A queue message is left for SQS to redeliver, so a refusal row on every visibility timeout would flood the ledger.
+    if (opts.trigger !== 'queue') {
+      state.ledger.append({
+        timestamp: new Date().toISOString(),
+        agentId,
+        type: 'action',
+        action: 'WAKE_REFUSED_BUDGET_EXCEEDED',
+        actor: SYSTEM.policy,
+      });
     }
+    return { status: 402, body: { error: 'budget_exceeded', window: standing.window } };
   }
 
   // S1 backstop, every runtime: pre-flight required secrets (412) and learn their values so they are redacted
@@ -824,7 +832,9 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       return !now || now.state !== 'STARTING' || agent.state === 'PAUSED' || agent.state === 'ISOLATED';
     };
     noteStartStages(state, run.runId, { launchRequested: new Date().toISOString() });
-    const { handle } = await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned });
+    // RT7, SK4: a container that is already waiting for this agent, or a new one.
+    const ready = await state.ready?.take(agent, run, runEnv, env);
+    const { handle } = ready ?? (await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned }));
     if (abandoned()) {
       await state.runtime.stop(agent, handle).catch((e) => console.warn(`could not stop the abandoned task of run ${run.runId}: ${e instanceof Error ? e.message : e}`));
       const now = state.runs.get(run.runId);
@@ -836,7 +846,7 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       }
       return now ?? run;
     }
-    cur = state.runs.update(run.runId, { state: 'WORKING', taskHandle: handle, startedAt: new Date().toISOString() });
+    cur = state.runs.update(run.runId, { state: 'WORKING', taskHandle: handle, startedAt: new Date().toISOString(), ...(ready ? { startedFrom: ready.from } : {}) });
     noteStartStages(state, run.runId, { launchAccepted: cur.startedAt });
   } catch (err) {
     // The run token is never recorded: a CLI failure message can carry the whole command line.
@@ -1150,6 +1160,8 @@ export async function applyKillSwitch(
   else agent.state = activeRun(state, id) ? 'WORKING' : 'SLEEPING';
   state.ledger.append({ timestamp: new Date().toISOString(), agentId: id, type: 'action', action: command, actor });
   registryOf(state).update(agent);
+  // RT7: a paused or isolated agent keeps no container waiting; a resumed one has it again.
+  void state.ready?.tick();
   if (command === 'RESUME' && !activeRun(state, id)) {
     const next = state.runs.list({ agentId: id, active: true }).find((r) => r.state === 'QUEUED');
     if (next) await startRun(state, next);
@@ -1303,7 +1315,8 @@ async function reconcilePass(state: PropertyManagerState): Promise<void> {
       console.warn(`[reconciler] status for run ${run.runId} failed; retrying next pass:`, err instanceof Error ? err.message.slice(0, 200) : err);
       continue;
     }
-    if (s.state !== 'unknown') noteStartStages(state, run.runId, s.stages);
+    // A container that was waiting was pulled and started before the run was asked for: not part of this run's start (RT4).
+    if (s.state !== 'unknown' && !run.startedFrom) noteStartStages(state, run.runId, s.stages);
     if (s.state === 'stopped') {
       await finishRun(state, run.runId, s.exitCode === 0 ? 'DONE' : 'FAILED', {
         actor: SYSTEM.reconciler,

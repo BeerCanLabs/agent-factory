@@ -6,6 +6,7 @@
  *   PUT /api/v1/agents/:id/settings   `{ soul?, roles?, memory?, timezone?, facts? }`: each key present replaces that part, `null` removes it
  *                                     (admin, or the agent's owner; a new configuration version, ledgered).
  *                                     `name` may be sent too: it renames the agent as PUT .../name does.
+ *                                     So may `alwaysWarm` (RT7): it is kept with the agent's policy, for a config or a repository agent.
  *   PUT /api/v1/agents/:id/name       `{ name }`: the agent's display name, for a config or a repository agent (#65)
  *                                     (admin, or the agent's owner: agents.settings.set; ledgered AGENT_RENAMED)
  *
@@ -21,8 +22,9 @@ import type { Principal } from '@beercanlabs/factory-auth';
 import { applySettingsChange, changedParts, type AgentRecord, type AgentSettings, type DeclaredRole } from '@beercanlabs/factory-registrar';
 import { SYSTEM_SERVICE_IDS, registryOf } from '@beercanlabs/factory-registrar';
 import { agentKindOf, effectiveGrantsForActor, requirePrivilege, json, readJson, type FactoryState } from './app.js';
-import { changeReason, configOf, explicitOwnerOf, ledgerVersion, ownersOf } from './config-store.js';
+import { changeReason, configOf, explicitOwnerOf, ledgerVersion, ownersOf, recordConfig } from './config-store.js';
 import { skillRegistry } from './skills.js';
+import { warmView } from './ready-containers.js';
 
 /** The section the factory holds for the agent, if any. */
 export function settingsOf(state: FactoryState, agentId: string): AgentSettings | undefined {
@@ -113,6 +115,17 @@ function renameAgent(state: FactoryState, agent: AgentRecord, name: string, acto
   return { previous, changed: previous !== name };
 }
 
+/** RT7: turns one always-waiting container on or off for the agent. The body has been checked. */
+async function setAlwaysWarm(state: FactoryState, req: http.IncomingMessage, agentId: string, on: boolean, actor: string): Promise<boolean> {
+  const { alwaysWarm: was, ...policy } = state.policies.get(agentId);
+  if ((was === true) === on) return false;
+  state.policies.set(agentId, on ? { ...policy, alwaysWarm: true } : policy);
+  state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: on ? 'ALWAYS_WARM_ON' : 'ALWAYS_WARM_OFF', actor });
+  await recordConfig(state, agentId, { actor, reason: changeReason(req, `always warm turned ${on ? 'on' : 'off'}`) });
+  void state.ready?.tick();
+  return true;
+}
+
 function isBuiltin(agent: AgentRecord): boolean {
   return !!(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
 }
@@ -149,12 +162,28 @@ export async function handleAgentSettings(state: FactoryState, req: http.Incomin
   if (!agent) return json(res, 404, { error: 'not_found' }), true;
   if (!write) {
     const current = state.configs.current(agentId);
-    json(res, 200, { agentId, managed: !!current?.agent, ...(current?.agent ? { settings: current.agent } : {}), version: current?.version ?? null });
+    json(res, 200, { agentId, managed: !!current?.agent, ...(current?.agent ? { settings: current.agent } : {}), version: current?.version ?? null, alwaysWarm: state.policies.has(agentId) && state.policies.get(agentId).alwaysWarm === true, warm: warmView(state, agentId) });
     return true;
   }
   if (isBuiltin(agent)) return json(res, 400, { error: 'builtin_agents_have_no_settings' }), true;
   // The body is read first, then the read-merge-write runs alone for this agent: two changes never overwrite each other.
   let body = await readJson(req);
+  let warm: { alwaysWarm: boolean } | undefined;
+  if (body && typeof body === 'object' && !Array.isArray(body) && 'alwaysWarm' in (body as object)) {
+    const { alwaysWarm, ...rest } = body as Record<string, unknown>;
+    if (typeof alwaysWarm !== 'boolean') return json(res, 400, { error: 'invalid_settings', message: 'alwaysWarm must be true or false' }), true;
+    if (alwaysWarm && state.ready?.supported !== true) return json(res, 501, { error: 'always_warm_not_supported', message: 'This factory runs agents in a way that cannot keep one waiting.' }), true;
+    // Creating a policy here would replace the factory-wide default the agent runs under.
+    if (!state.policies.has(agentId)) return json(res, 409, { error: 'policy_not_set', message: 'Give the agent its own policy first.' }), true;
+    body = rest;
+    warm = { alwaysWarm };
+    if (!Object.keys(rest).length) {
+      const changed = await setAlwaysWarm(state, req, agentId, alwaysWarm, principal.actor);
+      const current = state.configs.current(agentId);
+      json(res, 200, { agentId, managed: !!current?.agent, ...(current?.agent ? { settings: current.agent } : {}), version: current?.version ?? null, changed: changed ? ['alwaysWarm'] : [], ...warm, warm: warmView(state, agentId) });
+      return true;
+    }
+  }
   // #65: `name` rides along with the settings; it lives on the agent record, not in the configuration section.
   let newName: string | undefined;
   if (body && typeof body === 'object' && !Array.isArray(body) && 'name' in (body as object)) {
@@ -167,8 +196,9 @@ export async function handleAgentSettings(state: FactoryState, req: http.Incomin
       const latest = state.agents.get(agentId);
       if (!latest) return json(res, 404, { error: 'not_found' }), true;
       const { previous, changed } = renameAgent(state, latest, newName, principal.actor);
+      const warmed = warm ? await setAlwaysWarm(state, req, agentId, warm.alwaysWarm, principal.actor) : false;
       const current = state.configs.current(agentId);
-      json(res, 200, { agentId, name: newName, previous, managed: !!current?.agent, ...(current?.agent ? { settings: current.agent } : {}), version: current?.version ?? null, changed: changed ? ['name'] : [] });
+      json(res, 200, { agentId, name: newName, previous, managed: !!current?.agent, ...(current?.agent ? { settings: current.agent } : {}), version: current?.version ?? null, changed: [...(changed ? ['name'] : []), ...(warmed ? ['alwaysWarm'] : [])], ...warm });
       return true;
     }
   }
@@ -221,7 +251,8 @@ export async function handleAgentSettings(state: FactoryState, req: http.Incomin
         const latest = state.agents.get(agentId);
         if (latest) renamed = renameAgent(state, latest, newName, principal.actor).changed;
       }
-      json(res, 200, { agentId, ...(newName !== undefined ? { name: newName } : {}), managed: !!record.agent, ...(record.agent ? { settings: record.agent } : {}), version: record.version, changed: [...(created ? parts : []), ...(renamed ? ['name'] : [])] });
+      const warmed = warm ? await setAlwaysWarm(state, req, agentId, warm.alwaysWarm, principal.actor) : false;
+      json(res, 200, { agentId, ...(newName !== undefined ? { name: newName } : {}), managed: !!record.agent, ...(record.agent ? { settings: record.agent } : {}), version: record.version, changed: [...(created ? parts : []), ...(renamed ? ['name'] : []), ...(warmed ? ['alwaysWarm'] : [])], ...warm });
     } catch (err) {
       console.error(`[control-plane] settings for ${agentId} not stored: ${err instanceof Error ? err.message : String(err)}`);
       json(res, 500, { error: 'settings_not_stored' });

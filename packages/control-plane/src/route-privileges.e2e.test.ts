@@ -951,6 +951,8 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/hooks/secret-hook', body: {} },
       { method: 'POST', path: '/hooks/hooked', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/input' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-access' },
+      { method: 'POST', path: '/api/v1/ready-containers/nope/claim', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/result', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/heartbeat', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/mailbox' },

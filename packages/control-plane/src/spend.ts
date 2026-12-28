@@ -227,6 +227,8 @@ async function computeReport(state: FactoryState, now = new Date()) {
       const warmDownSeconds = record?.warmDownSeconds;
       const ageSeconds = t.startedAt ? Math.max(0, Math.round((now.getTime() - Date.parse(t.startedAt)) / 1000)) : undefined;
       const live = state.runs.list({ agentId, active: true });
+      // RT7: a container kept waiting has no run on purpose.
+      const waiting = live.length === 0 && state.ready?.status(agentId).waiting === true;
       return {
         agentId,
         group: t.group,
@@ -238,10 +240,11 @@ async function computeReport(state: FactoryState, now = new Date()) {
         ageSeconds,
         hourlyUsd: Number(hourlyUsd(t.vcpu, t.memoryGb, t.spot).toFixed(5)),
         warmDownSeconds,
-        pastWarmDown: ageSeconds !== undefined && ageSeconds > (warmDownSeconds ?? 0) + WARM_DOWN_GRACE_S,
+        pastWarmDown: !waiting && ageSeconds !== undefined && ageSeconds > (warmDownSeconds ?? 0) + WARM_DOWN_GRACE_S,
         // A task with no live run is compute the factory no longer accounts for: an orphan.
         runState: live[live.length - 1]?.state ?? null,
-        orphan: !record || live.length === 0,
+        ...(waiting ? { waiting } : {}),
+        orphan: !waiting && (!record || live.length === 0),
       };
     });
   return {

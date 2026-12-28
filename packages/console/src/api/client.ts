@@ -213,7 +213,15 @@ export type ReadinessRead = {
   notDelivered: Array<{ id: string; label: string; status: 'not delivered'; waitsFor: string }>;
 };
 
+/** RT7: the always-ready switch as the factory reports it. */
+export interface WarmSettings {
+  alwaysWarm: boolean;
+  warm: { supported: boolean; estMonthlyUsd: number; waiting: boolean; since?: string; retryAt?: string; secondsToFirstModelCall: { cold?: number; ready?: number } };
+}
+
 export const factoryApi = {
+  getWarmSettings: (id: string) => request<WarmSettings>(`/agents/${encodeURIComponent(id)}/settings`),
+  setAlwaysWarm: (id: string, alwaysWarm: boolean) => request<WarmSettings>(`/agents/${encodeURIComponent(id)}/settings`, { method: 'PUT', body: JSON.stringify({ alwaysWarm }) }),
   // S9: people, grants and keys.
   listPrincipals: (opts?: { includeRetired?: boolean }) => request<{ principals: PrincipalView[] }>(opts?.includeRetired ? '/principals?includeRetired=true' : '/principals'),
   /** #1196: revokes every grant, session and key and hides the person. Refused 409 last_admin when no admin would remain. */
