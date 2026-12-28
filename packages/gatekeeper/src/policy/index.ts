@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
+import { addonGrantsIssue, evaluatePolicyEnvBudget, type AddonGrants } from '@beercanlabs/factory-contract';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
+import { parseHostGrant } from '../egress/dial.js';
 export type ToolRule = { allow: string[] | '*'; requireApproval?: string[] };
 
 /** Admin-set egress policy for one agent. Deny by default: no routes, no tools. */
@@ -43,6 +44,8 @@ export type AgentPolicy = {
    * configuration, a URL it calls back). Never a credential: those are the agent's secrets. Per agent only.
    */
   env?: Record<string, string>;
+  /** §6.20 AS6: what this agent may do at each add-on service. Admin-set, per agent only; none by default. */
+  addons?: AddonGrants;
 };
 
 /**
@@ -64,7 +67,7 @@ const CREDENTIAL_URL = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^/\s@:]{1,25
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const MAX_ENV_VARS = 32;
 
-export function validateEnv(v: unknown, opts?: { routes?: readonly string[] }): string | undefined {
+export function validateEnv(v: unknown, opts?: { routes?: readonly string[]; addons?: readonly string[] }): string | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return 'env must be an object of names to text values';
   const entries = Object.entries(v as Record<string, unknown>);
   if (entries.length > MAX_ENV_VARS) return `env holds at most ${MAX_ENV_VARS} variables`;
@@ -164,11 +167,20 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
+  if (((r.routes as string[] | undefined) ?? []).some((id) => id === 'addons' || id.startsWith('addon:'))) return { ok: false, error: 'an add-on is granted in addons, by action, not in routes' };
+  if (r.addons !== undefined) {
+    const bad = addonGrantsIssue(r.addons);
+    if (bad) return { ok: false, error: bad };
+  }
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
   if (r.hosts !== undefined && !isStringArray(r.hosts)) return { ok: false, error: 'hosts must be an array of hostnames' };
+  const badHost = ((r.hosts as string[] | undefined) ?? []).find((h) => !parseHostGrant(h));
+  if (badHost !== undefined) {
+    return { ok: false, error: `hosts: ${JSON.stringify(badHost.slice(0, 80))} is not a valid grant; use a name such as api.example.com, *.example.com or api.example.com:8443 (not *, an IP address or an add-on's address)` };
+  }
   if (r.subagents !== undefined && !isStringArray(r.subagents)) return { ok: false, error: 'subagents must be an array of helper ids' };
   if (r.wakeAgents !== undefined && !isStringArray(r.wakeAgents)) return { ok: false, error: 'wakeAgents must be an array of agent ids' };
   if (r.handoffAgents !== undefined && !isStringArray(r.handoffAgents)) return { ok: false, error: 'handoffAgents must be an array of agent ids' };
@@ -179,7 +191,7 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
     return { ok: false, error: 'riskyOps must be an array of operation keys (<set>:<op> or a route operationId)' };
   }
   if (r.env !== undefined) {
-    const bad = validateEnv(r.env, { routes: (r.routes as string[] | undefined) ?? [] });
+    const bad = validateEnv(r.env, { routes: (r.routes as string[] | undefined) ?? [], addons: Object.keys((r.addons as object | undefined) ?? {}) });
     if (bad) return { ok: false, error: bad };
   }
   if (r.tokensPerMinute !== undefined && !positive(r.tokensPerMinute)) return { ok: false, error: 'tokensPerMinute must be >= 0' };
@@ -371,6 +383,15 @@ export function effectiveAgentModels(policy?: AgentPolicy, defaultModel?: string
   };
 }
 
+/** E1: a stored policy written before host grants were checked. An entry that grants nothing is dropped, so other changes to the policy still save. */
+function withValidHosts(id: string, policy: AgentPolicy): AgentPolicy {
+  if (!Array.isArray(policy.hosts)) return policy;
+  const hosts = policy.hosts.filter((h) => typeof h === 'string' && parseHostGrant(h));
+  if (hosts.length === policy.hosts.length) return policy;
+  console.warn(`[policy] ${id}: ignored ${policy.hosts.length - hosts.length} host grant(s) that are * or an address; grant the host by name`);
+  return { ...policy, hosts };
+}
+
 export class PolicyStore {
   private readonly policies = new Map<string, AgentPolicy>();
   private readonly ephemeralIds = new Set<string>();
@@ -383,7 +404,7 @@ export class PolicyStore {
     mkdirSync(dir, { recursive: true });
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.json')) continue;
-      this.policies.set(name.slice(0, -5), JSON.parse(readFileSync(join(dir, name), 'utf8')) as AgentPolicy);
+      this.policies.set(name.slice(0, -5), withValidHosts(name.slice(0, -5), JSON.parse(readFileSync(join(dir, name), 'utf8')) as AgentPolicy));
     }
   }
 

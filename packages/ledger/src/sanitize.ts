@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { METHODS } from 'node:http';
 
 export const LEDGER_TYPES = ['llm', 'mcp', 'action', 'crash', 'budget.alert'] as const;
 
@@ -20,6 +21,13 @@ export type LedgerEvent = {
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
+  /** The parts of a call's usage that are priced apart: tokens read from and written to the prompt cache, and tokens spent thinking. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  thinkingTokens?: number;
+  /** Sizes of a proxied connection or call. */
+  bytesSent?: number;
+  bytesReceived?: number;
   mcpMethod?: string;
   mcpName?: string;
   action?: string;
@@ -105,9 +113,40 @@ export type LedgerEvent = {
   /** GAP-431 / GAP-442: a GitHub App start that named its permissions explicitly, and whether it granted `administration`. Flags only, never the permission map. */
   permissions?: 'explicit';
   administration?: boolean;
+  /** GAP-520: the writer's own id for this event, so a row sent again is recognised. An identifier, never text. */
+  eventId?: string;
+  /** GAP-520: when the event happened, by the writer's clock (ISO 8601). `timestamp` stays the time the row arrived. */
+  occurredAt?: string;
+  /** LG3: the spend a new ledger segment starts with, per agent in USD, and how many rows it came from. */
+  carried?: CarriedTotals;
+  /** R3: when a schedule that was caught up or missed came due, and how many times it did in the gap. */
+  dueAt?: string;
+  dueCount?: number;
+  /** A call's method and the shape of its path, never a query or a value. E11: on a write no adopted skill declares, the parts that are not declared words are `{}`. §6.20 AS6: on a call to an add-on, the granted pattern (`/api/products/{id}`). */
+  method?: string;
+  pathShape?: string;
+  /** §6.20 AS6: the id of the assertion the call carried. */
+  assertionId?: string;
+};
+
+export type CarriedTotals = {
+  day: string;
+  month: string;
+  verifiedRows: number;
+  unverifiedRows: number;
+  agents: Record<string, { dayUsd: number; monthUsd: number }>;
 };
 
 const ALLOWED = new Set<keyof LedgerEvent>([
+  'eventId',
+  'occurredAt',
+  'carried',
+  'dueAt',
+  'method',
+  'pathShape',
+  'dueCount',
+  'eventId',
+  'occurredAt',
   'via',
   'permissions',
   'administration',
@@ -160,6 +199,11 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'model',
   'inputTokens',
   'outputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'thinkingTokens',
+  'bytesSent',
+  'bytesReceived',
   'mcpMethod',
   'mcpName',
   'action',
@@ -179,6 +223,7 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'connection',
   'scopes',
   'credential',
+  'assertionId',
 ]);
 
 const PAYLOAD_KEYS = ['payload', 'body', 'content', 'prompt', 'params', 'messages', 'text', 'input', 'output'];
@@ -272,6 +317,27 @@ const AUDIT_SAFE_SCALAR_KEYS = new Set([
   'updatedBy',
 ]);
 
+function sanitizeCarried(raw: unknown): CarriedTotals | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const c = raw as Record<string, unknown>;
+  const amount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  if (typeof c.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.day)) return undefined;
+  const agents: CarriedTotals['agents'] = {};
+  for (const [id, t] of Object.entries((c.agents ?? {}) as Record<string, Record<string, unknown>>)) {
+    if (/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id) && t) agents[id] = { dayUsd: amount(t.dayUsd), monthUsd: amount(t.monthUsd) };
+  }
+  return { day: c.day, month: c.day.slice(0, 7), verifiedRows: amount(c.verifiedRows), unverifiedRows: amount(c.unverifiedRows), agents };
+}
+
+const UNDECLARED_WRITE = new Set<unknown>(['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED']);
+
+/** The gatekeeper-egress decides which words a shape keeps. This only holds each part to the form of a word. */
+function sanitizePathShape(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.startsWith('/')) return undefined;
+  const parts = raw.split('/', 13).slice(1).filter(Boolean);
+  return `/${parts.map((p) => (/^[A-Za-z0-9._~$:()-]{1,64}$/.test(p) ? p : '{}')).join('/')}`;
+}
+
 function sanitizeGrantScope(raw: unknown): { kind: 'fleet' } | { kind: 'agent' | 'skill'; id: string } | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const s = raw as Record<string, unknown>;
@@ -338,6 +404,22 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (raw.runId !== undefined) event.runId = String(raw.runId);
   if (raw.model !== undefined) event.model = String(raw.model);
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
+  if (typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(raw.dueAt)) event.dueAt = raw.dueAt;
+  if (typeof raw.dueCount === 'number' && Number.isSafeInteger(raw.dueCount) && raw.dueCount > 0) event.dueCount = raw.dueCount;
+  if (UNDECLARED_WRITE.has(raw.action)) {
+    if (typeof raw.method === 'string' && METHODS.includes(raw.method)) event.method = raw.method;
+    const shape = sanitizePathShape(raw.pathShape);
+    if (shape) event.pathShape = shape;
+  } else if (typeof raw.route === 'string' && raw.route.startsWith('addon:')) {
+    if (typeof raw.method === 'string' && METHODS.includes(raw.method)) event.method = raw.method;
+    if (typeof raw.pathShape === 'string' && /^\/[A-Za-z0-9._~:$@*+(),=%/{}-]{0,512}$/.test(raw.pathShape)) event.pathShape = raw.pathShape;
+  }
+  const carried = sanitizeCarried(raw.carried);
+  if (carried) event.carried = carried;
+  for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens', 'bytesSent', 'bytesReceived'] as const) {
+    const n = raw[key];
+    if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) event[key] = n;
+  }
   if (typeof raw.outputTokens === 'number') event.outputTokens = raw.outputTokens;
   if (raw.mcpMethod !== undefined) event.mcpMethod = String(raw.mcpMethod);
   if (raw.mcpName !== undefined) event.mcpName = String(raw.mcpName);
@@ -361,6 +443,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536) event.port = raw.port;
   if (typeof raw.commit === 'string' && /^[0-9a-f]{40}$/.test(raw.commit)) event.commit = raw.commit;
   if (typeof raw.status === 'number' && Number.isInteger(raw.status) && raw.status >= 100 && raw.status < 600) event.status = raw.status;
+  if (typeof raw.assertionId === 'string' && /^[0-9a-f-]{36}$/.test(raw.assertionId)) event.assertionId = raw.assertionId;
   if (typeof raw.provider === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.provider)) event.provider = raw.provider;
   if (typeof raw.connection === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.connection)) event.connection = raw.connection;
   if (Array.isArray(raw.scopes)) {
@@ -384,6 +467,10 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.toolCalled === 'boolean') event.toolCalled = raw.toolCalled;
   if (raw.permissions === 'explicit') event.permissions = 'explicit';
   if (typeof raw.administration === 'boolean') event.administration = raw.administration;
+  if (ident(raw.eventId)) event.eventId = raw.eventId;
+  if (typeof raw.occurredAt === 'string' && raw.occurredAt.length <= 40 && /^\d{4}-\d{2}-\d{2}T/.test(raw.occurredAt) && Number.isFinite(Date.parse(raw.occurredAt))) {
+    event.occurredAt = new Date(raw.occurredAt).toISOString();
+  }
   if (typeof raw.privilege === 'string' && /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+){0,4}$/.test(raw.privilege) && raw.privilege.length <= 96) event.privilege = raw.privilege;
   if (typeof raw.onBehalfOf === 'string' && AUDIT_ID_FIELD.test(raw.onBehalfOf)) event.onBehalfOf = raw.onBehalfOf;
   if (raw.scope === 'factory' || raw.scope === 'personal') {

@@ -59,7 +59,7 @@ describe('AWS landing zone private network', () => {
     assert.doesNotMatch(net.match(/resource "aws_route_table" "service_private" \{[\s\S]*?\n\}/)?.[0] ?? 'x route {', /\broute\s*\{/);
     for (const m of lz('egress.tf').matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /gateway_id\s*=\s*aws_internet_gateway/);
     assert.match(net, /resource "aws_route_table_association" "service" \{[^}]*aws_route_table\.service_private\[var\.egress_mode == "nat" \? count\.index : 0\]\.id/);
-    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)/);
+    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes\s*\n/);
   });
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
     const alb = lz('alb.tf');
@@ -122,7 +122,7 @@ describe('AWS landing zone private network', () => {
     for (const f of ['network.tf', 'egress.tf']) {
       for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /aws_route_table\.agents\.id/, f);
     }
-    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)/);
+    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes\s*\n/);
   });
   it('egress defaults to dual_homed and no egress needs an explicit acknowledgement', () => {
     const vars = lz('variables.tf');
@@ -167,12 +167,12 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const net = lz('network.tf');
     const iface = net.slice(net.indexOf('resource "aws_vpc_endpoint" "interface"')).split(/\nresource /)[0];
     assert.match(iface, /for_each\s*=\s*toset\(local\.interface_endpoint_services\)/);
-    // The service list is a local with two branches. Slice to its own definition, then split on the ternary so each
-    // expectation is tied to its branch: default keeps all nine, the island carries ecr.api, ecr.dkr, logs (+ secretsmanager).
-    const svc = net.slice(net.indexOf('\n  interface_endpoint_services = ')).split(/\n  \)\n/)[0];
-    // S17: placement island takes its own list between the two, so split on the island ternary first.
-    const [defBranch, islandBranch] = svc.split('] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(');
-    assert.ok(islandBranch, 'the local has a default list and an island concat branch');
+    // Every placement and endpoint mode has at least the start-up set (E6, GAP-480); the default list keeps all seven.
+    assert.match(net, /\n  startup_endpoint_services = \["ecr\.api", "ecr\.dkr", "logs", "secretsmanager"\]\n/);
+    const svc = net.slice(net.indexOf('\n  interface_endpoint_services = ')).split(/\n\n/)[0];
+    assert.match(svc, /var\.vpc_endpoints_mode != "all" \? local\.startup_endpoint_services :/, 'minimal is the start-up set');
+    const [defBranch, existingBranch] = svc.split('] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : ');
+    assert.equal(existingBranch?.trim(), 'local.startup_endpoint_services', 'placement existing carries the start-up set');
     // Anchor on the real, two-space-indented definition (a commented copy starts with '#', so it cannot match).
     const islandDef = '\n  island_interface_endpoint_services = [';
     const islandAt = net.indexOf(islandDef);
@@ -180,12 +180,9 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.equal(net.split(islandDef).length - 1, 1, 'one island service list definition');
     const islandList = net.slice(islandAt + islandDef.length).split(']')[0];
     assert.deepEqual([...islandList.matchAll(/"([^"]+)"/g)].map((m) => m[1]), ['ecr.api', 'ecr.dkr', 'logs', 'ecs', 'sts', 'secretsmanager', 'ec2', 'iam', 'codebuild', 'events', 'sqs', 'ce'], 'placement island carries the E0-final set (S17) plus the X1208 additions');
-    for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs', 'ssm', 'monitoring']) {
+    for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs']) {
       assert.match(defBranch, new RegExp(`"${n.replace('.', '\\.')}"`), `default list keeps ${n}`);
     }
-    assert.match(islandBranch, /\["ecr\.api", "ecr\.dkr", "logs"\]/, 'island base list is exactly ecr.api, ecr.dkr, logs');
-    assert.match(islandBranch, /anytrue\(\[for a in var\.agents : length\(a\.secrets\) > 0\]\) \? \["secretsmanager"\] : \[\]/, 'secretsmanager only when an agent defines secrets');
-    assert.doesNotMatch(islandBranch, /"(ecs|ssm|monitoring|bedrock-runtime|sts)"/, 'island omits out-of-scope endpoints');
     assert.match(iface, /private_dns_enabled\s*=\s*true/);
     assert.match(iface, /vpc_endpoint_type\s*=\s*"Interface"/);
     const s3 = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3"')).split(/\nresource /)[0];
@@ -289,11 +286,19 @@ describe('egress_mode none is always flagged (CI)', () => {
 });
 
 describe('landing-zone mock-provider tests run in CI and in the conformance script (#1009)', () => {
-  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs init -backend=false then terraform test in landing-zones/aws', () => {
+  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs every aws part, each init -backend=false then terraform test', async () => {
     const ci = read('.github/workflows/ci.yml');
-    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@v3[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
-    assert.match(ci, /terraform -chdir=landing-zones\/aws init -backend=false\b/);
-    assert.match(ci, /terraform -chdir=landing-zones\/aws test\b/);
+    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@[0-9a-f]{40} # v3\.[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
+    assert.match(ci, /run: node \.github\/scripts\/run-tests\.mjs "\$PART"/);
+    const { parts } = await import(new URL('../../../.github/scripts/run-tests.mjs', import.meta.url).href) as { parts(): Record<string, string[][]> };
+    const aws = Object.entries(parts()).filter(([name]) => name.startsWith('terraform-aws-'));
+    assert.ok(aws.length > 0);
+    for (const [name, commands] of aws) {
+      assert.ok(ci.includes(name), `ci.yml runs ${name}`);
+      const text = commands.map((c) => c.join(' '));
+      assert.match(text[0], /^terraform -chdir=landing-zones\/aws init -backend=false\b/);
+      assert.match(text.at(-1)!, /^terraform -chdir=landing-zones\/aws test\b/);
+    }
   });
 
   it('landing-zones/aws/tests holds the tftest files for defaults, nat and the egress modes', () => {
@@ -430,8 +435,7 @@ const subnetsOf = (src: string, expr: string): string[] => [...new Set([...expan
 const stripComments = (s: string): string => s.replace(/(^|[ \t])#[^\n]*/g, '$1');
 const nonLiteralDestination = (text: string): boolean =>
   [...text.matchAll(/\b(destination_cidr_block|destination_ipv6_cidr_block|destination_prefix_list_id|cidr_block|ipv6_cidr_block)\s*=\s*([^\n]+)/g)].some((m) => !/^null\b|^"[0-9a-f:./]+"/.test(m[2].trim()));
-const onlyAgentsPeeringRoutes = (tableText: string): boolean => /^\s*route\s*=\s*(local\.agents_peering_routes|concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\))\s*$/m.test(tableText) && (tableText.match(/\broute\b/g) ?? []).length === 1;
-const endpointsOffGated = (src: string): boolean => /agents_endpoints_off_routes = var\.existing_vpc_id == null && var\.vpc_endpoints_mode == "off"/.test(src);
+const onlyAgentsPeeringRoutes = (tableText: string): boolean => /^\s*route\s*=\s*local\.agents_peering_routes\s*$/m.test(tableText) && (tableText.match(/\broute\b/g) ?? []).length === 1;
 const analyzeRoutes = (source: string): { tables: string[]; unresolved: string[]; opaque: { tables: string[]; msg: string }[] } => {
   const src = stripComments(source);
   const tables = new Set<string>();
@@ -456,8 +460,7 @@ const analyzeRoutes = (source: string): { tables: string[]; unresolved: string[]
 };
 const defaultRouteTables = (src: string): string[] => analyzeRoutes(src).tables;
 const islandDefaultRouteTables = (src: string): string[] => defaultRouteTables(src).filter(isIslandTable);
-const agentsEndpointsOffRoute = (src: string): boolean => endpointsOffGated(src) && /route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)/.test(src) && !DEFAULT_DEST.test(localDef(src, 'agents_peering_routes'));
-const violations = (src: string, exempt: string[]) => [...islandDefaultRouteTables(src).filter((t) => !exempt.includes(t) && !(t === 'agents' && agentsEndpointsOffRoute(src))), ...analyzeRoutes(src).unresolved, ...analyzeRoutes(src).opaque.filter((o) => o.tables.some((x) => !exempt.includes(x))).map((o) => o.msg)];
+const violations = (src: string, exempt: string[]) => [...islandDefaultRouteTables(src).filter((t) => !exempt.includes(t)), ...analyzeRoutes(src).unresolved, ...analyzeRoutes(src).opaque.filter((o) => o.tables.some((x) => !exempt.includes(x))).map((o) => o.msg)];
 // The guarded tiers are the front-door, service and agent subnets. An association is guarded when its subnet_id resolves
 // (through locals, recursively) to one of their aws_subnet resources.
 const GUARDED_SUBNETS = ['island_front_door', 'island_service', 'agents'];
@@ -476,7 +479,7 @@ const associationViolations = (src: string): string[] => {
     if (subs.length === 0) return [`${a.name}: subnet_id resolves to no subnet`];
     if (!subs.some((s) => GUARDED_SUBNETS.includes(s))) return [];
     const tabs = tablesOf(src, a.text.match(/route_table_id\s*=\s*([^\n]+)/)?.[1] ?? '');
-    return tabs.length === 0 ? [`${a.name}: names no route table`] : tabs.filter((x) => dflt.includes(x) && !(x === 'agents' && agentsEndpointsOffRoute(src))).map((x) => `${a.name} -> ${x}`);
+    return tabs.length === 0 ? [`${a.name}: names no route table`] : tabs.filter((x) => dflt.includes(x)).map((x) => `${a.name} -> ${x}`);
   });
 };
 
@@ -495,7 +498,7 @@ describe('island subnets carry no default route (S21)', () => {
   it('options A and B: no default route on the front-door, service or agent tables, inline or via aws_route', () => {
     assert.deepEqual(violations(all, OPTION_A_EXEMPT), []);
     for (const t of ['island_front_door', 'island_service', 'agents']) {
-      assert.ok(t === 'agents' && agentsEndpointsOffRoute(all) || !islandDefaultRouteTables(all).includes(t), `${t} has no default route`);
+      assert.ok(!islandDefaultRouteTables(all).includes(t), `${t} has no default route`);
     }
     // The agents peering routes are per-CIDR only, never a default.
     assert.doesNotMatch(net.slice(net.indexOf('  agents_peering_routes = ')).split(/\n  \]\n/)[0], DEFAULT_DEST);
@@ -506,7 +509,7 @@ describe('island subnets carry no default route (S21)', () => {
     assert.deepEqual(violations(`${all}\n${eg0}`, OPTION_A_EXEMPT), ['island_service'], 'separate aws_route on the service table');
     const v6 = 'resource "aws_route" "x" {\n  route_table_id = aws_route_table.island_front_door[0].id\n  destination_ipv6_cidr_block = "::/0"\n}\n';
     assert.deepEqual(violations(`${all}\n${v6}`, OPTION_A_EXEMPT), ['island_front_door'], 'IPv6 default on the front-door table');
-    const inline = all.replace('resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route  = concat(local.agents_peering_routes, local.agents_endpoints_off_routes)', 'resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route {\n    cidr_block = "0.0.0.0/0"\n    gateway_id = "igw-example"\n  }');
+    const inline = all.replace('resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route  = local.agents_peering_routes', 'resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route {\n    cidr_block = "0.0.0.0/0"\n    gateway_id = "igw-example"\n  }');
     assert.notEqual(inline, all, 'fixture edit applied');
     assert.deepEqual(violations(inline, OPTION_A_EXEMPT), ['agents'], 'inline default route on the agents table');
     const viaLocal = all.replace('cidr_block                 = c\n', 'cidr_block                 = "0.0.0.0/0"\n');
@@ -522,7 +525,7 @@ describe('island subnets carry no default route (S21)', () => {
     const eachValue = 'resource "aws_route" "z" {\n  for_each = toset(aws_route_table.island_service[*].id)\n  route_table_id = each.value\n  destination_cidr_block = "0.0.0.0/0"\n}\n';
     assert.deepEqual(violations(`${all}\n${eachValue}`, OPTION_A_EXEMPT), ['aws_route.z: default route whose route_table_id names no route table']);
     // R2-2: every local in a route expression is resolved, recursively; dynamic route blocks count; an unresolvable expression fails.
-    const agentsRoute = 'route  = concat(local.agents_peering_routes, local.agents_endpoints_off_routes)';
+    const agentsRoute = 'route  = local.agents_peering_routes';
     assert.ok(all.includes(agentsRoute), 'fixture anchor present');
     const concatDefault = `${all.replace(agentsRoute, 'route  = concat(local.agents_peering_routes, local.extra)')}\nlocals {\n  extra = [{ cidr_block = "0.0.0.0/0" }]\n}\n`;
     assert.deepEqual(violations(concatDefault, OPTION_A_EXEMPT), ['agents', 'aws_route_table.agents: non-literal route destination'], 'second local in concat(...); the concat also forfeits the peering allowance');

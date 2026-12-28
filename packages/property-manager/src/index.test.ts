@@ -635,6 +635,18 @@ describe('GAP-288 reconcileRuns asks for task status together, a few at a time',
   });
 });
 
+describe('L4 the end of a run deploys nothing', () => {
+  it('L4 a version staged earlier is not recorded as deployed when the run ends', async () => {
+    const agent = { id: 'a', name: 'A', role: 'x', state: 'WORKING', provider: 'local', artifact: '', requires: [], triggers: [], dir: '/tmp', commit: 'old', deployedCommit: 'old', stagedCommit: 'new', pendingDrain: true } as unknown as AgentRecord;
+    const runs = new MemoryRunStore();
+    const state = { runs, agents: new Map([['a', agent]]), idleTimers: new Map(), idleMs: 0, ledger: new MemoryLedger(), runtime: { running: () => false, stop: async () => 0 }, registry: { update: () => undefined }, policies: { has: () => false } } as unknown as PropertyManagerState;
+    const run = runs.create({ agentId: 'a', state: 'WORKING', actor: 'x', trigger: 'conversation' });
+    await finishRun(state, run.runId, 'DONE', { actor: 'x' });
+    assert.equal(agent.deployedCommit, 'old');
+    assert.equal(agent.commit, 'old');
+  });
+});
+
 describe('activation check beside a busy agent (#759)', () => {
   function setup(concurrentRuns: boolean) {
     const agent: AgentRecord = {
@@ -689,6 +701,16 @@ describe('activation check beside a busy agent (#759)', () => {
     assert.equal(envs.get((own.body as { runId: string }).runId)?.FACTORY_MEMORY, undefined);
   });
 
+  it('§6.20 AS6 (GAP-540) a run is given the address of each add-on its agent is granted; an activation check is given none', async () => {
+    const { state, envs } = setup(true);
+    state.gatekeeperEgressUrl = 'http://gw:8081';
+    state.policies = { get: () => ({ routes: [], models: [], addons: { fleet: { actions: [] } } }), has: () => true };
+    const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    assert.equal(envs.get((own.body as { runId: string }).runId)?.FACTORY_ADDON_FLEET_URL, 'http://gw:8081/addons/fleet');
+    assert.equal(envs.get((smoke.body as { runId: string }).runId)?.FACTORY_ADDON_FLEET_URL, undefined);
+  });
+
   it('starts the activation check at once, ahead of the agent\'s queue, when every task is its own compute', async () => {
     const { state, started } = setup(true);
     const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
@@ -735,8 +757,8 @@ describe('activation check beside a busy agent (#759)', () => {
   });
 });
 
-describe('FileRunStore.open() caching and concurrent GCS loading (GAP-469)', () => {
-  it('reuses .runs-cache.json for terminal runs, re-reads active runs, and ignores dotfiles in sync constructor', async () => {
+describe('FileRunStore.open() reads many run documents at once (GAP-469)', () => {
+  it('serves what each document says now, and takes no run from a leftover .runs-cache.json', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pm-runs-cache-'));
     try {
       const done = {
@@ -760,26 +782,16 @@ describe('FileRunStore.open() caching and concurrent GCS loading (GAP-469)', () 
       writeFileSync(join(dir, 'run-done.json'), JSON.stringify(done));
       writeFileSync(join(dir, 'run-work.json'), JSON.stringify(working));
 
+      // Left by an earlier release: a finished run can still change, so its copy here may be out of date.
+      writeFileSync(join(dir, '.runs-cache.json'), JSON.stringify({ runs: { 'run-done.json': done } }));
       const first = await FileRunStore.open(dir);
-      assert.equal(first.get('run-done')?.state, 'DONE');
       assert.equal(first.get('run-work')?.state, 'WORKING');
+      first.update('run-done', { result: 'late' });
 
-      const cache = JSON.parse(readFileSync(join(dir, '.runs-cache.json'), 'utf8')) as { runs: Record<string, { state: string }> };
-      assert.ok(cache.runs['run-done.json']);
-      assert.equal(cache.runs['run-work.json'], undefined);
-
-      // Update active run on disk; corrupt terminal run file to prove cache hit skips disk read.
-      writeFileSync(join(dir, 'run-done.json'), '{not-json');
-      writeFileSync(join(dir, 'run-work.json'), JSON.stringify({ ...working, state: 'DONE', updatedAt: '2026-12-27T00:02:00.000Z' }));
-
-      const second = await FileRunStore.open(dir);
-      assert.equal(second.get('run-done')?.state, 'DONE');
-      assert.equal(second.get('run-work')?.state, 'DONE');
-
-      // Sync constructor must ignore `.runs-cache.json` even when run-done.json is restored.
-      writeFileSync(join(dir, 'run-done.json'), JSON.stringify(done));
-      const sync = new FileRunStore(dir);
-      assert.equal(sync.list().length, 2);
+      for (const again of [await FileRunStore.open(dir), new FileRunStore(dir)]) {
+        assert.equal(again.get('run-done')?.result, 'late');
+        assert.equal(again.list().length, 2);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -844,6 +856,27 @@ describe('FileRunStore.open() caching and concurrent GCS loading (GAP-469)', () 
       assert.equal(store.get('r-0')?.state, 'WORKING');
       assert.equal(store.get('r-39')?.state, 'DONE');
       assert.ok(maxInFlight > 1, `expected concurrent GCS run reads, got maxInFlight=${maxInFlight}`);
+
+      // Cloud Storage refuses: the mounted directory answers.
+      writeFileSync(join(dir, 'r-9.json'), objects.get('runs/r-9.json')!);
+      const refused = await FileRunStore.open(dir, { gcsUri: 'gcs://state-bkt/runs', fetch: async () => new Response('', { status: 403 }), getAccessToken: async () => 'tok' });
+      assert.deepEqual(refused.list().map((r) => r.runId), ['r-9']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a run that changes while old runs are being archived keeps its change', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pm-runs-archive-'));
+    try {
+      const ids = Array.from({ length: 200 }, (_, i) => `${i.toString(16).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`);
+      for (const runId of ids) writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ runId, agentId: 'donna', state: 'DONE', actor: 't', trigger: 'wake', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }));
+      const store = await FileRunStore.open(dir);
+      const moving = store.archive(new Date('2026-12-20T00:00:00.000Z'));
+      for (const runId of ids) store.update(runId, { result: 'late' });
+      await moving;
+      const again = await FileRunStore.open(dir);
+      for (const runId of ids) assert.equal(again.get(runId)?.result, 'late');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

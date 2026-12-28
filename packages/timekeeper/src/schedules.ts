@@ -1,6 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { cronMatches, getZonedTimeParts } from './cron.js';
+import { StateFile } from '@beercanlabs/factory-ledger';
+import { cronMatches, getZonedTimeParts, owed, type Owed } from './cron.js';
 
 /** How a schedule came to be: an agent called the API with its run token, or an external principal called the API. */
 export type ScheduleOrigin = 'agent' | 'api';
@@ -51,34 +50,23 @@ export type ScheduledAction = {
 
 export class ScheduleStore {
   private schedules: Map<string, ScheduledAction> = new Map();
+  private readonly file?: StateFile<ScheduledAction[]>;
 
-  constructor(private readonly filePath?: string) {
-    if (filePath) this.load();
+  /** R2: a damaged file is kept, the previous copy is used, and changes are refused until it is repaired. */
+  constructor(filePath?: string) {
+    if (!filePath) return;
+    this.file = new StateFile(filePath, {
+      parse: (raw) => {
+        if (!Array.isArray(raw)) throw new Error('not a list of schedules');
+        return raw as ScheduledAction[];
+      },
+    });
+    for (const item of this.file.read() ?? []) if (item?.id) this.schedules.set(item.id, item);
   }
 
-  private load() {
-    if (!this.filePath || !existsSync(this.filePath)) return;
-    try {
-      const raw = readFileSync(this.filePath, 'utf8');
-      const items = JSON.parse(raw) as ScheduledAction[];
-      for (const item of items) {
-        if (item && item.id) {
-          this.schedules.set(item.id, item);
-        }
-      }
-    } catch (err) {
-      console.warn('[schedules] Failed to load schedules from disk:', err);
-    }
-  }
-
-  private persist() {
-    if (!this.filePath) return;
-    try {
-      mkdirSync(dirname(this.filePath), { recursive: true });
-      writeFileSync(this.filePath, JSON.stringify([...this.schedules.values()], null, 2), 'utf8');
-    } catch (err) {
-      console.warn('[schedules] Failed to persist schedules to disk:', err);
-    }
+  /** Why schedules cannot be changed: their file could not be read. */
+  get damaged(): string | undefined {
+    return this.file?.damaged;
   }
 
   list(filter?: { agentId?: string }): ScheduledAction[] {
@@ -93,38 +81,62 @@ export class ScheduleStore {
     return this.schedules.get(id);
   }
 
+  /** Throws, changing nothing, when the schedule cannot be stored. */
   save(action: ScheduledAction): void {
-    this.schedules.set(action.id, action);
-    this.persist();
+    this.replace(new Map(this.schedules).set(action.id, action));
   }
 
+  /** Throws, changing nothing, when the deletion cannot be stored. */
   delete(id: string): boolean {
-    const deleted = this.schedules.delete(id);
-    if (deleted) this.persist();
-    return deleted;
+    const next = new Map(this.schedules);
+    if (!next.delete(id)) return false;
+    this.replace(next);
+    return true;
+  }
+
+  private replace(next: Map<string, ScheduledAction>): void {
+    this.file?.write([...next.values()]);
+    this.schedules = next;
   }
 
   checkDue(date = new Date()): ScheduledAction[] {
-    const due: ScheduledAction[] = [];
+    return this.checkOwed([date], 0).map((o) => o.schedule);
+  }
+
+  /** What each enabled schedule owes at the end of `minutes`, marking the minute so it is never owed again. */
+  checkOwed(minutes: readonly Date[], limitMs: number): Array<Owed & { schedule: ScheduledAction }> {
+    const zones = new Map<string, ReturnType<typeof getZonedTimeParts>[]>();
+    const partsIn = (tz: string) => {
+      let all = zones.get(tz);
+      if (!all) zones.set(tz, (all = []));
+      return (i: number) => (all[i] ??= getZonedTimeParts(minutes[i], tz));
+    };
+    const keyOf = (p: ReturnType<typeof getZonedTimeParts>) => `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+    const now = minutes.at(-1);
+    const out: Array<Owed & { schedule: ScheduledAction }> = [];
     for (const schedule of this.schedules.values()) {
-      if (!schedule.enabled) continue;
+      if (!schedule.enabled || !now) continue;
       const tz = schedule.timezone || 'America/Los_Angeles';
-      const zoned = getZonedTimeParts(date, tz);
-      const minuteKey = `${zoned.year}-${zoned.month}-${zoned.day} ${zoned.hour}:${zoned.minute}`;
-
-      if (schedule.lastRunMinute === minuteKey) {
-        continue; // Already ran this minute
-      }
-
-      if (cronMatches(schedule.cron, zoned)) {
-        schedule.lastRunMinute = minuteKey;
-        schedule.lastRunAt = date.toISOString();
-        due.push(schedule);
+      const since = Date.parse(schedule.createdAt);
+      const partsAt = partsIn(tz);
+      const o = owed(minutes, limitMs, (minute, i) => {
+        // Not due before it existed; the current minute counts whatever the clock said when it was created.
+        if (minute !== now && minute.getTime() < since) return false;
+        const parts = partsAt(i);
+        return cronMatches(schedule.cron, parts) && schedule.lastRunMinute !== keyOf(parts);
+      });
+      if (!o) continue;
+      schedule.lastRunMinute = keyOf(getZonedTimeParts(o.at, tz));
+      if (o.outcome !== 'missed') schedule.lastRunAt = now.toISOString();
+      out.push({ ...o, schedule });
+    }
+    if (out.length > 0 && !this.file?.damaged) {
+      try {
+        this.file?.write([...this.schedules.values()]);
+      } catch (err) {
+        console.error('[schedules] what ran this minute could not be stored:', err);
       }
     }
-    if (due.length > 0) {
-      this.persist();
-    }
-    return due;
+    return out;
   }
 }

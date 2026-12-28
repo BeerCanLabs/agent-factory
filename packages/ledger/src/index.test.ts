@@ -98,6 +98,43 @@ describe('toLedgerEvent', () => {
     assert.equal(event.payloadSha256, payloadHash('SSN 123-45-6789 and a long secret thought'));
   });
 
+  it('keeps cache and thinking token counts and connection sizes, and only whole counts', () => {
+    const e = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 7, bytesSent: 10, bytesReceived: 0 });
+    assert.deepEqual([e.cacheReadTokens, e.cacheWriteTokens, e.thinkingTokens, e.bytesSent, e.bytesReceived], [5, 0, 7, 10, 0]);
+    const bad = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: '5', cacheWriteTokens: -1, thinkingTokens: 1.5, bytesSent: 'text' });
+    assert.ok(!('bytesSent' in bad));
+    assert.ok(!('cacheReadTokens' in bad) && !('cacheWriteTokens' in bad) && !('thinkingTokens' in bad));
+  });
+
+  it('keeps the method and path shape of an undeclared write, on those rows only and in their own form only', () => {
+    const row = (action: string, method: unknown, pathShape: unknown) => {
+      const e = toLedgerEvent({ agentId: 'a', type: 'action', action, method, pathShape });
+      return [e.method, e.pathShape];
+    };
+    for (const action of ['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED']) {
+      assert.deepEqual(row(action, 'POST', '/v1.0/me/messages/{}'), ['POST', '/v1.0/me/messages/{}']);
+      assert.deepEqual(row(action, 'DELETE', '/'), ['DELETE', '/']);
+      assert.deepEqual(row(action, 'POST', '/users/a@b.example/x%20y/{id}'), ['POST', '/users/{}/{}/{}'], 'a part of another form is not kept');
+      assert.deepEqual(row(action, 'some text', 'some text'), [undefined, undefined]);
+      assert.deepEqual(row(action, 'post', '/a?q=b c'), [undefined, '/{}']);
+      assert.deepEqual(row(action, 7, ['/a']), [undefined, undefined]);
+      assert.deepEqual(row(action, 'PUT', '/a'.repeat(13)), ['PUT', '/a'.repeat(12)]);
+    }
+    assert.deepEqual(row('EGRESS_ALLOWED', 'POST', '/v1.0/me'), [undefined, undefined]);
+  });
+
+  it('size is the row count, before and after reopening', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-size-'));
+    const l = new FileLedger(join(dir, 'l.jsonl'));
+    const m = new MemoryLedger();
+    assert.equal(l.size + m.size, 0);
+    for (const x of [l, m]) for (let i = 0; i < 3; i++) x.append({ agentId: 'a', type: 'action' });
+    assert.equal(l.size, 3);
+    assert.equal(m.size, 3);
+    assert.equal(new FileLedger(join(dir, 'l.jsonl')).size, l.query().length);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('redacts known secret strings before flush', () => {
     const event = toLedgerEvent(
       { agentId: 'echo', type: 'action', action: 'used sk-live-super-secret' },
@@ -805,6 +842,18 @@ describe('owner conversion fields (S18)', () => {
   });
 });
 
+describe('a call to an add-on in the ledger (§6.20 AS6, GAP-540)', () => {
+  it('keeps the method, the shape of the path and the assertion id, and drops what is not one', () => {
+    const base = { timestamp: '2026-01-01T00:00:00.000Z', agentId: 'flo', type: 'action', action: 'EGRESS', route: 'addon:fleet' };
+    const good = { method: 'POST', pathShape: '/addons/fleet/api/reviews/{id}', assertionId: '0b7e4a0e-7d0e-4c39-9d6e-0f1e2d3c4b5a' };
+    const kept = toLedgerEvent({ ...base, ...good });
+    assert.deepEqual([kept.method, kept.pathShape, kept.assertionId], [good.method, good.pathShape, good.assertionId]);
+    const dropped = toLedgerEvent({ ...base, method: 'post it', pathShape: '/api?token=x', assertionId: 'eyJhbGciOi.x.y' });
+    assert.deepEqual([dropped.method, dropped.pathShape, dropped.assertionId], [undefined, undefined, undefined]);
+    const elsewhere = toLedgerEvent({ ...base, ...good, route: 'github' });
+    assert.deepEqual([elsewhere.method, elsewhere.pathShape], [undefined, undefined]);
+  });
+});
 describe('FileLedger streaming load and verify (>1 MiB chunk boundary)', () => {
   it('loads and verifies valid, checkpoint-anchored, NUL-corrupted, and altered ledgers across chunk boundaries', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ledger-stream-'));

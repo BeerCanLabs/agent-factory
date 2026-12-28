@@ -70,8 +70,6 @@ locals {
   garrison_enabled     = local.garrison_on && var.garrison_hostname != ""
   # Island placement always keeps its internal ALB. Elsewhere the public ALB follows enable_public_alb (default true).
   alb_enabled = var.enable_public_alb || var.existing_vpc_service_placement == "island"
-  # Factory-managed VPC, endpoints off: Interface endpoints are omitted; Gateway endpoints stay.
-  interface_endpoints_on = var.existing_vpc_id != null || var.vpc_endpoints_mode == "all"
   # AWS Application Load Balancers need subnets in at least two Availability Zones. A new 1-AZ install with the
   # public ALB still gets a second edge subnet for that requirement; service, agents and EFS stay at az_count.
   alb_ha_edge = var.existing_vpc_id == null && local.alb_enabled && var.az_count < 2

@@ -10,6 +10,7 @@ import { addonNameIssue, addonOAuthClientId, validateAddon, type AddonRecord } f
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { applyFamilyRevocation, isValidRedirectUri } from './mcp-oauth.js';
+import { removeAddonGrants } from './addon-grants.js';
 
 export type { AddonRecord };
 
@@ -116,7 +117,8 @@ async function probe(state: FactoryState, host: AddonHost, record: AddonRecord):
   if (!st.running || !('address' in st) || !st.address) return { state: 'failed', health: st.detail ?? 'not running' };
   const fetchImpl = state.addonFetch ?? fetch;
   try {
-    const res = await fetchImpl(`${st.address}${record.path}${record.healthPath ?? '/healthz'}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const url = `${st.address}${record.path}${record.healthPath ?? '/healthz'}`;
+    const res = await fetchImpl(url, { method: 'GET', headers: await host.callHeaders?.(url), redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     return res.status < 500 ? { state: 'running', health: 'ok' } : { state: 'failed', health: `HTTP ${res.status}` };
   } catch {
     return { state: 'starting', health: 'not answering yet' };
@@ -125,7 +127,8 @@ async function probe(state: FactoryState, host: AddonHost, record: AddonRecord):
 
 async function refresh(state: FactoryState, host: AddonHost, record: AddonRecord): Promise<AddonRecord> {
   const next = { ...record, ...(await probe(state, host, record)) };
-  if (next.state !== record.state || next.health !== record.health) {
+  // Removed or upgraded while it was being looked at: what was seen is about something else.
+  if (addonsOf(state).get(record.name) === record && (next.state !== record.state || next.health !== record.health)) {
     addonsOf(state).set(next.name, next);
     try {
       save(state, next);
@@ -134,6 +137,17 @@ async function refresh(state: FactoryState, host: AddonHost, record: AddonRecord
     }
   }
   return next;
+}
+
+const REPROBE_MS = 5_000;
+const reprobedAt = new WeakMap<AddonRecord, number>();
+
+/** Looks again at an add-on that was not answering, in the background and at most every few seconds. */
+export function reprobeAddon(state: FactoryState, name: string): void {
+  const record = addonsOf(state).get(name);
+  if (!record || !state.addonHost || Date.now() - (reprobedAt.get(record) ?? 0) < REPROBE_MS) return;
+  reprobedAt.set(record, Date.now());
+  void refresh(state, state.addonHost, record).catch(() => {});
 }
 
 /** On start: brings every recorded add-on back on its recorded image. Failures are logged, not thrown. */
@@ -213,6 +227,8 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
       installedAt: current?.installedAt ?? now,
       updatedAt: now,
     };
+    // §6.20 AS6: a product installed for the first time starts with no agent's grant, whoever had this name before.
+    if (!current) await removeAddonGrants(state, name, principal.actor);
     let createdClient = false;
     try {
       createdClient = await ensureAddonClient(state, name);
@@ -272,6 +288,7 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
     forget(state, name);
     addonsOf(state).delete(name);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: `addon:${name}`, type: 'action', action: 'ADDON_REMOVED', actor: principal.actor, detail: purge ? 'data deleted' : 'data kept' });
+    await removeAddonGrants(state, name, principal.actor);
     json(res, 200, { name, removed: true, dataDeleted: purge });
     return true;
   }

@@ -197,7 +197,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/gatekeeper-egress/approvals', privilege: 'egress.approvals.request', role: 'gatekeeper-egress', body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/holds', privilege: 'egress.holds.create', role: 'gatekeeper-egress', body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/approvals/nope/consume', privilege: 'egress.approvals.consume', role: 'gatekeeper-egress', body: {} },
-  { method: 'POST', path: '/api/v1/gatekeeper-egress/keymaster/checkout', privilege: 'egress.keymaster.checkout', role: 'gatekeeper-egress', body: {} },
+  { method: 'POST', path: '/api/v1/gatekeeper-egress/keymaster/checkout', privilege: 'egress.keymaster.checkout', role: 'gatekeeper-egress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/progress', privilege: 'egress.progress.report', role: 'gatekeeper-egress', body: {} },
   { method: 'GET', path: '/api/v1/gatekeeper-egress/routes', privilege: 'egress.routes.read', role: 'gatekeeper-egress' },
   { method: 'GET', path: '/api/v1/models/internal/catalog', privilege: 'egress.models.read', role: 'gatekeeper-egress' },
@@ -206,6 +206,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/gatekeeper-egress/subscription-windows', privilege: 'egress.subscription-windows.read', role: 'gatekeeper-egress', exclusive: true },
   { method: 'PUT', path: '/api/v1/gatekeeper-egress/subscription-windows/nope', privilege: 'egress.subscription-windows.write', role: 'gatekeeper-egress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/runs/nope/failover', privilege: 'egress.models.failover', role: 'gatekeeper-egress', exclusive: true, body: {} },
+  { method: 'POST', path: '/api/v1/gatekeeper-egress/addons/assertion', privilege: 'egress.addons.assertion', role: 'gatekeeper-egress', exclusive: true, body: {} },
   // admin
   { method: 'PUT', path: '/api/v1/runtime', privilege: 'runtime.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/fleet/state', privilege: 'fleet.state.set', role: 'admin', body: {} },
@@ -754,11 +755,12 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     } as never;
     state.agents.set('gh-release-agent', agentRecord);
 
+    state.releaseFetch = (async () => new Response('deadbeef'.repeat(5))) as typeof fetch;
     const secret = 'release-webhook-secret';
     const payloadObj = {
       action: 'published',
       repository: { html_url: 'https://github.com/BeerCanLabs/test-repo' },
-      release: { tag_name: 'v2.0.0', target_commitish: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' },
+      release: { tag_name: 'v2.0.0', target_commitish: 'main' },
     };
     const validBody = JSON.stringify(payloadObj);
     const validSig = 'sha256=' + createHmac('sha256', secret).update(validBody).digest('hex');
@@ -859,6 +861,8 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     } as never;
     state.agents.set('gh-utf8-agent', agentRecord);
 
+    // The factory reads the full commit the release tag points at (GAP-526).
+    state.releaseFetch = (async () => new Response('e'.repeat(40))) as typeof fetch;
     const secret = 'utf8-webhook-secret';
     state.providers = [envProvider({ FACTORY_GITHUB_WEBHOOK_SECRET: secret })];
 
@@ -869,7 +873,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
         repository: { html_url: 'https://github.com/BeerCanLabs/utf8-repo' },
         release: {
           tag_name: 'v2.0.0',
-          target_commitish: 'e'.repeat(40),
+          target_commitish: 'main',
           body: releaseBody,
         },
       };
@@ -974,7 +978,6 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/api/v1/runs/nope/handoff', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/handback', body: {} },
       { method: 'PUT', path: '/api/v1/agents/castle/holds/plan-budget', body: {} },
-      { method: 'POST', path: '/api/v1/keymaster/checkout', body: {} },
       { method: 'POST', path: '/mcp/run', body: {} },
     ];
     for (const row of rows) {

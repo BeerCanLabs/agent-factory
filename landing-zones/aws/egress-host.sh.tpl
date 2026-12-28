@@ -6,6 +6,7 @@ cat >>/etc/ecs/ecs.config <<CFG
 ECS_CLUSTER=${cluster}
 ECS_INSTANCE_ATTRIBUTES={"factory.role":"gatekeeper-egress"}
 ECS_ENABLE_TASK_IAM_ROLE=true
+ECS_AWSVPC_BLOCK_IMDS=true
 CFG
 cat >/usr/local/sbin/factory-egress-nat.sh <<'SH'
 #!/bin/bash

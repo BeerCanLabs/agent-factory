@@ -1,3 +1,4 @@
+import type { Price, Rates } from '@beercanlabs/factory-budget';
 /**
  * Executive Model Discovery & Reference Pricing (§6.9 M1–M4, GAP-162).
  *
@@ -27,8 +28,7 @@ export interface ModelReference {
  *
  * Current entries were checked on 2026-11-27 against each vendor's published list price (standard tier, short context):
  * the AWS Pricing API (`AmazonBedrock`, `AmazonBedrockFoundationModels`, us-east-1), docs.anthropic.com, docs.x.ai and
- * ai.google.dev. Bedrock `us.` (geo) inference profiles bill the regional rate, 10% above the global rate. Longer keys
- * come before shorter ones in each family because `resolveModelReference` takes the first prefix match.
+ * ai.google.dev (Claude Opus 5.6 and Sonnet 5.6, Opus 4.8 and 4.7 and Fable 5: 2026-12-10, Anthropic list). Bedrock `us.` (geo) inference profiles bill the regional rate, 10% above the global rate.
  * The table stores the price in effect on that date. `resolveModelReference` applies `SCHEDULED_PRICE_CHANGES`
  * once each effective instant has passed, so a one-click admission suggests the price the vendor is billing then.
  * The legacy entries further down predate this check and are kept for older vendor ids.
@@ -49,10 +49,15 @@ export const REFERENCE_MODEL_PRICING: Record<string, { friendlyName: string; pri
   'us.anthropic.claude-haiku-4-5-20251001-v1:0': { friendlyName: 'claude-haiku-4-5', price: { inputPerMTok: 1.1, outputPerMTok: 5.5 } },
   // Anthropic API (Claude Haiku 5.5 is $0.50 / $2.50 for prompts over 100k tokens)
   'claude-fable-5-2': { friendlyName: 'claude-fable-5-2', price: { inputPerMTok: 8.0, outputPerMTok: 40.0 } },
+  'claude-fable-5': { friendlyName: 'claude-fable-5', price: { inputPerMTok: 10.0, outputPerMTok: 50.0 } },
   'claude-fable-5-1': { friendlyName: 'claude-fable-5-1', price: { inputPerMTok: 10.0, outputPerMTok: 50.0 } },
+  'claude-opus-5-6': { friendlyName: 'claude-opus-5-6', price: { inputPerMTok: 4.0, outputPerMTok: 20.0 } },
   'claude-opus-5-5': { friendlyName: 'claude-opus-5-5', price: { inputPerMTok: 4.0, outputPerMTok: 20.0 } },
   'claude-opus-5': { friendlyName: 'claude-opus-5', price: { inputPerMTok: 5.0, outputPerMTok: 25.0 } },
+  'claude-opus-4-8': { friendlyName: 'claude-opus-4-8', price: { inputPerMTok: 5.0, outputPerMTok: 25.0 } },
+  'claude-opus-4-7': { friendlyName: 'claude-opus-4-7', price: { inputPerMTok: 5.0, outputPerMTok: 25.0 } },
   'claude-opus-4-6': { friendlyName: 'claude-opus-4-6', price: { inputPerMTok: 5.0, outputPerMTok: 25.0 } },
+  'claude-sonnet-5-6': { friendlyName: 'claude-sonnet-5-6', price: { inputPerMTok: 2.0, outputPerMTok: 10.0 } },
   'claude-sonnet-5-5': { friendlyName: 'claude-sonnet-5-5', price: { inputPerMTok: 2.0, outputPerMTok: 10.0 } },
   'claude-sonnet-5': { friendlyName: 'claude-sonnet-5', price: { inputPerMTok: 2.0, outputPerMTok: 10.0 } },
   'claude-sonnet-4-6': { friendlyName: 'claude-sonnet-4-6', price: { inputPerMTok: 3.0, outputPerMTok: 15.0 } },
@@ -147,9 +152,8 @@ export function resolveModelReference(rawModelId: string, now: Date = new Date()
 
   // Strip prefix like "models/" or dates like "-20241022" or "-2024-08-06"
   const stripped = cleanId.replace(/^models\//, '');
-  const prefixMatch = Object.entries(REFERENCE_MODEL_PRICING).find(([k]) => {
-    return stripped === k || stripped.startsWith(k + '-') || k.startsWith(stripped + '-');
-  });
+  // E5: a price applies to the exact model or a dated version of it, never to another model whose name starts the same.
+  const prefixMatch = Object.entries(REFERENCE_MODEL_PRICING).find(([k]) => stripped === k || isDatedVersion(stripped, k) || isDatedVersion(k, stripped));
 
   if (prefixMatch) {
     return { friendlyName: prefixMatch[1].friendlyName, price: priceAt(prefixMatch[0], prefixMatch[1].price, now) };
@@ -159,6 +163,25 @@ export function resolveModelReference(rawModelId: string, now: Date = new Date()
   const friendlyName = stripped.replace(/-[0-9]{8}$/, '').replace(/-[0-9]{4}-[0-9]{2}-[0-9]{2}$/, '');
   return { friendlyName };
 }
+
+/** Whether `id` is `base` with only a release date after it (and a Bedrock version after that). */
+function isDatedVersion(id: string, base: string): boolean {
+  return id.startsWith(base) && /^[-@](\d{8}|\d{4}-\d{2}-\d{2})(-v\d+(:\d+)?)?$/.test(id.slice(base.length));
+}
+
+/**
+ * E5: the whole list price of a model, with cache rates and the rate for long prompts, where they are known. Anthropic's
+ * list (2026-12-10): a five-minute cache write is 1.25 times the input rate, a read is a tenth of it or less.
+ */
+export function fullReferencePrice(rawModelId: string, now: Date = new Date()): Price | undefined {
+  const { friendlyName, price } = resolveModelReference(rawModelId, now);
+  if (!price || !/^claude-/.test(friendlyName)) return price;
+  const read = /^claude-fable-5-[12]$/.test(friendlyName) ? 0.025 : /^claude-(opus|sonnet)-5-[56]$/.test(friendlyName) ? 0.05 : 0.1;
+  const rates = (p: ModelPricing): Rates => ({ ...p, cacheReadPerMTok: round(p.inputPerMTok * read), cacheWritePerMTok: round(p.inputPerMTok * 1.25) });
+  return { ...rates(price), ...(friendlyName === 'claude-haiku-5-5' ? { longPrompt: { overInputTokens: 100_000, ...rates({ inputPerMTok: 0.5, outputPerMTok: 2.5 }) } } : {}) };
+}
+
+const round = (n: number) => Math.round(n * 1e6) / 1e6;
 
 export interface VendorDiscoveryOptions {
   upstream: string;

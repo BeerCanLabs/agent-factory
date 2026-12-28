@@ -9,7 +9,7 @@ import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
 import { installOutboundProxy } from './outbound-proxy.js';
 import { handleAuthMigration } from './auth-migration.js';
-import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
+import { apiKeyFromAuthorization, trustedProxyCountFromEnv } from '@beercanlabs/factory-auth';
 import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
 import { HOUSE_STAFF_FIXED_REASON, houseStaffMayCallRunOperation, houseStaffActorId, houseStaffPrivileges, isHouseStaff } from './house-staff.js';
 import {
@@ -26,10 +26,11 @@ import {
 } from './auth-method.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { timingSafeEqual, randomUUID, createHash, createHmac } from 'node:crypto';
-import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer } from './updates.js';
+import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer, resolveReleaseCommit } from './updates.js';
+import { installOfferedUpdate } from './updates-install.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import { redactSecrets, payloadHash, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { canonicalJson, LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
 import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
@@ -63,7 +64,7 @@ import {
   type SkillSource,
   type GroupStore,
 } from '@beercanlabs/factory-registrar';
-import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
@@ -125,7 +126,9 @@ import { handleSkillBuilder } from './skill-builder.js';
 import { handleSetupAction } from './setup-action.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { handleAddons, type AddonRecord } from './addons.js';
+import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
+import { wireBudgetAlerts } from './budget-alerts.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
@@ -195,7 +198,7 @@ import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
 import { verifyResourceRequest } from './resource-verifier.js';
 import type { LegacyCredentialUse } from './legacy-credential-use.js';
 export { McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
-import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
+import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, UNNAMED_DELIVERY_KEEP_MS, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { handleSystems, type SystemsStore } from './systems.js';
 import { handleConnectors } from './connectors.js';
 import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
@@ -207,7 +210,8 @@ import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetO
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
-import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
+import { heldApprovalView, isAnotherPerson, listedRun, mayListRunError, openedRun, openRunContent, shownRun, type StoredRun } from './run-view.js';
+import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
 /**
  * §6.12 A1: Platform secret used to verify inbound GitHub release webhooks at `POST /api/v1/hooks/github`.
@@ -216,7 +220,7 @@ import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel
 export const FACTORY_GITHUB_WEBHOOK_SECRET = 'FACTORY_GITHUB_WEBHOOK_SECRET';
 
 /** AM2: a console turn the agent may answer through `POST /runs/:id/reply`. */
-export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number; /** GAP-415: the agent the person sent the turn to, when a hand-off routed it to the holder. */ frontDoorAgentId?: string };
+export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** GAP-520: the retry keys of replies already delivered. */ replyKeys?: string[]; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number; /** GAP-415: the agent the person sent the turn to, when a hand-off routed it to the holder. */ frontDoorAgentId?: string };
 /** AM2: a reply to a console turn, readable only by the person who asked. */
 export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string; frontDoorAgentId?: string };
 
@@ -458,6 +462,8 @@ export type FactoryState = {
   nonManagerSharedRuns?: Set<string>;
   /** Short-lived cache of bound secret values, so pre-flight and redaction do not hit the vault on every wake. */
   secretCache?: Map<string, { value: string; at: number }>;
+  /** How release checks reach GitHub (tests); the global fetch when unset. */
+  releaseFetch?: typeof fetch;
   /** Provider keys only the gatekeeper-egress holds (injected at egress, S1). Pre-flight treats them as satisfied and never reads them. */
   gatekeeperEgressHeldSecrets?: Set<string>;
   /** E4-S3: reserved prefix of runtime-added system secrets; a secret under it is held. */
@@ -468,6 +474,10 @@ export type FactoryState = {
   ledgerSink?: CheckpointSink;
   /** In-memory mailboxes for running tasks to receive follow-up messages while warm. */
   mailboxes?: Map<string, MailboxQueue>;
+  /** AM7: where accepted messages are kept until a run confirms them. */
+  mailboxStore?: MailboxStore;
+  /** Runs whose memory conflict is in the ledger already. */
+  memoryConflicts?: Set<string>;
   /** AM2: console turns awaiting a reply, by turn id: which agent was asked and who asked. */
   consoleTurns?: Map<string, ConsoleTurn>;
   /** AM2 (#769): conversations that were ever a group (key agent|channel|channelId), so a direct DM that gained a third person stays a group. */
@@ -1073,13 +1083,16 @@ export function wireSubscriptionRuntime(state: FactoryState): void {
   bindModelStoreConnectionResolver(state);
 }
 
+/** A price as a caller sends it: a cache rate that is absent keeps the stored one, and `null` removes it (GAP-520). */
+export type ModelPriceInput = { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number | null; cacheWritePerMTok?: number | null };
+
 /**
  * Parse token pricing accepting both `{ inputPerMTok, outputPerMTok }` and `{ inputPer1M, outputPer1M }` with finite `>= 0`
  * values (supporting explicit `$0` factory entries per M5(1), (8)).
  */
 export function parseModelPriceInput(
   raw: unknown,
-): { ok: true; price: { inputPerMTok: number; outputPerMTok: number } } | { ok: false; error: string } {
+): { ok: true; price: ModelPriceInput } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'price must be an object with numeric inputPerMTok/outputPerMTok (or inputPer1M/outputPer1M) >= 0' };
   }
@@ -1091,7 +1104,20 @@ export function parseModelPriceInput(
   if (typeof inp !== 'number' || !Number.isFinite(inp) || inp < 0 || typeof out !== 'number' || !Number.isFinite(out) || out < 0) {
     return { ok: false, error: 'price inputPerMTok and outputPerMTok must be finite numbers >= 0' };
   }
-  return { ok: true, price: { inputPerMTok: inp, outputPerMTok: out } };
+  const price: ModelPriceInput = { inputPerMTok: inp, outputPerMTok: out };
+  for (const [key, raws] of [
+    ['cacheReadPerMTok', obj.cacheReadPerMTok ?? obj.cacheReadPer1M ?? obj.cacheReadPerMillion],
+    ['cacheWritePerMTok', obj.cacheWritePerMTok ?? obj.cacheWritePer1M ?? obj.cacheWritePerMillion],
+  ] as const) {
+    if (raws === undefined || raws === null) {
+      if (obj[key] === null) price[key] = null;
+      continue;
+    }
+    const rate = typeof raws === 'string' && raws.trim() ? Number(raws) : raws;
+    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) return { ok: false, error: `price ${key} must be a finite number >= 0` };
+    price[key] = rate;
+  }
+  return { ok: true, price };
 }
 
 /**
@@ -2497,7 +2523,7 @@ async function handOff(
       factoryTurn: true,
     });
     if (out.status >= 300) return { status: out.status, body: out.body as Record<string, unknown> };
-    const woke = out.body as { runId: string; trigger?: string };
+    const woke = out.body as { runId: string; trigger?: string; state?: string; error?: string };
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: agent.id,
@@ -2509,13 +2535,22 @@ async function handOff(
       actor,
       content: payload,
     });
-    return { status: 202, body: { ok: true, woke: true, runId: woke.runId } };
+    // RT6: the sender is told that nobody will answer. The platform's own error text stays on the run.
+    const notStarted = woke.state === 'FAILED' && woke.error?.startsWith('start failed');
+    return { status: 202, body: { ok: true, woke: true, runId: woke.runId, ...(notStarted ? { state: 'FAILED', error: 'start failed' } : {}) } };
   }
   await state.runtime.deliver(agent, payload);
   deliverToMailbox(state, agent.id, payload);
   const liveCandidate = activeRun(state, agent.id);
   let currentRun = liveCandidate && !isBackgroundRun(liveCandidate.trigger) ? liveCandidate : handoffTargets[0];
   if (currentRun) {
+    // GAP-521: once a second person speaks in a run, it is no longer one person's to read. Decided before the caller changes.
+    const sender = opts.requestedBy
+      ? ({ kind: 'identity' as const, provider: opts.requestedBy.provider, id: opts.requestedBy.id })
+      : ({ kind: 'principal' as const, actor: opts.caller?.actor ?? actor });
+    if (!(currentRun as StoredRun).sharedByPeople && isAnotherPerson(state, currentRun, sender)) {
+      currentRun = state.runs.update(currentRun.runId, { sharedByPeople: true } as Partial<StoredRun>);
+    }
     if (currentRun.input === undefined) currentRun.input = payload;
     // A verified speaker change on a warm run: this turn's caller is authoritative for
     // the run record too, so later access and tools do not keep the previous speaker.
@@ -3515,7 +3550,7 @@ export function admitSubscriptionCatalogModel(
     templateId: string;
     scope: 'factory' | 'personal';
     ownerPrincipalId?: string;
-    price?: { inputPerMTok: number; outputPerMTok: number };
+    price?: Price;
     actor: string;
     onBehalfOf?: string;
   },
@@ -3558,14 +3593,14 @@ export function admitSubscriptionCatalogModel(
 export function admitModel(state: FactoryState, input: AdmitInput, actor: string): { ok: true; model: StoredModel } | { ok: false; status: number; error: string; message?: string } {
   if (!state.modelStore) return { ok: false, status: 500, error: 'model_store_not_configured' };
   if (!input.name || !input.id) return { ok: false, status: 400, error: 'invalid_request', message: 'name and id are required' };
-  let normalizedPrice: { inputPerMTok: number; outputPerMTok: number } | undefined;
-  const rawPriceInput = input.price ?? ((input as any).inputPerMTok !== undefined && (input as any).outputPerMTok !== undefined ? { inputPerMTok: parseFloat(String((input as any).inputPerMTok)), outputPerMTok: parseFloat(String((input as any).outputPerMTok)) } : undefined);
+  let normalizedPrice: Price | undefined;
+  const rawPriceInput = input.price ?? ((input as any).inputPerMTok !== undefined && (input as any).outputPerMTok !== undefined ? { inputPerMTok: parseFloat(String((input as any).inputPerMTok)), outputPerMTok: parseFloat(String((input as any).outputPerMTok)), cacheReadPerMTok: (input as any).cacheReadPerMTok, cacheWritePerMTok: (input as any).cacheWritePerMTok } : undefined);
   if (rawPriceInput !== undefined) {
     const parsedPrice = parseModelPriceInput(rawPriceInput);
     if (!parsedPrice.ok) {
       return { ok: false, status: 400, error: 'invalid_price', message: parsedPrice.error };
     }
-    normalizedPrice = parsedPrice.price;
+    normalizedPrice = storedPrice(parsedPrice.price);
   }
   if (input.serviceTier !== undefined) {
     if (!isServiceTier(input.serviceTier)) {
@@ -3717,6 +3752,7 @@ export function visibleApprovals(state: FactoryState, reader: Principal, all: Ap
   return all.map((raw) => {
     // CF4: the code ties a channel reply to an approval; it is the ingress's, never listed.
     const a: Approval = raw.ask ? { ...raw, ask: { ...raw.ask, code: '' } } : raw;
+    if (a.kind === 'held') return heldApprovalView(state, reader, a) as Approval;
     if (a.kind !== 'change' || mayApproveChange(state, reader, a.agentId)) return a;
     // M6(1): a model access request is also the Factory Admins' to read (they decide it).
     if (isModelAccessChange(a) && canManageModels(state, reader)) return a;
@@ -3967,15 +4003,60 @@ export function bearerOf(req: http.IncomingMessage): string | undefined {
 }
 
 /** Authenticate a run token for exactly this run while it is still live. */
+const EVENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const eventKey = (writer: string, eventId: string) => `${writer}\n${eventId}`;
+
+/** Ledger actions that change a stored credential or a person's grant (K1, K3, K5). */
+const CREDENTIAL_CHANGES = new Set([
+  'CREDENTIAL_SET', 'CREDENTIAL_ROTATED', 'DISCORD_BOT_SET', 'GITHUB_APP_CREATED', 'GITHUB_APP_LINKED', 'GITHUB_APP_ORGS_CHOSEN',
+  'CONNECTION_GRANTED', 'CONNECTION_IMPORTED', 'CONNECTION_PURGED', 'CONNECTION_MARKED_NEEDS_RECONSENT', 'SUBSCRIPTION_CONNECTED', 'SUBSCRIPTION_DISCONNECTED',
+]);
+
+/**
+ * GAP-520: what the control plane looks up in its own ledger on a busy path: the event ids already stored, and when a
+ * credential last changed. Rebuilt once from the ledger's replay, which covers every segment since the start of the
+ * month (a week at least), then kept up to date by each append, so a segment sealed meanwhile loses nothing.
+ */
+type LedgerIndex = { events: Map<string, { agentId: string; type: string; runId?: string; costUsd?: number }>; credentialGeneration: number };
+const ledgerIndexes = new WeakMap<LedgerStore, LedgerIndex>();
+function ledgerIndexOf(state: FactoryState): LedgerIndex {
+  const known = ledgerIndexes.get(state.ledger);
+  if (known) return known;
+  const index: LedgerIndex = { events: new Map(), credentialGeneration: 0 };
+  const add = (row: ChainedEvent) => {
+    if (row.eventId && row.actor) index.events.set(eventKey(row.actor, row.eventId), { agentId: row.agentId, type: row.type, runId: row.runId, costUsd: row.costUsd });
+    // A time, not a position: positions start again after a recovery.
+    if (row.action && CREDENTIAL_CHANGES.has(row.action)) index.credentialGeneration = Math.max(index.credentialGeneration + 1, Date.parse(row.timestamp) || 0);
+  };
+  for (const row of state.ledger.replay()) add(row);
+  const append = state.ledger.append.bind(state.ledger);
+  state.ledger.append = (event) => {
+    const row = append(event);
+    add(row);
+    return row;
+  };
+  ledgerIndexes.set(state.ledger, index);
+  return index;
+}
+
+/** The `Idempotency-Key` header: undefined when absent, null when malformed. */
+function idempotencyKeyOf(req: http.IncomingMessage): string | null | undefined {
+  const raw = req.headers['idempotency-key'];
+  if (raw === undefined) return undefined;
+  return typeof raw === 'string' && EVENT_ID.test(raw) ? raw : null;
+}
+
 export async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
   const isResultPost = (req.url?.includes('/result') || false) && req.method === 'POST';
+  const retryKey = isResultPost ? idempotencyKeyOf(req) : undefined;
   const verdict = await verifyRun({
     tokens: state.runTokens,
     token: bearerOf(req),
     runId,
     runOf: (id) => state.runs.get(id),
     ended: (r) => isTerminal(r.state),
-    endedOk: (r) => isResultPost && r.state === 'TIMED_OUT', // a timed-out run may still post its result
+    // A timed-out run may still post its result, and a result sent again with its own key is acknowledged (GAP-520).
+    endedOk: (r) => isResultPost && (r.state === 'TIMED_OUT' || (typeof retryKey === 'string' && (r as StoredRun).resultKey === retryKey)),
   });
   if (verdict.kind !== 'ok') {
     json(res, 401, { error: 'invalid_run_token' });
@@ -4006,6 +4087,8 @@ import { getOpenApiDocument, getMcpSchemaCatalog, matchRoute } from './route-reg
 export function createFactoryServer(state: FactoryState): http.Server {
   // Opt-in outbound HTTPS proxy (FACTORY_OUTBOUND_HTTPS_PROXY). Unset: nothing happens. Malformed: start-up fails here.
   installOutboundProxy();
+  // A2: a malformed FACTORY_TRUSTED_PROXY_COUNT stops start-up here, not a request later.
+  trustedProxyCountFromEnv();
   // GAP-412: an already-admitted Chuck is missing from stored handoff and setup grants after an upgrade.
   syncAdmittedFinleyOnStart(state);
   // GAP-416: an already-admitted Chuck can still hold a shipped soul that never tells him to read budgets, approvers, and roles.
@@ -4017,6 +4100,12 @@ export function createFactoryServer(state: FactoryState): http.Server {
   wireSubscriptionRuntime(state);
   // #481: a helper's end wakes its parent agent (and the wakes a previous control plane owed are finished).
   wireHelperWakes(state);
+  // E4 (GAP-529): the first refusal in a budget period raises that period's alert.
+  wireBudgetAlerts(state, (agentId, runId) => {
+    const agent = state.agents.get(agentId);
+    const standing = checkStanding({ limits: effectiveAgentBudgetUsd(state, agent, runId !== undefined), spend: state.spend.get(agentId, runId) });
+    return standing.inGoodStanding ? undefined : standing.window;
+  });
   // #487: a deploy whose holding run has ended releases its lock. Once here, and again only when a run ends. No timer.
   wireDeployLockRelease(state);
   // #493: finish a fleet-resumed fan-out a previous control plane did not.
@@ -4090,6 +4179,11 @@ export async function dispatchControlPlaneHttp(state: FactoryState, req: http.In
     await route(state, req, res);
   } catch (err) {
     const status = (err as { status?: number }).status ?? 400;
+    // R2: a change to a damaged state file is refused. The path stays in the log.
+    if (err instanceof StateFileDamagedError && !res.headersSent) {
+      console.error(`[control-plane] ${err.message}`);
+      return json(res, 503, { error: err.code, message: 'A state file on disk cannot be read, so it was kept and changes are refused until an operator repairs it and restarts the factory.' });
+    }
     if (!res.headersSent) json(res, status, { error: err instanceof Error ? err.message : String(err) });
   }
 }
@@ -4302,6 +4396,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
   if (await handleAddons(state, req, res, path)) return;
+  if (await handleAddonAssertion(state, req, res, path)) return;
   if (await handleConvertAgent(state, req, res, path)) return;
   if (await handleRuntimeRoutes(state, req, res, path)) return;
   if (await handleAgentBundle(state, req, res, path)) return;
@@ -4407,7 +4502,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         byState: runCounts,
       },
       ledger: {
-        totalRows: state.ledger.query().length,
+        totalRows: state.ledger.size,
         wormConfigured: Boolean(state.ledgerSink),
       },
       spendUsd: {
@@ -4466,8 +4561,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   }
 
   if (path === '/api/v1/triage' && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'triage.read'))) return;
-    const incidents = incidentsFromRuns(state.runs.list({}));
+    const reader = await requirePrivilege(req, res, state, 'triage.read');
+    if (!reader) return;
+    // An error's text is the agent's own words, so it follows the run it came from (GAP-521).
+    const incidents = state.runs.list({}).flatMap((r) =>
+      incidentsFromRuns([r]).map((i) => (mayListRunError(state, reader, r) ? i : { ...i, message: 'Run terminated with failure state', contentHidden: true })),
+    );
     json(res, 200, incidents);
     return;
   }
@@ -4521,8 +4620,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         if (matched) {
           const sem = parseSemVer(release.tag_name);
           const offeredVersion = sem ? `${sem.major}.${sem.minor}.${sem.patch}` : release.tag_name.replace(/^v/, '');
+          // An announcement that arrives late, or again, never replaces a newer offer.
+          if (matched.offeredVersion && isNewerVersion(matched.offeredVersion, offeredVersion)) {
+            json(res, 200, { ok: true, ignored: true, reason: 'a newer release is already offered' });
+            return;
+          }
+          const releaseCommit = await resolveReleaseCommit(repoUrl, String(release.tag_name), process.env.FACTORY_AGENT_SOURCE_TOKEN, state.releaseFetch);
           matched.offeredVersion = offeredVersion;
-          matched.offeredCommit = release.target_commitish;
+          // L3: an offer names one exact commit. When it cannot be read now, installing reads it again.
+          if (releaseCommit) matched.offeredCommit = releaseCommit;
+          else delete matched.offeredCommit;
           matched.releaseNotes = release.body ?? '';
           matched.publishedAt = release.published_at ?? new Date().toISOString();
           matched.updateAvailable = isNewerVersion(offeredVersion, matched.installedVersion ?? '0.1.0');
@@ -4713,11 +4820,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // One run per delivery per agent: a redelivery (GitHub's retry, or a person's "Redeliver") starts nothing new. GitHub
     // signs the body, not the delivery id, so an app delivery is also deduplicated on the body's sha256.
     const deliveries = webhookDeliveries(state);
-    const keys = [...(delivery ? [delivery] : []), ...(viaApp ? [createHash('sha256').update(rawBytes).digest('hex')] : [])];
+    // A1 (GAP-526): so is every other signed delivery, under a key of its own secret. A delivery that never named itself
+    // is one its sender may repeat on purpose, so it counts for minutes only. A hook that sends the plain shared secret
+    // proves nothing about the body, so its body is not compared.
+    const bodySha = createHash('sha256').update(rawBytes).digest('hex');
+    const keys = [...(delivery ? [delivery] : []), ...(viaApp ? [bodySha] : hmacSignature ? [`hook-${bodySha.slice(0, 48)}`] : [])];
+    const keepMs = delivery ? undefined : UNNAMED_DELIVERY_KEEP_MS;
     const claimed: string[] = [];
     let prior: ReturnType<DeliveryLog['claim']>;
     for (const key of keys) {
-      const seen = deliveries.claim(agent.id, key);
+      const seen = deliveries.claim(agent.id, key, keepMs);
       if (seen) prior ??= seen;
       else claimed.push(key);
     }
@@ -4898,6 +5010,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const hb = await readJson(req);
       const rssMb = typeof hb.rssMb === 'number' && Number.isFinite(hb.rssMb) ? hb.rssMb : undefined;
       state.runs.update(run.runId, { lastHeartbeatAt: new Date().toISOString(), ...(rssMb !== undefined ? { rssMb } : {}) });
+      // RT4: what only the container can say about its start.
+      noteStartStages(state, run.runId, hb.stages);
+      // AM6: another run saved this memory first. Both copies are kept; one row per run says so.
+      if (hb.mindConflict === true && !(state.memoryConflicts ??= new Set()).has(run.runId)) {
+        state.memoryConflicts.add(run.runId);
+        state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, type: 'action', action: 'MEMORY_SAVE_CONFLICT', actor: SYSTEM.runtime });
+      }
       // Background work (Dale, 2026-12-09): a run doing work beside its chat stays open past its idle window, bounded by
       // the operator's run cap (scheduleTimeout) and BUSY_RUN_MAX_MS. A new message still goes to its mailbox.
       const age = run.startedAt ? Date.now() - Date.parse(run.startedAt) : 0;
@@ -4946,7 +5065,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (runSelf[2] === 'reply') {
       // AM2: a run answers a console turn. The reply goes only to the person who asked, and it carries the AP3 footnote.
       const body = (await readJson(req)) as { turnId?: unknown; content?: unknown };
+      const replyKey = idempotencyKeyOf(req);
+      if (replyKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
       const turn = typeof body.turnId === 'string' ? state.consoleTurns?.get(body.turnId) : undefined;
+      if (replyKey && turn && turn.agentId === run.agentId && turn.replyKeys?.includes(`${run.runId}\n${replyKey}`)) return json(res, 200, { ok: true, delivered: 'console' });
       if (!turn || turn.agentId !== run.agentId || Date.now() - turn.at > CONSOLE_TURN_TTL_MS || (turn.replies ?? 0) >= CONSOLE_REPLIES_PER_TURN) {
         json(res, 404, { error: 'unknown_turn' });
         return;
@@ -4960,6 +5082,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // The turn stays (marked answered) once it has its last answer, so the console cause check still sees it; a further reply is refused above.
       turn.replies = (turn.replies ?? 0) + 1;
       turn.answeredAt = Date.now();
+      if (replyKey) (turn.replyKeys ??= []).push(`${run.runId}\n${replyKey}`);
       // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
       const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}), ...(turn.frontDoorAgentId ? { frontDoorAgentId: turn.frontDoorAgentId } : {}) };
@@ -5001,14 +5124,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       void markRunReady(state, run.runId);
       // Polling is not activity: refreshing the timeout here let a looping agent keep itself alive forever.
       // Only a delivered conversation turn extends the idle window (see the conversation handler).
-      if (!state.mailboxes) state.mailboxes = new Map();
-      let queue = state.mailboxes.get(run.agentId);
-      if (!queue) {
-        queue = { messages: [], waiters: [] };
-        state.mailboxes.set(run.agentId, queue);
-      }
-      if (queue.messages.length > 0) {
-        const nextMsg = queue.messages.shift();
+      // AM7: asking for the next message confirms the ones this run was given before.
+      const nextMsg = nextFromMailbox(state, run);
+      const queue = state.mailboxes!.get(run.agentId)!;
+      if (nextMsg) {
         json(res, 200, { ok: true, message: nextMsg });
         return;
       }
@@ -5033,8 +5152,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const timer = setTimeout(() => {
         if (resolved) return;
         resolved = true;
-        const idx = queue!.waiters.indexOf(waiter);
-        if (idx !== -1) queue!.waiters.splice(idx, 1);
+        const idx = queue.waiters.indexOf(waiter);
+        if (idx !== -1) queue.waiters.splice(idx, 1);
         json(res, 200, { ok: true, message: null });
       }, timeout);
       queue.waiters.push(waiter);
@@ -5042,13 +5161,18 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         if (!resolved) {
           resolved = true;
           clearTimeout(timer);
-          const idx = queue!.waiters.indexOf(waiter);
-          if (idx !== -1) queue!.waiters.splice(idx, 1);
+          const idx = queue.waiters.indexOf(waiter);
+          if (idx !== -1) queue.waiters.splice(idx, 1);
         }
       });
       return;
     }
     const body = await readJson(req);
+    const resultKey = idempotencyKeyOf(req);
+    if (resultKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
+    // Read again after the body: a copy of this request may have ended the run meanwhile.
+    const now = state.runs.get(run.runId) as StoredRun | undefined;
+    if (resultKey && now?.resultKey === resultKey && isTerminal(now.state)) return json(res, 200, shownRun(now));
     if (body.status !== 'succeeded' && body.status !== 'failed') {
       json(res, 400, { error: 'status must be succeeded or failed' });
       return;
@@ -5089,13 +5213,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         }
       }
     }
+    if (resultKey) state.runs.update(run.runId, { resultKey } as Partial<StoredRun>);
     const done = await finishRun(state, run.runId, body.status === 'succeeded' ? 'DONE' : 'FAILED', {
       actor: `run:${run.agentId}`,
       result: output,
       ...(typeof body.error === 'string' ? { error: redactSecrets(body.error, state.secretValues) } : {}),
     });
     await settleRun(state, done);
-    json(res, 200, done);
+    json(res, 200, shownRun(done));
     return;
   }
 
@@ -5306,7 +5431,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     if (agent.createdFrom === 'configuration') return json(res, 409, { error: 'configuration_agent', message: 'an agent created from a configuration runs the pinned runtime, which the factory moves, not a repository release' });
-    const update = await checkAgentUpdate(agent, process.env.FACTORY_AGENT_SOURCE_TOKEN);
+    const update = await checkAgentUpdate(agent, process.env.FACTORY_AGENT_SOURCE_TOKEN, state.releaseFetch);
     Object.assign(agent, update);
     registryOf(state).save(agent);
     json(res, 200, update);
@@ -5324,60 +5449,45 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     if (agent.createdFrom === 'configuration') return json(res, 409, { error: 'configuration_agent', message: 'an agent created from a configuration runs the pinned runtime, which the factory moves, not a repository release' });
-    const body = await readJson(req);
-    const mode = (body.mode === 'restart_now' ? 'restart_now' : 'drain') as 'drain' | 'restart_now';
-    const targetCommit = (body.commit as string | undefined) ?? agent.offeredCommit ?? agent.commit;
-    const targetVersion = (body.version as string | undefined) ?? agent.offeredVersion;
-    if (!targetCommit) {
-      json(res, 400, { error: 'no_commit_available', message: 'No target commit available to install' });
-      return;
-    }
-    if (agent.state === 'WORKING' && mode === 'drain') {
-      agent.stagedCommit = targetCommit;
-      agent.stagedVersion = targetVersion;
-      agent.pendingDrain = true;
-      registryOf(state).save(agent);
-      json(res, 200, { ok: true, status: 'staged_drain', agentId, commit: targetCommit, version: targetVersion });
-      return;
-    }
-    agent.commit = targetCommit;
-    agent.deployedCommit = targetCommit;
-    if (targetVersion) agent.installedVersion = targetVersion;
-    agent.updateAvailable = false;
-    delete agent.pendingDrain;
-    delete agent.stagedCommit;
-    delete agent.stagedVersion;
-    registryOf(state).save(agent);
-    json(res, 200, { ok: true, status: 'applied', agentId, commit: targetCommit, version: targetVersion });
+    const out = await installOfferedUpdate(state, agent, await readJson(req), principal.actor);
+    json(res, out.status, out.body);
     return;
   }
 
+  // AM5 (GAP-521): the read privilege shows that a run happened; what was said in it follows `run-view.ts`.
   if (path === '/api/v1/runs' && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const reader = await requirePrivilege(req, res, state, 'runs.read');
+    if (!reader) return;
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const runs = state.runs.list({ agentId: url.searchParams.get('agent'), active: url.searchParams.get('active') === 'true' });
     const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, parseInt(url.searchParams.get('limit')!, 10) || 50)) : undefined;
     const offset = url.searchParams.has('offset') ? Math.max(0, parseInt(url.searchParams.get('offset')!, 10) || 0) : 0;
     const paged = limit !== undefined ? runs.slice(offset, offset + limit) : runs;
-    json(res, 200, paged);
+    json(res, 200, paged.map((r) => listedRun(state, reader, r)));
     return;
   }
 
   const runGet = path.match(/^\/api\/v1\/runs\/([^/]+)$/);
   if (runGet && req.method === 'GET') {
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const reader = await requirePrivilege(req, res, state, 'runs.read');
+    if (!reader) return;
     const run = state.runs.get(runGet[1]);
-    json(res, run ? 200 : 404, run ?? { error: 'not_found' });
+    json(res, run ? 200 : 404, run ? openedRun(state, reader, run) : { error: 'not_found' });
     return;
   }
 
   const runLogs = path.match(/^\/api\/v1\/runs\/([^/]+)\/logs$/);
   if (runLogs && req.method === 'GET') {
     // Same runs.read gate as get_run, before the lookup, so an unsigned caller gets 401.
-    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const viewer = await requirePrivilege(req, res, state, 'runs.read');
+    if (!viewer) return;
     const run = state.runs.get(runLogs[1]);
     if (!run) {
       json(res, 404, { error: 'not_found' });
+      return;
+    }
+    if (!openRunContent(state, viewer, run)) {
+      json(res, 403, { error: 'run_content_private', message: "Only the person who asked, the agent's owners and admins can read this run's log." });
       return;
     }
     if (!run.taskHandle) {
@@ -5431,7 +5541,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'not_found' });
       return;
     }
-    json(res, 200, await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor }));
+    json(res, 200, listedRun(state, principal, await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor })));
     return;
   }
 
@@ -5644,7 +5754,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const waitSeconds = typeof rawBody?.waitSeconds === 'number' && Number.isFinite(rawBody.waitSeconds)
       ? Math.max(0, Math.min(25, rawBody.waitSeconds))
       : 0;
-    if (waitSeconds > 0 && handed.status < 300) {
+    if (waitSeconds > 0 && handed.status < 300 && handed.body.state !== 'FAILED') {
       const start = Date.now();
       const maxMs = waitSeconds * 1000;
       while (Date.now() - start < maxMs) {
@@ -5810,7 +5920,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path === '/api/v1/ledger/verify' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'ledger.read'))) return;
     const anchors = state.ledgerSink ? await state.ledgerSink.list() : [];
-    const result = state.ledger.verify(anchors);
+    const live = state.ledger.verify(anchors);
+    // LG2: verification covers every segment. The live one is checked against its write-once copy, the sealed ones too.
+    const all = live.ok ? await state.ledger.verifyAll?.() : undefined;
+    const result = { ...live, ...(all ? { ok: all.ok, rows: all.rows, segments: all.segments } : {}) };
     json(res, result.ok ? 200 : 409, { ...result, worm: Boolean(state.ledgerSink) });
     return;
   }
@@ -5818,15 +5931,19 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path === '/api/v1/ledger' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'ledger.read'))) return;
     const url = new URL(req.url ?? '/', 'http://factory.local');
-    const rows = state.ledger.query({
-      agent: url.searchParams.get('agent') || url.searchParams.get('agentId') || undefined,
-      from: url.searchParams.get('from'),
-      to: url.searchParams.get('to'),
-    });
-    const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, parseInt(url.searchParams.get('limit')!, 10) || 50)) : undefined;
-    const offset = url.searchParams.has('offset') ? Math.max(0, parseInt(url.searchParams.get('offset')!, 10) || 0) : 0;
-    const paged = limit !== undefined ? rows.slice(offset, offset + limit) : rows;
-    json(res, 200, paged);
+    const whole = (name: string) => (/^\d{1,9}$/.test(url.searchParams.get(name) ?? '') ? Number(url.searchParams.get(name)) : undefined);
+    const limit = url.searchParams.has('limit') ? Math.max(1, Math.min(1000, whole('limit') || 50)) : undefined;
+    try {
+      json(res, 200, state.ledger.query({
+        agent: url.searchParams.get('agent') || url.searchParams.get('agentId') || undefined,
+        from: url.searchParams.get('from'),
+        to: url.searchParams.get('to'),
+        ...(limit !== undefined ? { limit, offset: whole('offset') ?? 0 } : {}),
+      }));
+    } catch (err) {
+      if (!(err instanceof LedgerRangeError)) throw err;
+      json(res, 400, { error: err.code, message: err.message });
+    }
     return;
   }
 
@@ -5850,6 +5967,20 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const actor = isGatekeeperEgress && run && event.actor === `run:${run.agentId}` ? event.actor : principal.actor;
+    // GAP-520: a row sent again by its writer is acknowledged and changes nothing. Nothing is awaited between this check
+    // and the append, so two copies arriving together are one row.
+    if (event.eventId !== undefined) {
+      if (typeof event.eventId !== 'string' || !EVENT_ID.test(event.eventId)) {
+        json(res, 400, { error: 'invalid_event_id' });
+        return;
+      }
+      const earlier = ledgerIndexOf(state).events.get(eventKey(actor, event.eventId));
+      if (earlier) {
+        const same = earlier.agentId === event.agentId && earlier.type === event.type && earlier.runId === event.runId && (!isGatekeeperEgress || earlier.costUsd === event.costUsd);
+        json(res, same ? 200 : 409, same ? { ok: true, eventId: event.eventId, duplicate: true } : { error: 'event_id_conflict', message: 'this event id was used for a different row' });
+        return;
+      }
+    }
     // E1.5 (#296) & #345: parent and trigger attribution come from the run record; a writer's own parent/trigger fields are dropped.
     const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, ...fields } = event;
     const stored = state.ledger.append({
@@ -5957,7 +6088,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       });
     }
     await routeEvents(state, stored);
-    json(res, 201, { ok: true });
+    // The id comes back only from a control plane that counts a repeat once, so a writer knows it may send again.
+    json(res, 201, { ok: true, ...(stored.eventId ? { eventId: stored.eventId } : {}) });
     return;
   }
 
@@ -6263,11 +6395,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           return;
         }
       }
-      let parsedPrice: { inputPerMTok: number; outputPerMTok: number } | undefined;
+      let parsedPrice: Price | undefined;
       if (existing.scope === 'personal') {
         if (input.price !== undefined) {
           const p = parseModelPriceInput(input.price);
-          if (!p.ok || !isZeroPrice(p.price)) {
+          if (!p.ok || !isZeroPrice(storedPrice(p.price))) {
             json(res, 403, {
               error: 'personal_model_price_immutable',
               message: 'Personal BYOM subscription catalog entries have a fixed immutable $0 price',
@@ -6282,7 +6414,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           json(res, 400, { error: 'invalid_price', message: p.error });
           return;
         }
-        parsedPrice = p.price;
+        parsedPrice = storedPrice(p.price);
       }
       try {
         const stored = admitSubscriptionCatalogModel(state, {
@@ -6612,6 +6744,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         return;
       }
     }
+    // §6.20 AS6: a new add-on grant names an installed add-on and an action the agent declares (E8).
+    const addonProblem = addonGrantProblem(state, agentId, checked.policy);
+    if (addonProblem) {
+      json(res, 422, addonProblem);
+      return;
+    }
     state.policies.set(agentId, checked.policy);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
@@ -6632,10 +6770,18 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-    const pol = state.policies.get(run.agentId);
+    // §6.20 AS6: the egress is given the add-on grants in force (`addons`), never the raw policy field.
+    const { addons: _granted, ...pol } = state.policies.get(run.agentId);
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
     const skillModels = isBuiltin ? {} : skillModelsForAgent(state, run.agentId);
+    // GAP-520 (E11, K3): the actions the agent's adopted skills declare, and a number that rises when any credential changes.
+    const runGrants = {
+      grantedActions: skillHolds.map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
+      credentialGeneration: ledgerIndexOf(state).credentialGeneration,
+      // S1, GAP-479: named, so the egress never uses one as an ordinary credential. A helper's parent's count too.
+      gatedSecrets: [...new Set([...(agent.gated ?? []), ...((run.parentAgentId && state.agents.get(run.parentAgentId)?.gated) || [])])],
+    };
 
     if (run.trigger === 'smoke') {
       const inputObj = (run.input && typeof run.input === 'object') ? (run.input as Record<string, unknown>) : {};
@@ -6680,6 +6826,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         canManageModels: false,
         ...(skillHolds.length ? { skillHolds } : {}),
         ...(Object.keys(skillModels).length ? { skillModels } : {}),
+        ...runGrants,
       });
       return;
     }
@@ -6709,6 +6856,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       policy: (payer.parent ? payerBuiltin : isBuiltin) ? { ...pol, budgetUsd: undefined } : { ...pol, budgetUsd },
       spend: state.spend.get(payer.agentId, payer.runId),
       ...(payer.parent ? { budgetOf: 'parent', helperOf: payer.agentId } : {}),
+      addons: addonsForRun(state, run),
       // E12 item 4: what the run's requesting person may reach through skill routes; the egress applies it.
       // A built-in agent is the factory's own and has no person's roles.
       access: isBuiltin ? { restricted: false } : accessForRun(state, run, agent),
@@ -6717,6 +6865,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       modelAccess: restrictedAccessFor(state, run.agentId),
       ...(skillHolds.length ? { skillHolds } : {}),
       ...(Object.keys(skillModels).length ? { skillModels } : {}),
+      ...runGrants,
     });
     return;
   }
@@ -6866,15 +7015,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  const kmCheckout = path === '/api/v1/keymaster/checkout' || path === '/api/v1/gatekeeper-egress/keymaster/checkout';
-  if (kmCheckout && req.method === 'POST') {
-    const isGatekeeperEgressPath = path.startsWith('/api/v1/gatekeeper-egress/');
-    let actor: string | undefined;
-    if (isGatekeeperEgressPath) {
-      const principal = await requirePrivilege(req, res, state, 'egress.keymaster.checkout');
-      if (!principal) return;
-      actor = principal.actor;
-    }
+  // S1 (GAP-522): only the gatekeeper-egress obtains a gated secret, to inject it. No agent-facing route returns one.
+  if (path === '/api/v1/gatekeeper-egress/keymaster/checkout' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'egress.keymaster.checkout');
+    if (!principal) return;
     const b = (await readJson(req)) as Record<string, unknown>;
     const runId = typeof b.runId === 'string' ? b.runId : undefined;
     const approvalId = typeof b.approvalId === 'string' ? b.approvalId : undefined;
@@ -6887,12 +7031,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
 
-    if (!isGatekeeperEgressPath) {
-      const run = await authenticateRun(req, res, state, runId);
-      if (!run) return;
-      actor = `run:${run.agentId}`;
-    }
-
     const km = getKeymaster(state);
     const outcome = await km.checkout({
       runId,
@@ -6900,7 +7038,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       gatedSecret,
       turnId,
       proofHash,
-      actor,
+      actor: principal.actor,
     });
     json(res, outcome.status, outcome.ok ? outcome.lease : { error: outcome.error, details: outcome.details });
     return;
@@ -7657,13 +7795,19 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // refuses a different one (the console saves the whole policy it read, env included, unchanged).
     const currentEnv = state.policies.get(agentId)?.env;
     if (policyInput && typeof policyInput === 'object' && !Array.isArray(policyInput)) {
-      const { env: sentEnv, ...rest } = policyInput as Record<string, unknown>;
+      const { env: sentEnv, addons: sentAddons, ...rest } = policyInput as Record<string, unknown>;
       const sorted = (e: unknown) => JSON.stringify(e && typeof e === 'object' ? Object.entries(e).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)) : e);
       if (sentEnv !== undefined && sorted(sentEnv) !== sorted(currentEnv ?? {})) {
         json(res, 403, { error: 'env is set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
         return;
       }
-      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}) };
+      // §6.20 AS6: so are the add-on grants, with their own checks.
+      const currentAddons = state.policies.get(agentId)?.addons;
+      if (sentAddons !== undefined && canonicalJson(sentAddons) !== canonicalJson(currentAddons ?? {})) {
+        json(res, 403, { error: 'addons are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
+        return;
+      }
+      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}) };
     }
     const checked = validatePolicy(policyInput);
     if (!checked.ok) {
@@ -7937,6 +8081,11 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // GAP-255: deployment settings are per agent only.
     if (checked.policy.env !== undefined) {
       json(res, 400, { error: 'env is set per agent, never in the global policy' });
+      return;
+    }
+    // §6.20 AS6: add-on grants are per agent only.
+    if (checked.policy.addons !== undefined) {
+      json(res, 400, { error: 'addons are granted per agent, never in the global policy' });
       return;
     }
     // M6(2): the global policy is copied into new agents, so it never names a restricted model.

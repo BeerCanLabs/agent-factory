@@ -17,7 +17,7 @@ provider "google" {
 
 # Enable required GCP APIs
 resource "google_project_service" "apis" {
-  for_each = toset([
+  for_each = toset(concat(var.perimeter != null ? ["accesscontextmanager.googleapis.com"] : [], [
     "run.googleapis.com",
     "cloudbuild.googleapis.com",
     "artifactregistry.googleapis.com",
@@ -33,7 +33,7 @@ resource "google_project_service" "apis" {
     "aiplatform.googleapis.com",
     "dns.googleapis.com",
     "certificatemanager.googleapis.com",
-  ])
+  ]))
   service            = each.value
   disable_on_destroy = false
 }
@@ -42,6 +42,15 @@ locals {
   name          = "factory-${var.environment}"
   auth_hostname = var.auth_hostname != "" ? var.auth_hostname : (var.base_domain != "" ? "auth.${var.base_domain}" : "")
   api_hostname  = var.api_hostname != "" ? var.api_hostname : (var.base_domain != "" ? "api.${var.base_domain}" : "")
+}
+
+# Cloud Logging keeps this project's logs for as long as the tier says.
+resource "google_logging_project_bucket_config" "default" {
+  project        = var.project_id
+  location       = "global"
+  bucket_id      = "_Default"
+  retention_days = var.log_retention_days
+  depends_on     = [google_project_service.apis]
 }
 
 # Inspector event bus topic (pubsub:<topic> in FACTORY_EVENT_BUS)

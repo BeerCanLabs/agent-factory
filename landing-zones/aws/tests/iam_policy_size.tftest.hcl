@@ -121,6 +121,12 @@ override_resource {
 }
 
 override_resource {
+  target          = aws_iam_role.agent_execution
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example-agent_execution", id = "example-agent_execution" }
+}
+
+override_resource {
   target          = aws_iam_role.codebuild
   override_during = plan
   values          = { arn = "arn:aws:iam::123456789012:role/example-codebuild", id = "example-codebuild" }
@@ -184,6 +190,11 @@ run "inline_policies_per_role_fit_the_shared_limit" {
   assert {
     condition     = sum([length(aws_iam_role_policy.execution_secrets.policy)]) <= 10240
     error_message = "Inline policies on the execution role exceed 10240 bytes combined."
+  }
+
+  assert {
+    condition     = sum([length(aws_iam_role_policy.agent_execution_secrets.policy)]) <= 10240
+    error_message = "Inline policies on the agent start-up role exceed 10240 bytes combined."
   }
 
   assert {

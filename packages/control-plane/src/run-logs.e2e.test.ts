@@ -84,7 +84,7 @@ describe('run container logs (GAP-320)', { concurrency: false }, () => {
   });
 
   it('returns a run\'s lines in time order, with limit default 200, cap 1000, and a cursor', async () => {
-    const run = state.runs.create({ agentId: 'echo', state: 'WORKING', actor: 't', trigger: 'test', taskHandle: 'arn:aws:ecs:us-east-1:1:task/factory/abc' });
+    const run = state.runs.create({ agentId: 'echo', state: 'WORKING', actor: 'token:viewer', trigger: 'test', taskHandle: 'arn:aws:ecs:us-east-1:1:task/factory/abc' });
     page = {
       lines: [
         { ts: '2026-11-30T00:00:02.000Z', message: 'later' },
@@ -112,7 +112,7 @@ describe('run container logs (GAP-320)', { concurrency: false }, () => {
   });
 
   it('redacts a secret bound to the run and a run token', async () => {
-    const run = state.runs.create({ agentId: 'echo', state: 'DONE', actor: 't', trigger: 'test', taskHandle: 'task-1' });
+    const run = state.runs.create({ agentId: 'echo', state: 'DONE', actor: 'token:viewer', trigger: 'test', taskHandle: 'task-1' });
     page = { lines: [{ ts: '2026-11-30T00:00:03.000Z', message: `leaked ${SECRET} and ${RUN_TOKEN}` }] };
     const res = await call('GET', `/api/v1/runs/${run.runId}/logs?limit=1`, VIEWER);
     assert.equal(res.status, 200);
@@ -122,8 +122,8 @@ describe('run container logs (GAP-320)', { concurrency: false }, () => {
   });
 
   it('refuses a caller without runs.read, and answers not_found, no_logs, unsupported, and unavailable', async () => {
-    const started = state.runs.create({ agentId: 'echo', state: 'WORKING', actor: 't', trigger: 'test', taskHandle: 'task-2' });
-    const idle = state.runs.create({ agentId: 'echo', state: 'QUEUED', actor: 't', trigger: 'test' });
+    const started = state.runs.create({ agentId: 'echo', state: 'WORKING', actor: 'token:viewer', trigger: 'test', taskHandle: 'task-2' });
+    const idle = state.runs.create({ agentId: 'echo', state: 'QUEUED', actor: 'token:viewer', trigger: 'test' });
     assert.equal((await call('GET', `/api/v1/runs/${started.runId}/logs`)).status, 401);
     assert.equal((await call('GET', `/api/v1/runs/${started.runId}/logs`, INGEST)).status, 403);
     const missing = await call('GET', '/api/v1/runs/missing/logs', VIEWER);
@@ -153,7 +153,7 @@ describe('run container logs (GAP-320)', { concurrency: false }, () => {
   });
 
   it('MCP get_run_logs is in the runs toolset, read-only, and returns the REST payload', async () => {
-    const run = state.runs.create({ agentId: 'echo', state: 'WORKING', actor: 't', trigger: 'test', taskHandle: 'task-3' });
+    const run = state.runs.create({ agentId: 'echo', state: 'WORKING', actor: 'token:viewer', trigger: 'test', taskHandle: 'task-3' });
     page = { lines: [{ ts: '2026-11-30T00:00:04.000Z', message: `boot ${SECRET}` }] };
     const listed = await call('POST', '/mcp/x/runs', VIEWER, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     assert.equal(listed.status, 200);

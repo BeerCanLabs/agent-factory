@@ -101,9 +101,9 @@ describe('ecsRuntime', () => {
       taskMap: { 'echo-agent': 'f' },
       subnets: [],
       securityGroups: [],
-      cli: async () => JSON.stringify({ tasks: [], failures: [{ reason: 'RESOURCE:CPU' }] }),
+      cli: async () => JSON.stringify({ tasks: [], failures: [{ reason: 'MISSING' }] }),
     });
-    await assert.rejects(rt.start(echo, {}, { runId: 'r', runEnv: {} }), /RESOURCE:CPU/);
+    await assert.rejects(rt.start(echo, {}, { runId: 'r', runEnv: {} }), /MISSING/);
   });
 
   describe('a just-created task role (IAM propagation)', () => {
@@ -153,9 +153,9 @@ describe('ecsRuntime', () => {
       assert.deepEqual(h.sleeps, []);
     });
 
-    it('does not retry a RunTask that returns failures', async () => {
-      const h = harness(async () => JSON.stringify({ tasks: [], failures: [{ reason: 'RESOURCE:CPU' }] }));
-      await assert.rejects(h.rt.start(echo, {}, { runId: 'r', runEnv: {} }), /RESOURCE:CPU/);
+    it('does not retry a RunTask that fails for a reason that will not pass', async () => {
+      const h = harness(async () => JSON.stringify({ tasks: [], failures: [{ reason: 'MISSING' }] }));
+      await assert.rejects(h.rt.start(echo, {}, { runId: 'r', runEnv: {} }), /MISSING/);
       assert.equal(h.calls(), 1);
     });
 
@@ -192,6 +192,52 @@ describe('ecsRuntime', () => {
       );
       assert.equal(h.calls(), 13);
     });
+  });
+});
+
+describe('RT6 a start that created no task is tried again without starting two', () => {
+  /** An ECS that keeps tasks by client token, as the real one does. `answer` may refuse, or lose the answer after creating. */
+  function ecs(answer: (n: number) => 'ok' | 'no room' | 'lost before' | 'lost after') {
+    let t = 0;
+    let n = 0;
+    const tasks = new Map<string, string>();
+    const rt = ecsRuntime({
+      cluster: 'c', taskMap: { 'echo-agent': 'f' }, subnets: [], securityGroups: [],
+      now: () => t,
+      sleep: async (ms) => void (t += ms),
+      cli: async (args) => {
+        const token = args[args.indexOf('--client-token') + 1];
+        assert.ok(token.length <= 64);
+        const what = answer(++n);
+        if (what === 'no room') return JSON.stringify({ tasks: [], failures: [{ reason: 'Capacity is unavailable at this time. Please try again later or in a different availability zone' }] });
+        if (what === 'lost before') throw new Error('ECS run-task timed out after 30000ms');
+        if (!tasks.has(token)) tasks.set(token, `arn:task/${tasks.size + 1}`);
+        if (what === 'lost after') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        return JSON.stringify({ tasks: [{ taskArn: tasks.get(token) }] });
+      },
+    });
+    return { start: (abandoned?: () => boolean) => rt.start(echo, {}, { runId: 'run-1', runEnv: {}, abandoned }), tasks, tries: () => n, waited: () => t };
+  }
+
+  it('RT6 starts one task once there is room', async () => {
+    const e = ecs((n) => (n < 4 ? 'no room' : 'ok'));
+    assert.equal((await e.start()).handle, 'arn:task/1');
+    assert.equal(e.tasks.size, 1);
+  });
+
+  it('RT6 an answer lost after the task was created does not start a second one', async () => {
+    const e = ecs((n) => (['no room', 'lost after', 'lost before', 'ok'] as const)[n - 1]);
+    assert.equal((await e.start()).handle, 'arn:task/1');
+    assert.equal(e.tasks.size, 1);
+  });
+
+  it('RT6 gives up after 60 seconds with the reason, and stops when the run is abandoned', async () => {
+    const e = ecs(() => 'no room');
+    await assert.rejects(e.start(), /Capacity is unavailable/);
+    assert.ok(e.waited() <= 60_000 && e.tries() > 5);
+    const gone = ecs(() => 'no room');
+    await assert.rejects(gone.start(() => gone.tries() > 1), /RunTask abandoned/);
+    assert.equal(gone.tries(), 2);
   });
 });
 
@@ -487,10 +533,10 @@ describe('defaultEcsCli (#726: AWS SDK, no `aws` subprocess)', () => {
   it('run-task maps the CLI flags onto RunTask input and answers JSON', async () => {
     const { sent, cli } = sdk(() => ({ tasks: [{ taskArn: 'arn:task/1' }], failures: [] }));
     const net = { awsvpcConfiguration: { subnets: ['s'], securityGroups: ['g'], assignPublicIp: 'ENABLED' } };
-    const out = await cli(['ecs', 'run-task', '--cluster', 'c', '--task-definition', 'fam', '--launch-type', 'FARGATE', '--network-configuration', JSON.stringify(net), '--overrides', '{"containerOverrides":[]}', '--started-by', 'factory:r1']);
+    const out = await cli(['ecs', 'run-task', '--cluster', 'c', '--task-definition', 'fam', '--launch-type', 'FARGATE', '--network-configuration', JSON.stringify(net), '--overrides', '{"containerOverrides":[]}', '--started-by', 'factory:r1', '--client-token', 'r1-0']);
     assert.equal(JSON.parse(out).tasks[0].taskArn, 'arn:task/1');
     assert.equal(sent[0].name, 'RunTaskCommand');
-    assert.deepEqual(sent[0].input, { cluster: 'c', taskDefinition: 'fam', launchType: 'FARGATE', networkConfiguration: net, overrides: { containerOverrides: [] }, startedBy: 'factory:r1' });
+    assert.deepEqual(sent[0].input, { cluster: 'c', taskDefinition: 'fam', launchType: 'FARGATE', networkConfiguration: net, overrides: { containerOverrides: [] }, startedBy: 'factory:r1', clientToken: 'r1-0' });
   });
 
   it('stop-task maps --task and --reason', async () => {

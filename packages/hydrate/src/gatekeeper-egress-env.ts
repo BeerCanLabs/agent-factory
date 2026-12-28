@@ -57,6 +57,10 @@ export function gatekeeperEgressEnv(env: NodeJS.ProcessEnv): Record<string, stri
     const name = `${id.toUpperCase().replace(/-/g, '_')}_BASE_URL`;
     if (!(name in out)) out[name] = `${gw}/${id}`;
   }
+  // §6.20 AS6: the base address of each add-on the agent is granted (`fleet` -> `FACTORY_ADDON_FLEET_URL`).
+  for (const name of (env.FACTORY_EGRESS_ADDONS ?? '').split(',').map((n) => n.trim())) {
+    if (/^[a-z][a-z0-9-]*$/.test(name)) out[`FACTORY_ADDON_${name.toUpperCase().replace(/-/g, '_')}_URL`] = `${gw}/addons/${name}`;
+  }
   // An image that set its own values keeps them; the gatekeeper-egress still rejects anything but a run token.
   for (const k of Object.keys(out)) if (env[k]) delete out[k];
   return out;

@@ -83,3 +83,60 @@ resource "aws_wafv2_web_acl_association" "alb" {
   resource_arn = aws_lb.factory[0].arn
   web_acl_arn  = aws_wafv2_web_acl.alb[0].arn
 }
+
+# E6 (GAP-482): DNS lookups made in the agents' VPC are logged, in every tier. Default and island placement share that VPC
+# with the services, so theirs are logged too; placement existing logs the island only, never the operator's VPC.
+# The /aws/vendedlogs/ prefix lets the DNS service write without an account-wide log resource policy.
+resource "aws_cloudwatch_log_group" "dns" {
+  name              = "/aws/vendedlogs/route53resolver/${local.name}"
+  retention_in_days = 30
+}
+
+resource "aws_route53_resolver_query_log_config" "agents" {
+  name            = "${local.name}-agents"
+  destination_arn = aws_cloudwatch_log_group.dns.arn
+}
+
+resource "aws_route53_resolver_query_log_config_association" "agents" {
+  resolver_query_log_config_id = aws_route53_resolver_query_log_config.agents.id
+  resource_id                  = local.agents_vpc_id
+}
+
+# Opt-in detection of data carried in DNS lookups (GAP-487). AWS bills a fixed hourly fee for each VPC, so it is off by
+# default. The pinned AWS provider has no argument for this rule type, so CloudFormation makes it. Fail open: if the DNS
+# firewall is unavailable, lookups still resolve.
+resource "aws_cloudformation_stack" "dns_threat_detection" {
+  count = var.dns_threat_detection == "off" ? 0 : 1
+  name  = "${local.name}-dns-threat-detection"
+  template_body = jsonencode({
+    AWSTemplateFormatVersion = "2010-09-09"
+    Resources = {
+      Rules = {
+        Type = "AWS::Route53Resolver::FirewallRuleGroup"
+        Properties = {
+          Name = "${local.name}-dns-threat-detection"
+          FirewallRules = [for i, kind in ["DNS_TUNNELING", "DGA"] : merge({
+            Priority            = 100 + i
+            DnsThreatProtection = kind
+            ConfidenceThreshold = "HIGH"
+            Action              = upper(var.dns_threat_detection)
+          }, var.dns_threat_detection == "block" ? { BlockResponse = "NODATA" } : {})]
+        }
+      }
+      Association = {
+        Type = "AWS::Route53Resolver::FirewallRuleGroupAssociation"
+        Properties = {
+          FirewallRuleGroupId = { Ref = "Rules" }
+          Priority            = 101
+          VpcId               = local.agents_vpc_id
+        }
+      }
+    }
+  })
+}
+
+resource "aws_route53_resolver_firewall_config" "agents" {
+  count              = var.dns_threat_detection == "off" ? 0 : 1
+  resource_id        = local.agents_vpc_id
+  firewall_fail_open = "ENABLED"
+}

@@ -139,11 +139,16 @@ id: test-agent
             wb.remember_turn("Question 4", "Answer 4")
             self.assertEqual(wb.total_messages, 8)
 
+            # RT5: the window starts up to a block early so it stays put, and never shows fewer than max_messages.
             history, banner = wb.load_whiteboard()
-            self.assertEqual(len(history), 6)
+            self.assertEqual(len(history), 8)
+            self.assertIsNone(banner)
+            wb.remember_turn("Question 5", "Answer 5")
+            history, banner = wb.load_whiteboard()
+            self.assertEqual(len(history), 7)
             self.assertIsNotNone(banner)
-            self.assertIn("Total turns: 8", banner)
-            self.assertIn("Showing recent: 6", banner)
+            self.assertIn("Total turns: 10", banner)
+            self.assertIn("Showing recent: 7", banner)
 
     def test_ephemeral_char_budget_truncation(self):
         """Verify Whiteboard enforces strict character budgeting."""

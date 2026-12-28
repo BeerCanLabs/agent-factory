@@ -1,31 +1,44 @@
-# Factory-generated credentials. One per caller -> callee edge, each with its least role.
+# K7 (GAP-486): the platform's own keys and tokens are made outside Terraform, so their values are never in its state. The
+# installer creates them before the apply (packages/installer/src/service-keys.mjs) and passes their ARNs, or none: then the
+# existing secrets are looked up by name. Without the installer, run that file first: README.md, "Platform keys".
 locals {
-  generated = toset([
+  # ECHO_WEBHOOK_SECRET belongs to the example agent; the rest are the platform's (iam.tf, platform_secret_names).
+  platform_keys = toset([
     "FACTORY_TOKEN",
-    "GATEKEEPER_INGRESS_OPERATOR_TOKEN",
-    "GATEKEEPER_EGRESS_TOKEN",
     "GATEKEEPER_INGRESS_TOKEN",
-    "FACTORY_RUN_TOKEN_KEY",
     "FACTORY_CALLBACK_SIGNING_KEY",
+    "FACTORY_AS_SIGNING_KEY",
     "ECHO_WEBHOOK_SECRET",
   ])
+  platform_key_arn = length(var.platform_key_secret_arns) > 0 ? var.platform_key_secret_arns : { for k, d in data.aws_secretsmanager_secret.platform_key : k => d.arn }
 }
 
-resource "random_password" "generated" {
-  for_each = local.generated
-  length   = 40
-  special  = false
-}
-
-resource "aws_secretsmanager_secret" "generated" {
-  for_each = local.generated
+data "aws_secretsmanager_secret" "platform_key" {
+  for_each = length(var.platform_key_secret_arns) > 0 ? toset([]) : local.platform_keys
   name     = "factory/${var.environment}/${each.key}"
 }
 
-resource "aws_secretsmanager_secret_version" "generated" {
-  for_each      = local.generated
-  secret_id     = aws_secretsmanager_secret.generated[each.key].id
-  secret_string = random_password.generated[each.key].result
+# Earlier versions generated these here. They leave the state; the secrets and their values stay as they are. Rotate them
+# afterwards, because older state versions still hold the old values.
+removed {
+  from = random_password.generated
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_secretsmanager_secret_version.generated
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_secretsmanager_secret.generated
+  lifecycle {
+    destroy = false
+  }
 }
 
 # Gatekeeper-held keys (provider_secret_names) are owned by the Keymaster (§6.11 K1/K5), which creates and fills them

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
+import { StateFile, stateFileNames, writeFileAtomic } from '@beercanlabs/factory-ledger';
 
 export const TERMINAL_STATES = [
   'DONE',
@@ -19,6 +21,26 @@ export type RunState =
   | 'BLOCKED_FOR_HUMAN'
   | 'BLOCKED_UNHEALTHY'
   | (typeof TERMINAL_STATES)[number];
+
+/** The steps of a run's start and end, in order. Each is stamped once, by whoever sees it happen. */
+export const RUN_STAGES = [
+  'launchRequested',
+  'launchAccepted',
+  'imagePullStarted',
+  'imagePulled',
+  'containerStarted',
+  'memoryReady',
+  'workerStarted',
+  'firstModelCall',
+  'resultReceived',
+] as const;
+export type RunStage = (typeof RUN_STAGES)[number];
+export type RunStages = Partial<Record<RunStage, string>>;
+
+/** `stages` with `stage` stamped. The first stamp of a stage stands, so a retry does not move it. */
+export function stampStage(stages: RunStages | undefined, stage: RunStage, at = new Date().toISOString()): RunStages {
+  return stages?.[stage] ? stages : { ...stages, [stage]: at };
+}
 
 export type Run = {
   runId: string;
@@ -45,6 +67,8 @@ export type Run = {
   lastHeartbeatAt?: string;
   /** When the run first showed it can take a turn (first heartbeat or mailbox poll); presence goes available then. */
   readyAt?: string;
+  /** When each step of the run happened, for the steps that were seen (`createdAt`, `startedAt` and `readyAt` stay as they are). */
+  stages?: RunStages;
   rssMb?: number;
   /** E1.5 (#296): the run that started this helper run, and its agent. Set by the server from the parent run record, never by caller input. */
   parentRunId?: string;
@@ -62,19 +86,27 @@ export type RunStore = {
   list(filter?: { agentId?: string | null; active?: boolean }): Run[];
 };
 
+function asRun(raw: unknown): Run {
+  if (!raw || typeof (raw as Run).runId !== 'string' || typeof (raw as Run).state !== 'string') throw new Error('not a run');
+  return raw as Run;
+}
+
 function stamp(): string {
   return new Date().toISOString();
 }
 
 export class MemoryRunStore implements RunStore {
   protected readonly runs = new Map<string, Run>();
+  /** Each agent's runs, and those not finished, so that no read of one agent scans every run ever made. */
+  private readonly byAgent = new Map<string, Set<string>>();
+  private readonly live = new Set<string>();
   /** Called after every create/update, e.g. to publish run events. */
   onChange?: (run: Run) => void;
 
   create(fields: Omit<Run, 'runId' | 'createdAt' | 'updatedAt'>): Run {
     const now = stamp();
     const run: Run = { ...fields, runId: randomUUID(), createdAt: now, updatedAt: now };
-    this.runs.set(run.runId, run);
+    this.keep(run);
     this.persist(run);
     this.onChange?.({ ...run });
     return { ...run };
@@ -89,17 +121,40 @@ export class MemoryRunStore implements RunStore {
     const cur = this.runs.get(runId);
     if (!cur) throw new Error(`unknown run ${runId}`);
     const next: Run = { ...cur, ...patch, updatedAt: stamp() };
-    this.runs.set(runId, next);
+    this.keep(next);
     this.persist(next);
     if (patch.state !== undefined && patch.state !== cur.state) this.onChange?.({ ...next });
     return { ...next };
   }
 
   list(filter: { agentId?: string | null; active?: boolean } = {}): Run[] {
-    return [...this.runs.values()]
-      .filter((r) => (!filter.agentId || r.agentId === filter.agentId) && (!filter.active || !isTerminal(r.state)))
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((r) => ({ ...r }));
+    const own = filter.agentId ? this.byAgent.get(filter.agentId) ?? new Set<string>() : undefined;
+    const ids: Iterable<string> = filter.active && (!own || this.live.size < own.size) ? this.live : own ?? this.runs.keys();
+    const out: Run[] = [];
+    for (const id of ids) {
+      const r = this.runs.get(id);
+      if (r && (!filter.agentId || r.agentId === filter.agentId) && (!filter.active || this.live.has(id))) out.push(r);
+    }
+    return out.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)).map((r) => ({ ...r }));
+  }
+
+  /** Hold `run`, replacing what was held of it. */
+  protected keep(run: Run): void {
+    this.runs.set(run.runId, run);
+    let own = this.byAgent.get(run.agentId);
+    if (!own) this.byAgent.set(run.agentId, (own = new Set()));
+    own.add(run.runId);
+    if (isTerminal(run.state)) this.live.delete(run.runId);
+    else this.live.add(run.runId);
+  }
+
+  /** Let go of a run that is kept elsewhere. */
+  protected forget(run: Run): void {
+    this.runs.delete(run.runId);
+    this.live.delete(run.runId);
+    const own = this.byAgent.get(run.agentId);
+    own?.delete(run.runId);
+    if (own && !own.size) this.byAgent.delete(run.agentId);
   }
 
   protected persist(_run: Run): void {}
@@ -113,168 +168,197 @@ export type FileRunStoreOpenOptions = {
   apiEndpoint?: string;
 };
 
-const RUNS_CACHE_FILE = '.runs-cache.json';
+const READERS = 64;
 
-let cachedGcsRunsToken: { token: string; expiresAt: number } | undefined;
+/** The run documents among `names`. A name with a leading dot is no run (an earlier release kept a cache under one). */
+const runFileNames = (names: readonly string[]) => stateFileNames(names.filter((n) => !n.startsWith('.')));
 
-async function defaultRunsGcsToken(fetchFn: typeof fetch): Promise<string> {
+/** Run `work` on every item, `width` at a time. */
+async function eachOf<T>(items: readonly T[], width: number, work: (item: T, index: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < items.length; i = next++) await work(items[i], i);
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, width), items.length) }, worker));
+}
+
+async function metadataToken(fetchFn: typeof fetch): Promise<string> {
   if (process.env.GOOGLE_OAUTH_ACCESS_TOKEN) return process.env.GOOGLE_OAUTH_ACCESS_TOKEN.trim();
-  if (cachedGcsRunsToken && Date.now() < cachedGcsRunsToken.expiresAt - 60_000) return cachedGcsRunsToken.token;
   const res = await fetchFn('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', {
     headers: { 'Metadata-Flavor': 'Google' },
     signal: AbortSignal.timeout(3000),
   });
   if (!res.ok) throw new Error(`metadata token request failed (${res.status})`);
-  const data = (await res.json()) as { access_token?: string; expires_in?: number };
-  if (!data.access_token) throw new Error('metadata token response missing access_token');
-  cachedGcsRunsToken = { token: data.access_token, expiresAt: Date.now() + (data.expires_in ?? 300) * 1000 };
-  return data.access_token;
+  const { access_token: token } = (await res.json()) as { access_token?: string };
+  if (!token) throw new Error('the metadata server returned no access token');
+  return token;
 }
 
-/** One JSON document per run, replaced atomically. Survives control-plane restarts. */
+/** The run documents under a `gcs://bucket/prefix`, or undefined when they cannot be listed: the mounted directory has them too. */
+async function gcsRuns(uri: string, opts: FileRunStoreOpenOptions): Promise<{ names: string[]; read: (name: string) => Promise<string> } | undefined> {
+  const [, bucket, path] = uri.trim().match(/^(?:gcs|gs):\/\/([^/]+)\/?(.*)$/) ?? [];
+  if (!bucket) throw new Error(`FACTORY_RUNS_STORE_URI must be a gcs:// address, not ${uri}`);
+  const prefix = path ? `${path.replace(/\/$/, '')}/` : '';
+  const fetchFn = opts.fetch ?? fetch;
+  const objects = `${(opts.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '')}/storage/v1/b/${encodeURIComponent(bucket)}/o`;
+  try {
+    const token = await (opts.getAccessToken ?? (() => metadataToken(fetchFn)))();
+    const get = async (url: string) => {
+      const res = await fetchFn(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error(`Cloud Storage answered ${res.status}`);
+      return res;
+    };
+    const names: string[] = [];
+    let pageToken: string | undefined;
+    do {
+      // The delimiter leaves the archive's own folder out.
+      const params = new URLSearchParams({ prefix, delimiter: '/', fields: 'items(name),nextPageToken', ...(pageToken ? { pageToken } : {}) });
+      const page = (await (await get(`${objects}?${params}`)).json()) as { items?: Array<{ name: string }>; nextPageToken?: string };
+      for (const { name } of page.items ?? []) {
+        const own = name.startsWith(prefix) ? name.slice(prefix.length) : '';
+        if (own && !own.includes('/')) names.push(own);
+      }
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    return { names, read: async (name) => (await get(`${objects}/${encodeURIComponent(prefix + name)}?alt=media`)).text() };
+  } catch (err) {
+    console.warn(`[runs] reading runs from the mounted directory: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+}
+
+/** A finished run leaves the store for its month's archive after this long, and never before last month is over. */
+const KEEP_DAYS = 30;
+
+/** Runs that finished before this may be archived: older than 30 days, and not part of last month's report. */
+export function archiveBefore(now: Date): string {
+  const days = new Date(now.getTime() - KEEP_DAYS * 86_400_000).toISOString();
+  const lastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString();
+  return days < lastMonth ? days : lastMonth;
+}
+
+/**
+ * One JSON document per run, replaced whole. Survives control-plane restarts. R2: a live run keeps its previous copy; a
+ * document that cannot be read never stops the start, is left where it is, and is not written over.
+ *
+ * R1: runs are never deleted. One finished long ago moves to `archive/<month>/<xx>.jsonl` (by the start of its id, so one
+ * run is found without reading the month), and `get` still answers for it; `list` is about the runs still in the store.
+ */
 export class FileRunStore extends MemoryRunStore {
-  constructor(private readonly dir: string, preload = true) {
+  private readonly damaged = new Set<string>();
+
+  constructor(private readonly dir: string, load = true) {
     super();
     mkdirSync(dir, { recursive: true });
-    if (!preload) return;
-    for (const name of readdirSync(dir)) {
-      if (name.startsWith('.') || !name.endsWith('.json')) continue;
-      const run = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Run;
-      this.runs.set(run.runId, run);
-    }
+    if (load) for (const name of runFileNames(readdirSync(dir))) this.take(name);
   }
 
   /**
-   * Asynchronously loads runs using `.runs-cache.json` to skip re-reading terminal runs and,
-   * when `gcsUri` is supplied, reads directly from the GCS JSON API with bounded concurrency
-   * instead of sequential synchronous reads over GCS FUSE.
+   * Open the store reading many documents at once: on a network disk each one is a wait. With `gcsUri` (the bucket the
+   * directory is mounted from) they come straight from Cloud Storage. Whatever cannot be read that way is read from disk.
    */
-  static async open(dir: string, options?: FileRunStoreOpenOptions): Promise<FileRunStore> {
+  static async open(dir: string, opts: FileRunStoreOpenOptions = {}): Promise<FileRunStore> {
     const store = new FileRunStore(dir, false);
-    const cachePath = join(dir, RUNS_CACHE_FILE);
-    const cached: Record<string, Run> = {};
-    try {
-      const raw = JSON.parse(await fsp.readFile(cachePath, 'utf8')) as { runs?: Record<string, Run> };
-      if (raw?.runs && typeof raw.runs === 'object') {
-        for (const [name, run] of Object.entries(raw.runs)) {
-          if (run && typeof run === 'object' && typeof run.runId === 'string' && typeof run.state === 'string') {
-            cached[name] = run;
-          }
-        }
-      }
-    } catch {
-      /* Missing or unreadable cache falls back to reading individual run files. */
-    }
-
-    const fetchFn = options?.fetch ?? fetch;
-    const tokenFn = options?.getAccessToken ?? (() => defaultRunsGcsToken(fetchFn));
-    const endpoint = (options?.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
-    const gcsMatch = options?.gcsUri?.trim().match(/^(?:gcs|gs):\/\/([^/]+)\/?(.*)$/);
-
-    let useGcs = false;
-    let bucket = '';
-    let prefix = '';
-    let names: string[] = [];
-
-    if (gcsMatch) {
-      bucket = gcsMatch[1];
-      prefix = gcsMatch[2] ? `${gcsMatch[2].replace(/\/$/, '')}/` : '';
+    const bucket = opts.gcsUri ? await gcsRuns(opts.gcsUri, opts) : undefined;
+    const names = runFileNames(bucket?.names ?? readdirSync(dir));
+    const found: Array<Run | undefined> = [];
+    await eachOf(names, opts.concurrency ?? READERS, async (name, i) => {
       try {
-        const token = await tokenFn();
-        const listed: string[] = [];
-        let pageToken: string | undefined;
-        do {
-          const params = new URLSearchParams({ prefix, fields: 'items(name),nextPageToken' });
-          if (pageToken) params.set('pageToken', pageToken);
-          const res = await fetchFn(
-            `${endpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o?${params.toString()}`,
-            { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) },
-          );
-          if (!res.ok) throw new Error(`GCS runs list failed (${res.status})`);
-          const data = (await res.json()) as { items?: Array<{ name?: string }>; nextPageToken?: string };
-          for (const item of data.items ?? []) {
-            const full = item.name ?? '';
-            if (!full.startsWith(prefix)) continue;
-            const rel = full.slice(prefix.length);
-            if (!rel || rel.includes('/') || rel.startsWith('.') || !rel.endsWith('.json')) continue;
-            listed.push(rel);
-          }
-          pageToken = data.nextPageToken;
-        } while (pageToken);
-        names = listed;
-        useGcs = true;
-      } catch (err) {
-        console.warn(`[FileRunStore] GCS listing unavailable, falling back to local readdir: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
-    if (!useGcs) {
-      const entries = await fsp.readdir(dir);
-      names = entries.filter((name) => !name.startsWith('.') && name.endsWith('.json'));
-    }
-
-    const toFetch: string[] = [];
-    for (const name of names) {
-      const hit = cached[name];
-      if (hit && isTerminal(hit.state)) {
-        store.runs.set(hit.runId, hit);
-      } else {
-        toFetch.push(name);
-      }
-    }
-
-    if (toFetch.length > 0) {
-      const concurrency = Math.max(1, Math.min(options?.concurrency ?? 64, toFetch.length));
-      let nextIdx = 0;
-      await Promise.all(
-        Array.from({ length: concurrency }, async () => {
-          while (true) {
-            const idx = nextIdx++;
-            if (idx >= toFetch.length) break;
-            const name = toFetch[idx];
-            if (useGcs) {
-              const token = await tokenFn();
-              const objectName = `${prefix}${name}`;
-              const res = await fetchFn(
-                `${endpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
-                { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) },
-              );
-              if (res.status === 404) continue;
-              if (!res.ok) throw new Error(`GCS run read failed (${res.status}) for ${name}`);
-              const run = JSON.parse(await res.text()) as Run;
-              store.runs.set(run.runId, run);
-            } else {
-              const run = JSON.parse(await fsp.readFile(join(dir, name), 'utf8')) as Run;
-              store.runs.set(run.runId, run);
-            }
-          }
-        }),
-      );
-
-      // Persist terminal runs snapshot so subsequent cold boots skip re-reading historical runs.
-      const terminalSnapshot: Record<string, Run> = {};
-      for (const run of store.runs.values()) {
-        if (isTerminal(run.state)) {
-          terminalSnapshot[`${run.runId}.json`] = run;
-        }
-      }
-      try {
-        const tmp = `${cachePath}.${process.pid}.tmp`;
-        await fsp.writeFile(tmp, JSON.stringify({ runs: terminalSnapshot }), 'utf8');
-        await fsp.rename(tmp, cachePath);
-      } catch (err) {
-        console.warn(`[FileRunStore] Failed to write ${RUNS_CACHE_FILE}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
+        found[i] = asRun(JSON.parse(bucket ? await bucket.read(name) : await readFile(join(dir, name), 'utf8')));
+      } catch {} // read again below, with its previous copy
+    });
+    names.forEach((name, i) => (found[i] ? store.keep(found[i]!) : store.take(name)));
     return store;
   }
 
+  private take(name: string): void {
+    const file = new StateFile<Run>(join(this.dir, name), { parse: asRun });
+    const run = file.read();
+    if (file.damaged !== undefined) this.damaged.add(name.slice(0, -'.json'.length));
+    if (run) this.keep(run);
+  }
+
+  get(runId: string): Run | undefined {
+    return super.get(runId) ?? this.archived(runId);
+  }
+
+  update(runId: string, patch: Partial<Omit<Run, 'runId' | 'agentId' | 'createdAt'>>): Run {
+    // A late change to an archived run brings it back; it is archived again, and the later copy counts.
+    if (!super.get(runId)) {
+      const old = this.archived(runId);
+      if (old) this.keep(old);
+    }
+    return super.update(runId, patch);
+  }
+
+  /**
+   * Move finished runs that are old enough to their archive. The archive is on disk before a document goes. The documents
+   * are removed in the background of whatever else runs: on a network disk, thousands of them take minutes.
+   */
+  async archive(now = new Date()): Promise<number> {
+    const before = archiveBefore(now);
+    const files = new Map<string, Run[]>();
+    for (const run of this.runs.values()) {
+      if (!isTerminal(run.state) || run.updatedAt >= before || this.damaged.has(run.runId)) continue;
+      const path = this.archiveFile(run.updatedAt.slice(0, 7), run.runId);
+      files.set(path, [...(files.get(path) ?? []), run]);
+    }
+    let moved = 0;
+    for (const [path, planned] of files) {
+      // Skip a run that changed while an earlier file was being moved.
+      const runs = planned.filter((run) => this.runs.get(run.runId) === run);
+      if (!runs.length) continue;
+      mkdirSync(dirname(path), { recursive: true });
+      const fd = openSync(path, 'a');
+      try {
+        writeSync(fd, runs.map((r) => `${JSON.stringify(r)}\n`).join(''));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      // From here the archive answers for these runs, so a change made while the documents go starts from its copy.
+      for (const run of runs) this.forget(run);
+      await eachOf(runs, READERS, async ({ runId }) => {
+        if (!this.runs.has(runId)) {
+          await rm(join(this.dir, `${runId}.json`), { force: true });
+          await rm(join(this.dir, `${runId}.json.prev`), { force: true });
+        }
+        const back = this.runs.get(runId);
+        if (back) this.persist(back);
+      });
+      moved += runs.length;
+    }
+    return moved;
+  }
+
+  private archiveFile(month: string, runId: string): string {
+    return join(this.dir, 'archive', month, `${runId.slice(0, 2)}.jsonl`);
+  }
+
+  private archived(runId: string): Run | undefined {
+    const root = join(this.dir, 'archive');
+    if (!/^[0-9a-f]{2}[0-9a-f-]*$/.test(runId) || !existsSync(root)) return undefined;
+    for (const month of readdirSync(root).sort().reverse()) {
+      const path = this.archiveFile(month, runId);
+      if (!existsSync(path)) continue;
+      // The last copy counts: a move cut short is repeated by the next start.
+      for (const line of readFileSync(path, 'utf8').split('\n').reverse()) {
+        if (!line.includes(runId)) continue;
+        try {
+          const run = asRun(JSON.parse(line));
+          if (run.runId === runId) return run;
+        } catch {}
+      }
+    }
+    return undefined;
+  }
+
   protected persist(run: Run): void {
+    if (this.damaged.has(run.runId)) return console.error(`[runs] run ${run.runId} changed to ${run.state} but its damaged document was not written over`);
     const path = join(this.dir, `${run.runId}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(run));
-    renameSync(tmp, path);
+    const live = !isTerminal(run.state);
+    writeFileAtomic(path, JSON.stringify(run), { keepPrevious: live, sync: false });
+    if (!live) rmSync(`${path}.prev`, { force: true });
   }
 }
 

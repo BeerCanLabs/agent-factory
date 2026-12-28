@@ -92,7 +92,7 @@ describe('setup page in the Product Portal look (TSK-523)', async () => {
   });
   it('the console image carries the Portal tokens the setup page imports at run time', () => {
     const docker = readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8');
-    assert.match(docker, /COPY --from=builder \/app\/packages\/contract\/dist\/portal-style\.js \.\/node_modules\/@beercanlabs\/factory-contract\/dist\/portal-style\.js/);
-    assert.match(docker, /COPY --from=builder \/app\/packages\/contract\/package\.json \.\/node_modules\/@beercanlabs\/factory-contract\/package\.json/);
+    assert.match(docker, /^RUN npx --no-install esbuild packages\/console\/server\.ts --bundle /m, 'the server is bundled with everything it imports');
+    assert.doesNotMatch(docker, /--(?:external|packages=)/, 'nothing is left out of the bundle (packages/conformance/src/console-image.test.ts builds it)');
   });
 });

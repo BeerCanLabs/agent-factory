@@ -64,11 +64,10 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     // Without an assigned `route` list a route added by hand, or left behind when a `route` block is deleted, stays
     // live (the IGW route applied 2026-09-20 survived its removal from the code that way). The list is assigned, never
     // a dynamic block: in default mode it is the empty list, in existing-VPC mode only the island's peering routes.
-    assert.match(table, /\n\s*route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)\s*\n/);
+    assert.match(table, /\n\s*route\s*=\s*local\.agents_peering_routes\s*\n/);
     assert.doesNotMatch(table, /dynamic\s+"route"/);
     const routes = network.match(/agents_peering_routes\s*=\s*var\.existing_vpc_id == null \? \[\] : \[[\s\S]*?\n  \]\n/)?.[0] ?? '';
     assert.ok(routes, 'agents_peering_routes must be empty in default mode');
-    assert.match(network, /agents_endpoints_off_routes = var\.existing_vpc_id == null && var\.vpc_endpoints_mode == "off"/);
     assert.match(routes, /vpc_peering_connection_id\s*=\s*aws_vpc_peering_connection\.island\[0\]\.id/);
     for (const f of ['gateway_id', 'transit_gateway_id', 'egress_only_gateway_id', 'carrier_gateway_id', 'core_network_arn', 'local_gateway_id', 'vpc_endpoint_id']) {
       assert.match(routes, new RegExp(`\\b${f}\\s*=\\s*null`), `${f} must stay null on the agent routes`);
@@ -109,14 +108,13 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     assert.ok(sg, 'agent security group not found');
     const rules = [...sg.matchAll(/\n {2}egress \{([\s\S]*?)\n {2}\}/g)].map((m) => m[1]);
     assert.ok(rules.length > 0, 'agent egress must be declared inline');
-    const allowedCidrs = new Set(['"${cidrhost(local.agents_vpc_cidr, 2)}/32"', '"169.254.170.2/32"', '"0.0.0.0/0"']);
+    const allowedCidrs = new Set(['"${cidrhost(local.agents_vpc_cidr, 2)}/32"', '"169.254.170.2/32"']);
     const allowedGroups = new Set(['aws_security_group.control_plane.id', 'aws_security_group.gatekeeper_egress.id', 'aws_security_group.endpoints.id']);
     for (const r of rules) {
-      assert.doesNotMatch(r, /::\/0|ipv6_cidr_blocks|self\s*=\s*true/, r);
-      if (/0\.0\.0\.0\/0/.test(r)) assert.match(r, /local\.interface_endpoints_on \? \[\] : \["0\.0\.0\.0\/0"\]/, 'open 443 is only for vpc_endpoints_mode = off');
+      assert.doesNotMatch(r, /0\.0\.0\.0\/0|::\/0|ipv6_cidr_blocks|self\s*=\s*true/, r);
       assert.match(r, /protocol\s*=\s*"(tcp|udp)"/, `agent egress must name tcp or udp: ${r}`);
       for (const c of r.match(/cidr_blocks\s*=\s*\[([^\]]*)\]/)?.[1].match(/"[^"]*"/g) ?? []) {
-        assert.ok(allowedCidrs.has(c), `agent egress to ${c} (only the VPC resolver, ECS metadata, and endpoints-off AWS APIs)`);
+        assert.ok(allowedCidrs.has(c), `agent egress to ${c} (only the VPC resolver and ECS metadata)`);
       }
       for (const g of r.match(/security_groups\s*=\s*\[([^\]]*)\]/)?.[1].split(',').map((x) => x.trim()).filter(Boolean) ?? []) {
         assert.ok(allowedGroups.has(g) || g === 'aws_security_group.endpoints.id', `agent egress to ${g} (only the control plane, gatekeeper-egress and endpoints)`);
@@ -148,9 +146,9 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     assert.match(nats[0], /name\s*=\s*google_compute_subnetwork\.egress\.id/);
     assert.doesNotMatch(nats[0], /google_compute_subnetwork\.(agents|services)\.id/);
   });
-  it('GCP: agents are denied all egress except Private Google Access and gatekeeper-egress', () => {
+  it('GCP: agents and add-ons are denied all egress except Private Google Access and gatekeeper-egress', () => {
     const gcpNet = read('landing-zones/gcp/network.tf');
-    assert.match(gcpNet, /target_tags\s*=\s*\["factory-agent"\]\s*destination_ranges\s*=\s*\["0\.0\.0\.0\/0"\]\s*deny \{ protocol = "all" \}/);
+    assert.match(gcpNet, /target_tags\s*=\s*\["factory-agent", "factory-addon"\]\s*destination_ranges\s*=\s*\["0\.0\.0\.0\/0"\]\s*deny \{ protocol = "all" \}/);
     assert.match(read('landing-zones/gcp/cloud_run.tf'), /subnetwork = google_compute_subnetwork\.agents\.id\s*tags\s*=\s*\["factory-agent"\]/);
   });
   it('GCP: gatekeeper-egress is dual-homed by default (edge VPC NIC), and egress_mode none needs an acknowledgement', () => {
@@ -245,6 +243,9 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
       control,
       providers: [],
       contextTtlMs: 0,
+      // E1: a grant is a name; this one stands for the test's own loopback upstream.
+      privateHosts: ['tunnel.example.com'],
+      resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
     });
     port = await listen(gatekeeperEgress);
   });
@@ -255,7 +256,7 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
   beforeEach(async () => {
     ledger.length = 0;
     const runId = `run-${++seq}`;
-    ctx = { run: { runId, agentId: 'agent-x', state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['svc'], hosts: ['127.0.0.1'] }, spend: { run: 0, day: 0, month: 0 } };
+    ctx = { run: { runId, agentId: 'agent-x', state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['svc'], hosts: [`tunnel.example.com:${upPort}`] }, spend: { run: 0, day: 0, month: 0 } };
     token = await tokens.mint({ runId, agentId: 'agent-x' });
   });
 
@@ -263,17 +264,17 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
 
   it('E2: every path rejects a request without a run token', async () => {
     assert.equal(await route(), 401);
-    assert.match(await proxy(`CONNECT 127.0.0.1:${upPort} HTTP/1.1`), / 401 /);
-    assert.match(await proxy(`GET http://127.0.0.1:${upPort}/ HTTP/1.1`), / 401 /);
+    assert.match(await proxy(`CONNECT tunnel.example.com:${upPort} HTTP/1.1`), / 401 /);
+    assert.match(await proxy(`GET http://tunnel.example.com:${upPort}/ HTTP/1.1`), / 401 /);
   });
 
   it('E3: every allowed path writes a ledger row attributed to the run', async () => {
     assert.equal(await route(`Bearer ${token}`), 200);
-    assert.match(await proxy(`CONNECT 127.0.0.1:${upPort} HTTP/1.1`, basic()), / 200 /);
-    assert.match(await proxy(`GET http://127.0.0.1:${upPort}/ HTTP/1.1`, basic()), / 200 /);
+    assert.match(await proxy(`CONNECT tunnel.example.com:${upPort} HTTP/1.1`, basic()), / 200 /);
+    assert.match(await proxy(`GET http://tunnel.example.com:${upPort}/ HTTP/1.1`, basic()), / 200 /);
     await settle();
     const rows = ledger.filter((e) => e.runId === ctx.run.runId && e.agentId === 'agent-x');
-    assert.ok(rows.some((e) => e.action === 'EGRESS_TUNNEL' && e.host === '127.0.0.1'), 'CONNECT tunnel not ledgered with its host');
+    assert.ok(rows.some((e) => e.action === 'EGRESS_TUNNEL' && e.host === 'tunnel.example.com'), 'CONNECT tunnel not ledgered with its host');
     assert.ok(rows.some((e) => e.action === 'EGRESS_PROXY'), 'forward proxy not ledgered');
     assert.ok(rows.length >= 3, 'route call not ledgered');
   });
@@ -287,8 +288,8 @@ describe('E2–E4 the gatekeeper-egress attributes, ledgers, and gates every egr
   it('E4: an isolated agent cannot egress on any path', async () => {
     ctx.agentState = 'ISOLATED';
     assert.notEqual(await route(`Bearer ${token}`), 200);
-    assert.match(await proxy(`CONNECT 127.0.0.1:${upPort} HTTP/1.1`, basic()), / 403 /);
-    assert.match(await proxy(`GET http://127.0.0.1:${upPort}/ HTTP/1.1`, basic()), / 403 /);
+    assert.match(await proxy(`CONNECT tunnel.example.com:${upPort} HTTP/1.1`, basic()), / 403 /);
+    assert.match(await proxy(`GET http://tunnel.example.com:${upPort}/ HTTP/1.1`, basic()), / 403 /);
   });
 });
 

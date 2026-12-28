@@ -3,48 +3,51 @@ import { CloudflareAuthProvider, useAuth } from './auth/CloudflareAuth.js';
 import { ThemeProvider } from './context/ThemeContext.js';
 import { Header } from './components/Header.js';
 import { Sidebar, type ScreenId } from './components/Sidebar.js';
-import { FleetView } from './views/FleetView.js';
 import { visibleAgents } from './components/fleet-model.js';
-import { AgentWorkbench } from './views/AgentWorkbench.js';
 import { keepSelectedAgent } from './selected-agent.js';
-import { ApprovalsView } from './views/ApprovalsView.js';
-import { FinOpsView } from './views/FinOpsView.js';
-import { LedgerView } from './views/LedgerView.js';
-import { TriageView } from './views/TriageView.js';
-import { StudioView } from './views/StudioView.js';
-import { CredentialsView } from './views/CredentialsView.js';
-import { SkillsView } from './views/SkillsView.js';
-import { SystemsView } from './views/SystemsView.js';
 import { SetupTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
-import { ManagerGreeting } from './views/ManagerGreeting.js';
 import { noAccessMessage, screenForReopenedTour, rememberTourClosed, setupTourDue, tourClosedThisSession, welcomeVisible } from './views/tour-model.js';
-import { GetStartedView } from './views/GetStartedView.js';
-import { PeopleScreen } from './views/PeopleScreen.js';
-import { SecurityScreen } from './views/SecurityScreen.js';
 import { firstScreen, requiredSetupComplete, staffAttention } from './views/setup-guide-model.js';
 import { setupDone } from './views/get-started-model.js';
-import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
-import { SubscriptionsView } from './views/SubscriptionsView.js';
-import { ProfileView } from './views/ProfileView.js';
-import { ChannelsView } from './views/ChannelsView.js';
 import { failed } from './components/friendly-error.js';
+import { LazyArea, lazyScreen } from './components/LazyScreen.js';
 import { ErrorBanner } from './components/ErrorBanner.js';
 import { EmptyState } from './components/EmptyState.js';
 import { NoAccess as NoPageAccess } from './components/NoAccess.js';
 import { channelsOffered } from './views/channels-model.js';
 import { canAccessSubscriptions, canManagePeople, canOwnSubscriptions, hasAnyAccess, holds } from './auth/access-gate.js';
 import { agentToTalkTo, menuAllows, readsFirstRunSteps, readsOutstandingLogins, runsFactory } from './auth/privileges.js';
-import { DrainModal } from './components/DrainModal.js';
-import { UpdateDrawer } from './components/UpdateDrawer.js';
 import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
 import { refreshUnreadSummary } from './components/unread-dm-model.js';
 import { factoryApi, ADMITTED_AGENT_ID, type ReadinessRead } from './api/client.js';
 import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from './api/types.js';
-import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
 import { screenFromSearch, screenHeading } from './console-location.js';
 import { screenTitle, type MenuScreenId } from './copy/screen-names.js';
 import { resolveScreen, searchFor, type PeopleTab, type Route, type ScreenTab, type SecurityTab } from './copy/screen-routes.js';
+
+// Each screen's code is fetched when it is first opened (TSK-687).
+const FleetView = lazyScreen(() => import('./views/FleetView.js'), 'FleetView');
+const AgentWorkbench = lazyScreen(() => import('./views/AgentWorkbench.js'), 'AgentWorkbench');
+const ApprovalsView = lazyScreen(() => import('./views/ApprovalsView.js'), 'ApprovalsView');
+const FinOpsView = lazyScreen(() => import('./views/FinOpsView.js'), 'FinOpsView');
+const LedgerView = lazyScreen(() => import('./views/LedgerView.js'), 'LedgerView');
+const TriageView = lazyScreen(() => import('./views/TriageView.js'), 'TriageView');
+const StudioView = lazyScreen(() => import('./views/StudioView.js'), 'StudioView');
+const CredentialsView = lazyScreen(() => import('./views/CredentialsView.js'), 'CredentialsView');
+const SkillsView = lazyScreen(() => import('./views/SkillsView.js'), 'SkillsView');
+const SystemsView = lazyScreen(() => import('./views/SystemsView.js'), 'SystemsView');
+const ManagerGreeting = lazyScreen(() => import('./views/ManagerGreeting.js'), 'ManagerGreeting');
+const GetStartedView = lazyScreen(() => import('./views/GetStartedView.js'), 'GetStartedView');
+const PeopleScreen = lazyScreen(() => import('./views/PeopleScreen.js'), 'PeopleScreen');
+const SecurityScreen = lazyScreen(() => import('./views/SecurityScreen.js'), 'SecurityScreen');
+const ExecutiveOfficeView = lazyScreen(() => import('./views/ExecutiveOfficeView.js'), 'ExecutiveOfficeView');
+const SubscriptionsView = lazyScreen(() => import('./views/SubscriptionsView.js'), 'SubscriptionsView');
+const ProfileView = lazyScreen(() => import('./views/ProfileView.js'), 'ProfileView');
+const ChannelsView = lazyScreen(() => import('./views/ChannelsView.js'), 'ChannelsView');
+const DrainModal = lazyScreen(() => import('./components/DrainModal.js'), 'DrainModal');
+const UpdateDrawer = lazyScreen(() => import('./components/UpdateDrawer.js'), 'UpdateDrawer');
+const OverworldLens = lazyScreen(() => import('./lens/OverworldLens.js'), 'OverworldLens');
 
 /** Deep link, e.g. from the OAuth consent page: `/?view=security&tab=api-keys`, `/?view=credentials&agent=<id>`. Old ids still work. */
 function initialLocation(): { screen: MenuScreenId; tab?: ScreenTab; agentId?: string; agentPage?: true } {
@@ -331,6 +334,7 @@ const MainLayout: React.FC = () => {
 
         <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72 lg:pr-80' : ''}`}>
           {fleetLoadError ? <ErrorBanner className="mb-4" error={failed('load the agents', fleetLoadError)} /> : null}
+          <LazyArea key={currentScreen}>
           {currentScreen === 'get-started' && !isAdmin && (
             <NoPageAccess role="admin" what="Setting up the factory is an admin's job. Everything you can use is in the menu." />
           )}
@@ -487,9 +491,11 @@ const MainLayout: React.FC = () => {
               <NoPageAccess role="admin" />
             )
           )}
+          </LazyArea>
         </main>
       </div>
 
+      {isUpdateDrawerOpen && <LazyArea quiet>
       <UpdateDrawer
         isOpen={isUpdateDrawerOpen}
         onClose={() => setIsUpdateDrawerOpen(false)}
@@ -500,8 +506,10 @@ const MainLayout: React.FC = () => {
         }}
         onCheckUpdate={handleCheckUpdate}
       />
+      </LazyArea>}
 
       {selectedAgentForUpdate && (
+        <LazyArea quiet>
         <DrainModal
           agent={selectedAgentForUpdate}
           isOpen={Boolean(selectedAgentForUpdate)}
@@ -510,9 +518,11 @@ const MainLayout: React.FC = () => {
             loadData();
           }}
         />
+        </LazyArea>
       )}
 
       {welcomeVisible(showWelcome, currentScreen) && (
+        <LazyArea quiet>
         <ManagerGreeting
           whoami={whoami}
           names={agentNames}
@@ -526,6 +536,7 @@ const MainLayout: React.FC = () => {
           onSkip={closeWelcome}
           onDone={closeWelcome}
         />
+        </LazyArea>
       )}
 
       {showSetupTour && (
@@ -573,7 +584,7 @@ export const App: React.FC = () => {
   return (
     <ThemeProvider>
       <CloudflareAuthProvider>
-        {isOverworldPath() ? <OverworldLens /> : <Gate />}
+        <LazyArea>{isOverworldPath() ? <OverworldLens /> : <Gate />}</LazyArea>
       </CloudflareAuthProvider>
     </ThemeProvider>
   );

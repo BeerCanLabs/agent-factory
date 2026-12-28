@@ -515,9 +515,12 @@ describe('Fail-closed webhook signature verification e2e (S15, AC1 & AC2)', () =
 
     it('valid deliveries succeed across HMAC headers, legacy secret, and path aliases', async () => {
       state.providers = [envProvider({ SECURED_HOOK_SECRET: GENERIC_SECRET })];
-      const payloadObj = { trigger: 'alert', code: 200 };
-      const raw = JSON.stringify(payloadObj);
-      const hmacHex = createHmac('sha256', GENERIC_SECRET).update(raw).digest('hex');
+      // Each one is its own delivery: the same signed body again would be a repeat (GAP-526).
+      const signed = (code: number) => {
+        const raw = JSON.stringify({ trigger: 'alert', code });
+        return { raw, hmacHex: createHmac('sha256', GENERIC_SECRET).update(raw).digest('hex') };
+      };
+      let { raw, hmacHex } = signed(200);
 
       // 1. Valid X-Hub-Signature-256 (sha256=<hex>)
       const rHubSig = await postWebhook(port, '/api/v1/hooks/secured-agent', raw, {
@@ -526,12 +529,14 @@ describe('Fail-closed webhook signature verification e2e (S15, AC1 & AC2)', () =
       assert.equal(rHubSig.status, 202);
       assert.equal((rHubSig.body as { actor: string }).actor, 'webhook:secured-agent');
 
+      ({ raw, hmacHex } = signed(201));
       // 2. Valid X-Factory-Signature (sha256=<hex>)
       const rFactorySig = await postWebhook(port, '/api/v1/hooks/secured-agent', raw, {
         'x-factory-signature': `sha256=${hmacHex}`,
       });
       assert.equal(rFactorySig.status, 202);
 
+      ({ raw, hmacHex } = signed(202));
       // 3. Valid X-Factory-Signature (bare <hex>)
       const rBareHex = await postWebhook(port, '/api/v1/hooks/secured-agent', raw, {
         'x-factory-signature': hmacHex,
@@ -544,6 +549,7 @@ describe('Fail-closed webhook signature verification e2e (S15, AC1 & AC2)', () =
       });
       assert.equal(rLegacySecret.status, 202);
 
+      ({ raw, hmacHex } = signed(203));
       // 5. Short path alias (/hooks/:id) with valid signature
       const rShortPath = await postWebhook(port, '/hooks/secured-agent', raw, {
         'x-hub-signature-256': `sha256=${hmacHex}`,

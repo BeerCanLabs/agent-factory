@@ -10,7 +10,7 @@
  */
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import type { Role } from '@beercanlabs/factory-auth';
+import type { Principal, Role } from '@beercanlabs/factory-auth';
 import { authorize, authorizeIngress, PrincipalStoreUnavailableError, type AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { DEFAULT_TIMEZONE, cronIssue, isTimeZone, scheduleSurfaceOf, type ScheduledAction, type ScheduleRequester, type ScheduleSurface } from '@beercanlabs/factory-timekeeper';
@@ -19,6 +19,7 @@ import { preferredDmForActor } from './dm-surfaces.js';
 import { createRun, isTerminal, SYSTEM, type Run } from '@beercanlabs/factory-property-manager';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 import { explicitOwnerOf, ownersOf } from './config-store.js';
+import { scheduleView } from './run-view.js';
 
 function tokenRolesFromEnv(tokenName: string): Role[] | undefined {
   if (tokenName === 'admin') return ['admin'];
@@ -33,7 +34,7 @@ function tokenRolesFromEnv(tokenName: string): Role[] | undefined {
 /** Who is calling the schedules API: a live run (acting for its own agent only) or a verified principal. */
 export type ScheduleCaller =
   | { kind: 'run'; actor: string; agentId: string; runId: string }
-  | { kind: 'principal'; actor: string; operator: boolean; required: Role };
+  | { kind: 'principal'; actor: string; operator: boolean; required: Role; principal: Principal };
 
 function bearer(req: http.IncomingMessage): string | undefined {
   const h = req.headers.authorization;
@@ -61,8 +62,11 @@ export async function authenticateOperatorOrRun(
   const principal = await requirePrivilege(req, res, state, 'schedules.read');
   if (!principal) return null;
   const write = authorize({ principal, privilege: 'schedules.write' });
-  return { kind: 'principal', actor: principal.actor, operator: write.allowed, required: write.allowed ? 'operator' : write.required };
+  return { kind: 'principal', principal, actor: principal.actor, operator: write.allowed, required: write.allowed ? 'operator' : write.required };
 }
+
+/** GAP-521: a run sees its own agent's schedules whole; a person sees a prompt only when it is theirs to read. */
+const shown = (state: FactoryState, caller: ScheduleCaller, s: ScheduledAction) => (caller.kind === 'run' ? s : scheduleView(state, caller.principal, s));
 
 /** Creating or deleting on behalf of the fleet needs the operator role; a run acts for itself. */
 function canWrite(caller: ScheduleCaller, res: http.ServerResponse): boolean {
@@ -562,7 +566,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const agentId = caller.kind === 'run' ? caller.agentId : url.searchParams.get('agent') || undefined;
     const listed = store?.list(agentId ? { agentId } : undefined) ?? [];
-    json(res, 200, { schedules: listed.map((x) => ({ ...x, surface: scheduleSurfaceOf(x) })) });
+    json(res, 200, { schedules: listed.map((x) => shown(state, caller, { ...x, surface: scheduleSurfaceOf(x) })) });
     return true;
   }
 
@@ -680,7 +684,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
     }
     store.save(schedule);
     ledgerSchedule(state, caller, 'SCHEDULE_CREATED', schedule);
-    json(res, 200, { ok: true, schedule });
+    json(res, 200, { ok: true, schedule: shown(state, caller, schedule) });
     return true;
   }
 
@@ -809,7 +813,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
     }
     store.save(updated);
     ledgerSchedule(state, caller, 'SCHEDULE_UPDATED', updated);
-    json(res, 200, { ok: true, schedule: updated });
+    json(res, 200, { ok: true, schedule: shown(state, caller, updated) });
     return true;
   }
 

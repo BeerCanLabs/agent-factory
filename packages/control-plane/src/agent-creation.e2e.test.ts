@@ -74,6 +74,7 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
       spend: new SpendTracker(),
       resolveCommit: async () => SHA,
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       idleMs: 0,
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),

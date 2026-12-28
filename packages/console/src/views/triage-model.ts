@@ -25,6 +25,8 @@ export type WatchdogSummary = {
   inError: string[];
   /** Stopped by an operator (or by someone an older factory does not name), sorted. Not a watchdog count. */
   operatorPaused: string[];
+  /** Stopped by the factory because this month's spend could not be read back (`recovery`). */
+  spendUnknown: string[];
   label: string;
 };
 
@@ -40,12 +42,14 @@ export function watchdogSummary(
   incidents: TriageIncident[],
   opts: { now?: number; loadFailed?: boolean } = {},
 ): WatchdogSummary {
-  const empty = { quarantined: [], crashLooping: [], recentFailures: [], inError: [], operatorPaused: [] };
+  const empty = { quarantined: [], crashLooping: [], recentFailures: [], inError: [], operatorPaused: [], spendUnknown: [] };
   if (opts.loadFailed) return { tone: 'unknown', ...empty, label: 'Unknown: could not load' };
   const now = opts.now ?? Date.now();
   const quarantined = agents.filter((a) => stopped(a) && a.pausedBy === 'watchdog').map((a) => a.id);
-  const operatorPaused = agents.filter((a) => stopped(a) && a.pausedBy !== 'watchdog').map((a) => a.id);
-  const stoppedIds = new Set([...quarantined, ...operatorPaused]);
+  const operatorPaused = agents.filter((a) => stopped(a) && a.pausedBy !== 'watchdog' && a.pausedBy !== 'recovery').map((a) => a.id);
+  // R1/LG3: stopped by the factory until someone checks what the agent has spent this month.
+  const spendUnknown = agents.filter((a) => stopped(a) && a.pausedBy === 'recovery').map((a) => a.id);
+  const stoppedIds = new Set([...quarantined, ...operatorPaused, ...spendUnknown]);
   const failures = new Map<string, number>();
   for (const i of incidents) {
     const at = Date.parse(i.timestamp);
@@ -57,17 +61,18 @@ export function watchdogSummary(
   const inError = agents.filter((a) => a.state === 'ERROR' && !looping.has(a.id)).map((a) => a.id);
   const errorIds = new Set(inError);
   const recentFailures = [...failures.keys()].filter((id) => !looping.has(id) && !errorIds.has(id));
-  const s = { quarantined: quarantined.sort(), crashLooping: [...looping].sort(), recentFailures: recentFailures.sort(), inError: inError.sort(), operatorPaused: operatorPaused.sort() };
+  const s = { quarantined: quarantined.sort(), crashLooping: [...looping].sort(), recentFailures: recentFailures.sort(), inError: inError.sort(), operatorPaused: operatorPaused.sort(), spendUnknown: spendUnknown.sort() };
   const extra = [
     ...(s.recentFailures.length ? [`${s.recentFailures.length} with recent failures`] : []),
     ...(s.operatorPaused.length ? [`${s.operatorPaused.length} paused by an operator`] : []),
   ];
-  if (s.quarantined.length + s.crashLooping.length + s.inError.length === 0) {
+  if (s.quarantined.length + s.crashLooping.length + s.inError.length + s.spendUnknown.length === 0) {
     return { tone: 'normal', ...s, label: `Normal (${['0 stopped for crashing', ...extra].join(', ')})` };
   }
   const parts = [`${s.quarantined.length} stopped for crashing`];
   if (s.crashLooping.length) parts.push(`${s.crashLooping.length} crash-looping`);
   if (s.inError.length) parts.push(`${s.inError.length} in error`);
+  if (s.spendUnknown.length) parts.push(`${s.spendUnknown.length} stopped until their spending is checked`);
   parts.push(...extra);
   return { tone: 'attention', ...s, label: parts.join(', ') };
 }

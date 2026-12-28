@@ -403,7 +403,9 @@ describe('GAP-061 schedules are scoped to the calling agent', { concurrency: fal
       requestedBy: { kind: 'identity', provider: 'discord', id: '123456' },
     });
     assert.equal(postRes.status, 200);
-    assert.deepEqual(postRes.body.schedule.requestedBy, { kind: 'identity', provider: 'discord', id: '123456' });
+    // GAP-521: once it is someone else's schedule, the operator who made it no longer reads whose it is or what it asks.
+    assert.deepEqual([postRes.body.schedule.contentHidden, postRes.body.schedule.requestedBy, postRes.body.schedule.prompt], [true, undefined, undefined]);
+    assert.deepEqual(state.schedules!.get(postRes.body.schedule.id)?.requestedBy, { kind: 'identity', provider: 'discord', id: '123456' });
 
     // 2. A run's requestedBy is always determined by the factory, ignoring what the body requested
     const { token: finleyToken } = await liveRun('finley');
@@ -422,11 +424,7 @@ describe('GAP-061 schedules are scoped to the calling agent', { concurrency: fal
       requestedBy: { kind: 'identity', provider: 'discord', id: '470400107028938752' },
     });
     assert.equal(patchRes.status, 200);
-    assert.deepEqual(patchRes.body.schedule.requestedBy, {
-      kind: 'identity',
-      provider: 'discord',
-      id: '470400107028938752',
-    });
+    assert.equal(patchRes.body.schedule.contentHidden, true);
     assert.deepEqual(state.schedules!.get(legacy.id)?.requestedBy, {
       kind: 'identity',
       provider: 'discord',

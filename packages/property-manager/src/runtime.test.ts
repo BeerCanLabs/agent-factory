@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
+import { openMind } from '@beercanlabs/factory-hydrate';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentRecord } from './lifecycle.js';
@@ -84,15 +85,19 @@ describe('AM3 the local runtime writes a notebook back only after reading it', (
 
   it('AM3 a failed read fails the start, and a later stop writes nothing', async () => {
     const { root } = setup();
-    // An object store whose CLI cannot run.
-    const path = process.env.PATH;
-    process.env.PATH = join(root, 'none');
+    // An object store that is not there.
+    const saved = { endpoint: process.env.GCS_API_ENDPOINT, token: process.env.GOOGLE_OAUTH_ACCESS_TOKEN };
+    process.env.GCS_API_ENDPOINT = 'http://127.0.0.1:9';
+    process.env.GOOGLE_OAUTH_ACCESS_TOKEN = 't';
     try {
-      const rt = memoryRuntime({ store: { root: '', uri: 's3://bucket' }, ephemeralRoot: join(root, 'work') });
+      const rt = memoryRuntime({ store: { root: '', uri: 'gs://bucket' }, ephemeralRoot: join(root, 'work') });
       await assert.rejects(rt.start(agent, {}, { runId: 'r', runEnv: {} }), /mind_unavailable/);
       await rt.stop(agent);
     } finally {
-      process.env.PATH = path;
+      for (const [k, v] of [['GCS_API_ENDPOINT', saved.endpoint], ['GOOGLE_OAUTH_ACCESS_TOKEN', saved.token]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -104,11 +109,13 @@ describe('AM3 the local runtime writes a notebook back only after reading it', (
       await rt.start(agent, {}, { runId: 'r', runEnv: { FACTORY_MEMORY: 'false' } });
       assert.equal(existsSync(join(root, 'work', 'local', 'note.md')), false);
       await rt.stop(agent);
-      assert.equal(readFileSync(join(store, 'local', 'note.md'), 'utf8'), 'kept');
+      assert.deepEqual(readdirSync(join(store, 'local')), ['note.md']);
       await rt.start(agent, {}, { runId: 'r2', runEnv: {} });
       writeFileSync(join(root, 'work', 'local', 'note.md'), 'changed');
       await rt.stop(agent);
-      assert.equal(readFileSync(join(store, 'local', 'note.md'), 'utf8'), 'changed');
+      const next = mkdtempSync(join(tmpdir(), 'next-'));
+      await openMind({ root: store }, 'local', next);
+      assert.equal(readFileSync(join(next, 'note.md'), 'utf8'), 'changed');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

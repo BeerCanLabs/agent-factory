@@ -13,7 +13,7 @@
 import { isHouseStaff } from './house-staff.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
-import { SEMVER, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
+import { SEMVER, addonRoute, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
 import {
   GrantStoreError,
   GrantStoreUnavailableError,
@@ -52,6 +52,7 @@ import {
   actorIsAdmin,
   catalogEntryOf,
   checkPersonalByomModelsForAgent,
+  defaultModelOf,
   detachDisallowedPersonalModelsOnAgent,
   json,
   readJson,
@@ -694,6 +695,12 @@ export type NewConfiguredAgent = {
 };
 export type Created = { status: number; body: Record<string, unknown>; record?: AgentRecord; mintedGrantId?: string };
 
+/** M2: an agent that names no model, on a factory with no default. */
+export const NO_DEFAULT_MODEL = {
+  error: 'no_default_model',
+  message: 'This factory has no default model. An admin sets one on the AI models page, or name a model for this agent.',
+};
+
 /** Creates an agent from a configuration (CF6): the one place that does it, for `POST /agents` and for an import (CF3). */
 export async function createFromConfiguration(
   state: FactoryState,
@@ -840,7 +847,9 @@ export async function createFromConfiguration(
       }
     }
   }
-  const model = typeof spec.model === 'string' && spec.model ? spec.model : (state.defaultModel ?? 'gemini-2.0-flash');
+  // M2: the default is what an admin set, never a name in code.
+  const model = typeof spec.model === 'string' && spec.model ? spec.model : defaultModelOf(state);
+  if (!model) return { status: 409, body: NO_DEFAULT_MODEL };
   const modelEntry = catalogEntryOf(state, model);
   // M6(2): a new agent holds no model access approval, so it never starts on a restricted model.
   if (modelEntry?.restricted) {
@@ -1450,6 +1459,8 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     ...(agent.egress?.routes ?? []),
     ...Object.values(agent.skillRoutes ?? {}).flat(),
     ...(state.policies.get(agentId)?.routes ?? []),
+    // §6.20 AS6: an add-on it is granted must be declared by one of its skills from now on.
+    ...Object.keys(state.policies.get(agentId)?.addons ?? {}).map(addonRoute),
   ]);
   const coveredRoutes = new Set<string>(['models', 'discord']);
   for (const s of validatedSkills) {
@@ -1517,6 +1528,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
       state.policies.set(agentId, {
         ...existingPolicy,
         routes: existingPolicy.routes.filter((r) => !uncoveredSet.has(r)),
+        ...(existingPolicy.addons ? { addons: Object.fromEntries(Object.entries(existingPolicy.addons).filter(([name]) => !uncoveredSet.has(addonRoute(name)))) } : {}),
       });
     }
   }

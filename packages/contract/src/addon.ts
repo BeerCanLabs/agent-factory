@@ -31,6 +31,99 @@ export function isAddonFactoryEnv(key: string): boolean {
   return ADDON_FACTORY_ENV.includes(key) || PROXY_ENV.test(key);
 }
 
+/**
+ * §6.20 AS6: an agent's calls to an add-on. The gatekeeper-egress route is `addon:<name>`; it is granted in the agent's
+ * policy under `addons`, never in `routes`, and never as a host.
+ */
+const ADDON_ROUTE_PREFIX = 'addon:';
+
+export function addonRoute(name: string): string {
+  return `${ADDON_ROUTE_PREFIX}${name}`;
+}
+
+/** The add-on a route id names, or undefined when it is not an add-on's route. */
+export function addonOfRoute(route: string): string | undefined {
+  if (!route.startsWith(ADDON_ROUTE_PREFIX)) return undefined;
+  const name = route.slice(ADDON_ROUTE_PREFIX.length);
+  return addonNameIssue(name) ? undefined : name;
+}
+
+/** The private name the landing zones give an add-on: `factory-addon-<name>`, alone or in the factory's namespace. */
+export const ADDON_HOST_PREFIX = 'factory-addon-';
+
+/** E1, AS6: whether a host (or a `*.` pattern) is an add-on's own address, which only the `/addons/` route may reach. */
+export function isAddonHost(host: string): boolean {
+  return host.trim().toLowerCase().replace(/^\*\./, '').startsWith(ADDON_HOST_PREFIX);
+}
+
+export const ADDON_ACTION_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
+/** `/`, or segments that are plain text or one whole `{name}`. No wildcard, query, encoding or partial template. */
+const ADDON_ACTION_PATH = /^\/(?:(?:[A-Za-z0-9._~-]+|\{[A-Za-z0-9_]+\})(?:\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z0-9_]+\}))*)?$/;
+
+/** One thing an agent may do at an add-on. A grant must say whether a person approves it first (E9). */
+export type AddonAction = { method: string; path: string; hold: boolean };
+export type AddonGrants = Record<string, { actions: AddonAction[] }>;
+
+/** Why a method and path cannot be an add-on action, or undefined. */
+export function addonActionIssue(method: unknown, path: unknown): string | undefined {
+  if (typeof method !== 'string' || !(ADDON_ACTION_METHODS as readonly string[]).includes(method)) return `method must be one of ${ADDON_ACTION_METHODS.join(', ')}`;
+  if (typeof path !== 'string' || path.length > 512 || !ADDON_ACTION_PATH.test(path)) return 'path must be a path inside the add-on whose segments are plain text or {name}; there is no wildcard';
+  if (path.split('/').some((s) => s === '.' || s === '..')) return 'path must not hold . or .. segments';
+  return undefined;
+}
+
+/** Two actions are the same when only the names inside `{}` differ. */
+export function addonActionKey(a: { method: string; path: string }): string {
+  return `${a.method} ${a.path.replace(/\{[^}]*\}/g, '{}')}`;
+}
+
+/** The base address an agent is given for an add-on it may call. */
+export function addonUrlVariable(name: string): string {
+  return `FACTORY_ADDON_${name.toUpperCase().replace(/-/g, '_')}_URL`;
+}
+
+/** What a cartridge declares it needs at add-ons (E8). A declaration only: an admin grants it in the agent's policy. */
+export const addonDeclarationSchema = z
+  .record(
+    z.string(),
+    z.object({ actions: z.array(z.object({ method: z.string(), path: z.string(), hold: z.boolean().default(false) }).strict()).min(1).max(200) }).strict(),
+  )
+  .superRefine((addons, ctx) => {
+    for (const [name, a] of Object.entries(addons)) {
+      const bad = addonNameIssue(name);
+      if (bad) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [name], message: bad });
+      a.actions.forEach((x, i) => {
+        const why = addonActionIssue(x.method, x.path);
+        if (why) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [name, 'actions', i], message: why });
+      });
+    }
+  });
+
+/** Checks the `addons` field of a policy. Returns why it is refused, or undefined. */
+export function addonGrantsIssue(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'addons must be an object keyed by add-on name';
+  for (const [name, g] of Object.entries(raw as Record<string, unknown>)) {
+    const at = `addons.${name.slice(0, 40)}`;
+    const bad = addonNameIssue(name);
+    if (bad) return `${at}: ${bad}`;
+    if (!g || typeof g !== 'object' || Array.isArray(g) || Object.keys(g).some((k) => k !== 'actions')) return `${at} must be { actions: [...] }`;
+    const { actions } = g as { actions?: unknown };
+    if (!Array.isArray(actions) || !actions.length || actions.length > 200) return `${at}.actions must list 1 to 200 actions`;
+    const seen = new Set<string>();
+    for (const [i, a] of actions.entries()) {
+      if (!a || typeof a !== 'object' || Array.isArray(a) || Object.keys(a).some((k) => !['method', 'path', 'hold'].includes(k))) return `${at}.actions[${i}] must be { method, path, hold }`;
+      const { method, path, hold } = a as Record<string, unknown>;
+      const why = addonActionIssue(method, path);
+      if (why) return `${at}.actions[${i}]: ${why}`;
+      if (typeof hold !== 'boolean') return `${at}.actions[${i}].hold is required: true (a person approves it first) or false (E9)`;
+      const key = addonActionKey({ method: method as string, path: path as string });
+      if (seen.has(key)) return `${at}.actions[${i}] is listed twice`;
+      seen.add(key);
+    }
+  }
+  return undefined;
+}
+
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|APIKEY|CREDENTIAL|ACCESS_KEY|(?:^|_)KEY(?:$|_))/i;
 /** A URL with a user and password in it (`scheme://user:pass@host`). */

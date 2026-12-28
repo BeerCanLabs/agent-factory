@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, SYSTEM_SERVICE_IDS, HOUSE_STAFF_IDS, isHouseStaffId } from './catalog.js';
+import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, SYSTEM_SERVICE_IDS, HOUSE_STAFF_IDS, isHouseStaffId, egressOf, skillRoutesOf } from './catalog.js';
 
 const agentsRoot = fileURLToPath(new URL('../../../agents', import.meta.url));
 
@@ -144,5 +144,15 @@ describe('loadCatalog', () => {
     } finally {
       rmSync(dir, { recursive: true });
     }
+  });
+});
+
+describe('egressOf add-ons (§6.20 AS6, GAP-540)', () => {
+  it('keeps a well formed declaration; one that is not declares nothing', () => {
+    const actions = [{ method: 'GET', path: '/api/products', hold: false }];
+    assert.deepEqual(egressOf({ egress: { addons: { fleet: { actions } } } }), { egress: { routes: [], hosts: [], addons: { fleet: { actions } } } });
+    assert.deepEqual(egressOf({ egress: { routes: ['github'], addons: { fleet: { actions: [{ method: 'GET', path: '/*' }] } } } }), { egress: { routes: ['github'], hosts: [] } });
+    assert.deepEqual(egressOf({ egress: { addons: {} } }), {});
+    assert.deepEqual(skillRoutesOf({ skills: [{ id: 'notes', routes: ['addon:fleet', 'https://x'] }] }).skillRoutes?.notes, ['addon:fleet']);
   });
 });

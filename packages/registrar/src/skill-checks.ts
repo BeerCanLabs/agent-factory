@@ -6,20 +6,22 @@
  * pass or a list of short failures; `skills.ts` starts a check when a version is registered (or an admin re-runs it)
  * and records the outcome with `recordSkillChecks`.
  *
- * The check itself is one script, `SKILL_CHECK_SCRIPT` (Python 3.11+, standard library only), run in the skill's
- * folder. It refuses:
+ * The check is two scripts (Python 3.11+, standard library only). `SKILL_CHECK_SCRIPT` reads the skill's folder and never
+ * runs it; `SKILL_TEST_SCRIPT` runs the skill's tests and dry run, only after the first has passed, and in a build service
+ * only in the test stage, which holds no credential (§6.8 L3). Together they refuse:
  *   - committed secrets (the patterns of `scripts/secret-scan.sh`, K1, S1);
  *   - provider SDK imports or dependencies (boto3, botocore, anthropic, openai, xai, google cloud and model SDKs; E1, E5);
  *   - hard-coded external hosts or URLs in code (skills reach routes through `*_BASE_URL` / `FACTORY_URL`, E1); docs,
  *     docstrings and tests may hold example URLs;
  *   - a `skill.yaml` at that commit that differs from the registered manifest;
  *   - an unsupported language, and failing or missing tests (python: `python -m unittest discover`, plus `pytest` when
- *     a pytest configuration exists).
+ *     a pytest configuration exists);
+ *   - a `smoke` with `dryRun: true` whose action does not pass as a dry run.
  *
  * Checkers:
- *   - `codeBuildSkillChecker` (control-plane aws/skill-checker.ts): the `factory-skill-checker` CodeBuild project
- *     (landing-zones/aws/codebuild.tf), which embeds this same script; a test keeps the two identical.
- *   - `localSkillChecker`: clones and runs the script on this machine (needs git and python3). Development only: it
+ *   - `codeBuildSkillChecker` (control-plane aws/skill-checker.ts): the `factory-skill-checker` and `factory-skill-tester` CodeBuild projects
+ *     (landing-zones/aws/codebuild.tf), which embed these same scripts; a test keeps them identical.
+ *   - `localSkillChecker`: clones and runs both scripts on this machine (needs git and python3). Development only: it
  *     refuses to start in a deployed factory.
  *   - `fakeSkillChecker`: for tests.
  * Selection (`skillCheckerFromEnv`, in packages/control-plane/src/skills.ts: it loads the Landlord's CodeBuild checker, which
@@ -49,8 +51,16 @@ export interface SkillChecker {
   readonly supportsPackages?: boolean;
   /** Starts a check and returns its run id. Throws when the run cannot be started. */
   start(req: SkillCheckRequest): Promise<string>;
-  /** Resolves when the run ends. A run that ended without a result resolves as a failure that says why. */
-  result(runId: string): Promise<SkillCheckOutcome>;
+  /**
+   * Resolves when the run ends. A run that ended without a result resolves as a failure that says why. `manifest` is the
+   * version's registered manifest, which a checker with a separate test stage passes on to it.
+   */
+  result(runId: string, manifest?: SkillManifest): Promise<SkillCheckOutcome>;
+  /**
+   * Runs an unregistered package's tests and dry run in the test stage (SK1), and returns a run id for `result`. The
+   * caller has already checked the package without running it. Absent: this checker has no test stage for it.
+   */
+  dryRun?(pkg: { buffer: Buffer; manifest: SkillManifest }): Promise<string>;
 }
 
 const MAX_FAILURES = 50;
@@ -96,6 +106,60 @@ export function skillCheckEnv(req: SkillCheckRequest): Record<string, string> {
   };
 }
 
+/** What a build service provides for the two stages of a skill check (SK1). */
+export type SkillCheckStages = {
+  name: string;
+  supportsPackages: boolean;
+  /** Where the stages pass files. The test stage gets a link to its own source, never access to the store. */
+  handoff(): { folder(kind: 'skills'): string; readUrl(key: string): Promise<string>; put(key: string, body: Buffer): Promise<void> };
+  /** Starts the build that fetches the skill into `folder` and reads it without running it. */
+  startRead(req: SkillCheckRequest, folder: string): Promise<string>;
+  /** Starts the build that runs the skill, with no credential. */
+  startTest(manifest: SkillManifest, sourceUrl: string): Promise<string>;
+  /** Follows a build until it ends. */
+  outcome(stage: 'read' | 'test', buildId: string): Promise<SkillCheckOutcome>;
+};
+
+/**
+ * SK1: a skill check as two builds. The verdict is put together here, from a build that ran none of the skill and, only
+ * when that one passed, the build that ran its tests: nothing the skill's code writes can undo what the first one found.
+ *
+ * A run id is `<stage>|<build>|<folder>`, so a restarted control plane can follow a run.
+ */
+export function stagedSkillChecker(stages: SkillCheckStages): SkillChecker {
+  return {
+    name: stages.name,
+    supportsPackages: stages.supportsPackages,
+    async start(req) {
+      const folder = stages.handoff().folder('skills');
+      return `read|${await stages.startRead(req, folder)}|${folder}`;
+    },
+    async dryRun({ buffer, manifest }) {
+      const handoff = stages.handoff();
+      const folder = handoff.folder('skills');
+      await handoff.put(`${folder}/source.tar.gz`, buffer);
+      return `test|${await stages.startTest(manifest, await handoff.readUrl(`${folder}/source.tar.gz`))}|${folder}`;
+    },
+    async result(id, manifest) {
+      const [stage, build, folder] = id.split('|');
+      if ((stage !== 'read' && stage !== 'test') || !build || !folder) {
+        return { passed: false, failures: ['checks: this run was started by an earlier version of the factory; re-run the checks'] };
+      }
+      if (stage === 'test') return stages.outcome('test', build);
+      const read = await stages.outcome('read', build);
+      if (!read.passed) return read;
+      if (!manifest) return { passed: false, failures: ['checks: the registered manifest is missing; re-run the checks'] };
+      let test: string;
+      try {
+        test = await stages.startTest(manifest, await stages.handoff().readUrl(`${folder}/source.tar.gz`));
+      } catch (err) {
+        return { passed: false, failures: [cleanFailure(`checks: the test stage could not be started: ${err instanceof Error ? err.message : String(err)}`)] };
+      }
+      return stages.outcome('test', test);
+    },
+  };
+}
+
 /** For tests: every check ends with `outcome(req)` (default: pass). `requests` records what was started. */
 export function fakeSkillChecker(
   outcome: (req: SkillCheckRequest) => SkillCheckOutcome | Promise<SkillCheckOutcome> = () => ({ passed: true, failures: [] }),
@@ -104,14 +168,22 @@ export function fakeSkillChecker(
   const runs = new Map<string, Promise<SkillCheckOutcome>>();
   const requests: Array<SkillCheckRequest & { runId: string }> = [];
   let n = 0;
-  const checker: SkillChecker & { requests: typeof requests } = {
+  const dryRuns: Array<{ manifest: SkillManifest; runId: string }> = [];
+  const checker: SkillChecker & { requests: typeof requests; dryRuns: typeof dryRuns } = {
     name: 'fake',
+    dryRuns,
     supportsPackages: opts.supportsPackages ?? true,
     requests,
     async start(req) {
       const runId = `fake-${++n}`;
       requests.push({ ...req, runId });
       runs.set(runId, Promise.resolve().then(() => outcome(req)));
+      return runId;
+    },
+    async dryRun({ manifest }) {
+      const runId = `fake-${++n}`;
+      dryRuns.push({ manifest, runId });
+      runs.set(runId, Promise.resolve().then(() => outcome({ id: manifest.id, version: manifest.version, repo: '', path: '.', commit: '', manifest })));
       return runId;
     },
     async result(runId) {
@@ -124,7 +196,7 @@ export function fakeSkillChecker(
 }
 
 /**
- * Runs the check on this machine: clones the repository, checks out the pinned commit and runs `SKILL_CHECK_SCRIPT` in
+ * Runs the check on this machine: clones the repository, checks out the pinned commit and runs both scripts on
  * the skill's folder. For development only: it runs the skill's tests in the control plane's own environment, so it
  * refuses to start in a deployed factory (SK1, GAP-464): NODE_ENV=production, or any FACTORY_RUNTIME or
  * FACTORY_DEPLOY_PROVIDER. Runs live in memory, so a restart loses them (re-run the checks).
@@ -139,6 +211,39 @@ export function localSkillChecker(opts: { python?: string; git?: string; timeout
   const git = opts.git ?? 'git';
   const timeout = opts.timeoutMs ?? 10 * 60_000;
   let n = 0;
+
+  async function runScript(work: string, name: string, text: string, args: string[], env: Record<string, string>): Promise<SkillCheckOutcome> {
+    const script = join(work, `${name}.py`);
+    const out = join(work, `${name}.json`);
+    writeFileSync(script, text, 'utf8');
+    try {
+      await execFileAsync(python, [script, ...args, '--out', out], { env, timeout, maxBuffer: 16 * 1024 * 1024 });
+    } catch (err) {
+      return { passed: false, failures: [`checks: the check script did not run (${python}: ${cleanFailure(err instanceof Error ? err.message : String(err)).slice(0, 120)})`] };
+    }
+    let result: string | undefined;
+    try {
+      result = readFileSync(out, 'utf8');
+    } catch {
+      result = undefined;
+    }
+    return parseSkillCheckResult(result);
+  }
+
+  const test = (work: string, dir: string, manifest: SkillManifest, env: Record<string, string>) =>
+    runScript(work, 'skill_test', SKILL_TEST_SCRIPT, ['--dir', dir, '--manifest-b64', manifestB64(manifest), '--work', join(work, 'test')], env);
+
+  async function testPackage(buffer: Buffer, manifest: SkillManifest): Promise<SkillCheckOutcome> {
+    const work = mkdtempSync(join(tmpdir(), 'skill-test-'));
+    try {
+      const dir = join(work, 'package');
+      const extracted = await extractSkillPackage(buffer, dir);
+      if (!extracted.ok) return { passed: false, failures: extracted.issues.map((i) => `package: ${i}`) };
+      return await test(work, dir, manifest, { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
 
   async function check(req: SkillCheckRequest): Promise<SkillCheckOutcome> {
     const work = mkdtempSync(join(tmpdir(), 'skill-check-'));
@@ -169,22 +274,9 @@ export function localSkillChecker(opts: { python?: string; git?: string; timeout
           return { passed: false, failures: [`source: could not fetch ${req.repo} at ${req.commit}`] };
         }
       }
-      const script = join(work, 'skill_check.py');
-      const out = join(work, 'result.json');
-      writeFileSync(script, SKILL_CHECK_SCRIPT, 'utf8');
-      const args = [script, '--dir', join(repoDir, req.path), '--manifest-b64', manifestB64(req.manifest), '--venv', join(work, 'venv'), '--out', out];
-      try {
-        await execFileAsync(python, args, { env, timeout, maxBuffer: 16 * 1024 * 1024 });
-      } catch (err) {
-        return { passed: false, failures: [`checks: the check script did not run (${python}: ${cleanFailure(err instanceof Error ? err.message : String(err)).slice(0, 120)})`] };
-      }
-      let text: string | undefined;
-      try {
-        text = readFileSync(out, 'utf8');
-      } catch {
-        text = undefined;
-      }
-      return parseSkillCheckResult(text);
+      const dir = join(repoDir, req.path);
+      const read = await runScript(work, 'skill_check', SKILL_CHECK_SCRIPT, ['--dir', dir, '--manifest-b64', manifestB64(req.manifest)], env);
+      return read.passed ? await test(work, dir, req.manifest, env) : read;
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
@@ -196,6 +288,11 @@ export function localSkillChecker(opts: { python?: string; git?: string; timeout
     async start(req) {
       const runId = `local-${process.pid}-${Date.now()}-${++n}`;
       runs.set(runId, check(req));
+      return runId;
+    },
+    async dryRun({ buffer, manifest }) {
+      const runId = `local-${process.pid}-${Date.now()}-${++n}`;
+      runs.set(runId, testPackage(buffer, manifest));
       return runId;
     },
     async result(runId) {
@@ -217,8 +314,8 @@ export function localSkillChecker(opts: { python?: string; git?: string; timeout
  * Keep it free of backticks, "$" + "{" and "%" + "{" so it embeds unchanged in this template and in Terraform.
  */
 export const SKILL_CHECK_SCRIPT = String.raw`
-"""Factory checks on one skill version's code (DESIGN_AUTHORITY.md 6.14 SK1)."""
-import argparse, ast, base64, json, os, re, subprocess, sys
+"""Factory checks on one skill version's code, read and never run (DESIGN_AUTHORITY.md 6.14 SK1)."""
+import argparse, ast, base64, json, os, re, sys
 
 SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.tox', '.github'}
 DOC_EXT = {'.md', '.rst', '.txt', '.adoc'}
@@ -452,38 +549,177 @@ def check_entry(root, entry, failures):
     if entry and not any(os.path.isfile(os.path.join(root, c)) for c in [entry, entry.replace('.', '/') + '.py', os.path.join(entry.replace('.', '/'), '__init__.py')]):
         failures.append('build: entry %s is not a file or module in the skill folder' % entry)
 
+def result(failures):
+    shown = failures[:MAX_FAILURES]
+    while True:
+        more = len(failures) - len(shown)
+        items = shown + (['... and %d more (see the check log)' % more] if more else [])
+        out = json.dumps({'passed': not failures, 'failures': items}, separators=(',', ':'))
+        if len(out) <= MAX_RESULT_CHARS or not shown: return out
+        shown = shown[:-1]
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--dir', default='.')
+    ap.add_argument('--manifest-b64', default=os.environ.get('SKILL_MANIFEST_B64', ''))
+    ap.add_argument('--out', default='')
+    args = ap.parse_args()
+    root, failures = os.path.abspath(args.dir), []
+    try: registered = json.loads(base64.b64decode(args.manifest_b64).decode('utf-8')) if args.manifest_b64 else None
+    except Exception: registered = None
+    if not isinstance(registered, dict): failures.append('manifest: the registered manifest was not passed to the check'); registered = {}
+    if not os.path.isdir(root): failures.append('source: the skill folder does not exist at this commit')
+    else:
+        files, language = rel_files(root), str(registered.get('language', ''))
+        check_manifest(root, registered, failures); check_secrets(root, files, failures); check_dependencies(root, files, failures); check_other_hosts(root, files, failures)
+        if language == 'python':
+            check_entry(root, str(registered.get('entry', '')), failures)
+            check_python(root, files, failures)
+        else: failures.append('language: %s is not supported by the factory checks yet (supported: python)' % (language or '(none)'))
+    out = result(failures)
+    for f in failures: print('SKILL CHECK FAILED: ' + f)
+    print('SKILL_CHECK_RESULT=' + out)
+    if args.out:
+        with open(args.out, 'w') as f: f.write(out)
+
+if __name__ == '__main__':
+    main()
+`.replace(/^\n/, '');
+
+/**
+ * The test script: runs the skill's tests, and its smoke action as a dry run when the manifest says `dryRun: true`. Run as
+ * `python3 skill_test.py --dir <skill folder> --manifest-b64 <registered manifest> --out <file> [--user <uid>]`, only after
+ * `SKILL_CHECK_SCRIPT` has passed and only in the test stage. landing-zones/aws/codebuild.tf (`factory-skill-tester`)
+ * embeds exactly this text, under the same rules as the check script.
+ */
+export const SKILL_TEST_SCRIPT = String.raw`
+"""Runs one skill version's tests and dry run (DESIGN_AUTHORITY.md 6.14 SK1), in the test stage only (6.8 L3).
+With --user the skill's code runs as that user: it can neither write this program's result nor read its environment."""
+import argparse, base64, json, os, re, signal, subprocess, sys, tempfile
+
+SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', '.tox', '.github'}
+MAX_FAILURES, MAX_RESULT_CHARS = 20, 1000
+TIMEOUT = 600
+
+def rel_files(root):
+    out = []
+    for base, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files): out.append(os.path.relpath(os.path.join(base, name), root).replace(os.sep, '/'))
+    return out
+
+def read_text(root, rel):
+    try:
+        with open(os.path.join(root, rel), 'rb') as f: data = f.read()
+    except OSError: return None
+    return None if b'\0' in data[:8192] else data.decode('utf-8', errors='replace')
+
 def has_pytest_config(root, files):
     if 'pytest.ini' in files or any(f.split('/')[-1] == 'conftest.py' for f in files): return True
     return any(name in files and marker in (read_text(root, name) or '') for name, marker in (('pyproject.toml', '[tool.pytest.ini_options]'), ('setup.cfg', '[tool:pytest]'), ('tox.ini', '[pytest]')))
 
-def run(cmd, cwd, env=None):
-    p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    sys.stdout.write(p.stdout); return p.returncode, p.stdout
+def owned_by(uid):
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        try:
+            if int(pid) != os.getpid() and os.stat('/proc/' + pid).st_uid == uid: yield int(pid)
+        except OSError: pass
 
-def test_env():
-    env = dict((k, v) for k, v in os.environ.items() if not k.startswith(('AWS_', 'CODEBUILD_', 'ECS_', 'GIT_TOKEN')) and k != 'SKILL_MANIFEST_B64')
-    env.update(PYTHONDONTWRITEBYTECODE='1', NO_COLOR='1', PYTHON_COLORS='0', PIP_DISABLE_PIP_VERSION_CHECK='1')
-    return env
+class Runner:
+    """Starts the skill's code with a small environment, and ends whatever it leaves running."""
+    def __init__(self, uid, home):
+        self.uid = uid
+        self.env = dict((k, v) for k, v in os.environ.items() if k in ('PATH', 'LANG', 'LC_ALL', 'PIP_INDEX_URL', 'SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE', 'HTTPS_PROXY', 'HTTP_PROXY'))
+        self.env.update(HOME=home, TMPDIR=home, PYTHONDONTWRITEBYTECODE='1', NO_COLOR='1', PYTHON_COLORS='0', PIP_DISABLE_PIP_VERSION_CHECK='1')
 
-def run_python_tests(root, files, venv, failures):
-    if sys.version_info < (3, 11): failures.append('tests: Python 3.11 or later is required (the check ran %d.%d)' % sys.version_info[:2]); return
-    reqs, pytest, python, env = [f for f in ('requirements.txt', 'requirements-dev.txt', 'requirements-test.txt') if f in files], has_pytest_config(root, files), sys.executable, test_env()
+    def give(self, path):
+        if self.uid is None: return
+        os.lchown(path, self.uid, self.uid)
+        for base, dirs, files in os.walk(path):
+            for name in dirs + files: os.lchown(os.path.join(base, name), self.uid, self.uid)
+
+    def __call__(self, cmd, cwd, stdin=None, merge=True):
+        who = {} if self.uid is None else dict(user=self.uid, group=self.uid, extra_groups=[])
+        # Output goes to a file, not a pipe: a process the code leaves behind cannot hold the check open.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as given:
+            given.write((stdin or '').encode()); given.seek(0)
+            p = subprocess.Popen(cmd, cwd=cwd, env=self.env, stdin=given, stdout=out, stderr=subprocess.STDOUT if merge else None, start_new_session=True, **who)
+            try: code = p.wait(TIMEOUT)
+            except subprocess.TimeoutExpired: code = -1
+            self.end(p)
+            size = out.seek(0, 2); out.seek(max(0, size - 200000))
+            text = out.read().decode('utf-8', 'replace')
+        sys.stdout.write(text); return code, text
+
+    def end(self, p):
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except OSError: pass
+        if self.uid is not None:
+            for _ in range(20):
+                left = list(owned_by(self.uid))
+                for pid in left:
+                    try: os.kill(pid, signal.SIGKILL)
+                    except OSError: pass
+                if not left: break
+        p.wait()
+
+def prepare(root, files, venv, run, failures):
+    """The interpreter the skill runs in: this one, or a virtual environment with its requirements."""
+    reqs, pytest = [f for f in ('requirements.txt', 'requirements-dev.txt', 'requirements-test.txt') if f in files], has_pytest_config(root, files)
     vendor_dir = os.path.join(root, 'vendor')
-    if os.path.isdir(vendor_dir): env['PYTHONPATH'] = vendor_dir + (os.pathsep + env['PYTHONPATH'] if 'PYTHONPATH' in env else '')
-    if reqs or pytest:
-        import venv as venvlib; venvlib.create(venv, with_pip=True, clear=True); python = os.path.join(venv, 'bin', 'python')
-        for req in reqs:
-            if run([python, '-m', 'pip', 'install', '-q', '-r', req], root, env)[0] != 0: failures.append('build: pip could not install %s' % req); return
-        if pytest and run([python, '-m', 'pip', 'install', '-q', 'pytest'], root, env)[0] != 0: failures.append('build: pip could not install pytest'); return
-    code, out = run([python, '-m', 'unittest', 'discover', '-v'], root, env)
+    if os.path.isdir(vendor_dir): run.env['PYTHONPATH'] = vendor_dir
+    if not (reqs or pytest): return sys.executable, pytest
+    os.makedirs(venv, exist_ok=True); run.give(venv)
+    if run([sys.executable, '-m', 'venv', '--clear', venv], root)[0] != 0: failures.append('build: could not create a virtual environment'); return None, pytest
+    python = os.path.join(venv, 'bin', 'python')
+    for req in reqs:
+        if run([python, '-m', 'pip', 'install', '-q', '-r', req], root)[0] != 0: failures.append('build: pip could not install %s' % req); return None, pytest
+    if pytest and run([python, '-m', 'pip', 'install', '-q', 'pytest'], root)[0] != 0: failures.append('build: pip could not install pytest'); return None, pytest
+    return python, pytest
+
+def run_tests(root, python, pytest, run, failures):
+    code, out = run([python, '-m', 'unittest', 'discover', '-v'], root)
     ran = re.search(r'^Ran (\d+) tests?', out, re.MULTILINE)
     if ran is None or int(ran.group(1)) == 0:
         if not pytest: failures.append('tests: no tests found (unittest discovers test*.py files in importable folders)')
     elif code != 0: failures.append('tests: python -m unittest discover failed (%s)' % summary(out))
     if pytest:
-        code, out = run([python, '-m', 'pytest', '-q', '--ignore=vendor'], root, env)
+        code, out = run([python, '-m', 'pytest', '-q', '--ignore=vendor'], root)
         if code == 5: failures.append('tests: pytest is configured but collected no tests')
         elif code != 0: failures.append('tests: pytest failed (%s)' % summary(out))
+
+HARNESS = r"""
+import importlib.util, json, os, sys, traceback
+given = json.load(sys.stdin); real_out = os.fdopen(os.dup(1), 'w'); os.dup2(2, 1)
+def say(ok, message, detail=''):
+    real_out.write('\n' + json.dumps({'ok': ok, 'message': message, 'detail': str(detail)[-400:]}) + '\n'); real_out.flush(); os._exit(0)
+root, entry = os.getcwd(), given['entry']; sys.path.insert(0, root); module = entry.replace('.', '/')
+path = next((p for p in (entry, module + '.py', module + '/__init__.py') if os.path.isfile(p)), None)
+if path is None: say(False, 'entry %s is not a file or module' % entry)
+try:
+    spec = importlib.util.spec_from_file_location('skill_entry', os.path.join(root, path), submodule_search_locations=[os.path.join(root, module)] if path.endswith('__init__.py') else None)
+    mod = importlib.util.module_from_spec(spec); sys.modules['skill_entry'] = mod; spec.loader.exec_module(mod)
+    tools = mod.tools()
+except BaseException: say(False, 'the skill could not be loaded', traceback.format_exc())
+if not isinstance(tools, list) or not tools or any(not isinstance(t, dict) for t in tools): say(False, 'tools() must return a list of dicts', type(tools).__name__)
+action = given['action']; wanted = {action, action.replace('-', '_'), action.replace('_', '-')}
+tool = next((t for t in tools if t.get('name') in wanted), None)
+if tool is None or not callable(tool.get('handler')): say(False, 'smoke action %s is not a tool' % action, 'tools: ' + ', '.join(str(t.get('name')) for t in tools))
+try: out = tool['handler'](given['input'], {'dryRun': True, 'smoke': True, 'caller': {}})
+except BaseException: say(False, 'the smoke action raised', traceback.format_exc())
+say(isinstance(out, str) and not out.startswith('error:'), 'the smoke action did not pass', '' if out is None else out)
+"""
+
+def dry_run(root, python, manifest, run, failures):
+    smoke = manifest.get('smoke') or {}
+    if smoke.get('dryRun') is not True: return
+    given = json.dumps({'entry': str(manifest.get('entry', '')), 'action': str(smoke.get('action', '')), 'input': smoke.get('input') or {}})
+    _, out = run([python, '-c', HARNESS], root, given, merge=False)
+    try: said = json.loads(out.strip().splitlines()[-1])
+    except Exception: said = {}
+    if not isinstance(said, dict): said = {}
+    if said.get('ok') is not True:
+        detail = ' '.join(str(said.get('detail', '')).split())[-160:]
+        failures.append('dry run: %s%s' % (str(said.get('message', 'it ended without a result'))[:120], ' (%s)' % detail if detail else ''))
 
 def summary(out):
     for line in reversed(out.strip().splitlines()):
@@ -504,25 +740,27 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dir', default='.')
     ap.add_argument('--manifest-b64', default=os.environ.get('SKILL_MANIFEST_B64', ''))
-    ap.add_argument('--venv', default='/tmp/skill-check-venv')
+    ap.add_argument('--work', default='/tmp/skill-test')
+    ap.add_argument('--user', type=int, default=None)
     ap.add_argument('--out', default='')
     args = ap.parse_args()
     root, failures = os.path.abspath(args.dir), []
-    try: registered = json.loads(base64.b64decode(args.manifest_b64).decode('utf-8')) if args.manifest_b64 else None
-    except Exception: registered = None
-    if not isinstance(registered, dict): failures.append('manifest: the registered manifest was not passed to the check'); registered = {}
-    if not os.path.isdir(root): failures.append('source: the skill folder does not exist at this commit')
+    try: manifest = json.loads(base64.b64decode(args.manifest_b64).decode('utf-8'))
+    except Exception: manifest = None
+    if sys.version_info < (3, 11): failures.append('tests: Python 3.11 or later is required (the check ran %d.%d)' % sys.version_info[:2])
+    elif not isinstance(manifest, dict): failures.append('manifest: the registered manifest was not passed to the check')
+    elif not os.path.isdir(root): failures.append('source: the skill folder does not exist at this commit')
     else:
-        files, language = rel_files(root), str(registered.get('language', ''))
-        check_manifest(root, registered, failures); check_secrets(root, files, failures); check_dependencies(root, files, failures); check_other_hosts(root, files, failures)
-        if language == 'python':
-            check_entry(root, str(registered.get('entry', '')), failures)
-            check_python(root, files, failures)
-            if not failures: run_python_tests(root, files, args.venv, failures)
-        else: failures.append('language: %s is not supported by the factory checks yet (supported: python)' % (language or '(none)'))
+        home = os.path.join(args.work, 'home'); os.makedirs(home, exist_ok=True)
+        run = Runner(args.user, home); run.give(root); run.give(home)
+        files = rel_files(root)
+        python, pytest = prepare(root, files, os.path.join(home, 'venv'), run, failures)
+        if python:
+            run_tests(root, python, pytest, run, failures)
+            dry_run(root, python, manifest, run, failures)
     out = result(failures)
     for f in failures: print('SKILL CHECK FAILED: ' + f)
-    print('SKILL_CHECK_RESULT=' + out)
+    print('SKILL_TEST_RESULT=' + out)
     if args.out:
         with open(args.out, 'w') as f: f.write(out)
 

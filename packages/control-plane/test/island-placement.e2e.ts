@@ -69,6 +69,7 @@ describe('a configuration agent deploys on island placement and reaches SLEEPING
       spend: new SpendTracker(),
       resolveCommit: async () => 'a'.repeat(40),
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       idleMs: 0,
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),

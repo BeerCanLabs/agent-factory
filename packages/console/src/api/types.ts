@@ -81,7 +81,8 @@ export interface AgentRecord {
   /** Computed Overworld placement; absent from an older factory. */
   placement?: AgentPlacement;
   /** #1332: on a PAUSED or ISOLATED agent, who stopped it (from the ledger); absent from an older factory. */
-  pausedBy?: 'watchdog' | 'operator';
+  /** `recovery`: the factory stopped it because this month's spend could not be rebuilt after a ledger recovery. */
+  pausedBy?: 'watchdog' | 'operator' | 'recovery';
   pausedAt?: string;
   warmDownSeconds?: number;
   lastRunId?: string;
@@ -106,8 +107,6 @@ export interface AgentRecord {
   publishedAt?: string;
   lastCheckedAt?: string;
   stagedVersion?: string;
-  stagedCommit?: string;
-  pendingDrain?: boolean;
 }
 
 export interface RunRecord {
@@ -179,6 +178,8 @@ export interface ApprovalItem {
   capUsd?: number;
   cap_usd?: number | null;
   request?: HeldRequestCopy;
+  /** The factory left the message out: only those who may decide it, the agent's owners and the person who asked see it. */
+  contentHidden?: boolean;
   change?: ChangeRequestCopy;
   decidedBy?: string;
   decidedAt?: string;
@@ -304,7 +305,7 @@ export interface OfferedModel {
   provider: string;
   id?: string;
   vendorId?: string;
-  price?: { inputPerMTok: number; outputPerMTok: number };
+  price?: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number; cacheWritePerMTok?: number };
   credentialMode?: 'api-key' | 'subscription';
   subscription?: boolean;
   scope?: 'factory' | 'personal';

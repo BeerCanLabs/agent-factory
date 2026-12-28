@@ -6,6 +6,7 @@
  * The job does not call a model and does not wake Chuck.
  */
 import { BEDROCK_FLEX_REFERENCE_PRICING, resolveModelReference } from '@beercanlabs/factory-executive';
+import type { Price } from '@beercanlabs/factory-budget';
 import type { ScheduleStore, ScheduledAction } from '@beercanlabs/factory-timekeeper';
 import type { StoredModel } from './models.js';
 
@@ -13,7 +14,7 @@ import type { StoredModel } from './models.js';
 export type RateRefreshState = {
   modelStore?: {
     listOffered(): StoredModel[];
-    updatePricing(name: string, price: { inputPerMTok: number; outputPerMTok: number }, actor?: string): StoredModel;
+    updatePricing(name: string, price: Price, actor?: string): StoredModel;
   };
   ledger: { append(row: Record<string, unknown>): void };
 };
@@ -45,7 +46,7 @@ export function ensureFinleyRateSchedule(store: ScheduleStore): ScheduledAction 
   return created;
 }
 
-function currentRate(model: StoredModel, now: Date): { inputPerMTok: number; outputPerMTok: number } | undefined {
+function currentRate(model: StoredModel, now: Date): Price | undefined {
   if (model.serviceTier === 'flex') {
     const flex = BEDROCK_FLEX_REFERENCE_PRICING[model.name] ?? BEDROCK_FLEX_REFERENCE_PRICING[resolveModelReference(model.id, now).friendlyName];
     if (flex) return flex;
@@ -53,8 +54,11 @@ function currentRate(model: StoredModel, now: Date): { inputPerMTok: number; out
   return resolveModelReference(model.id, now).price ?? resolveModelReference(model.name, now).price;
 }
 
-function sameRate(a: { inputPerMTok: number; outputPerMTok: number } | undefined, b: { inputPerMTok: number; outputPerMTok: number }): boolean {
-  return Boolean(a) && a!.inputPerMTok === b.inputPerMTok && a!.outputPerMTok === b.outputPerMTok;
+function sameRate(a: Price | undefined, b: Price): boolean {
+  return Boolean(a) && a!.inputPerMTok === b.inputPerMTok && a!.outputPerMTok === b.outputPerMTok &&
+    // A reference without cache rates leaves the stored ones alone.
+    (b.cacheReadPerMTok === undefined || a!.cacheReadPerMTok === b.cacheReadPerMTok) &&
+    (b.cacheWritePerMTok === undefined || a!.cacheWritePerMTok === b.cacheWritePerMTok);
 }
 
 export type RateRefreshResult = { updated: string[]; unchanged: string[]; skipped: string[] };

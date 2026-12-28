@@ -18,6 +18,9 @@ locals {
   # must be in FACTORY_ALLOWED_HOSTS (the control plane 404s any other Host), and computing it avoids a self-reference.
   control_plane_url  = "https://${local.name}-cp-${data.google_project.current.number}.${var.region}.run.app"
   control_plane_host = trimprefix(local.control_plane_url, "https://")
+  # What agents use. With a perimeter it is a private address in this VPC (perimeter.tf), so agents need no run.app access.
+  agent_control_plane_host = "control-plane.factory.internal"
+  agent_control_plane_url  = local.perimeter_on ? "http://${local.agent_control_plane_host}" : local.control_plane_url
   # Sign-in hosts (mirrors the AWS landing zone). A sign-in started on the console host finishes there, so its session
   # cookie lands where people browse; the console proxies /api/v1/* to the control plane.
   console_origin        = local.console_enabled ? "https://${var.console_hostname}" : ""
@@ -78,7 +81,9 @@ resource "google_cloud_run_v2_service" "control_plane" {
         failure_threshold     = 120
       }
 
+      # Always-allocated CPU: checkpoints, schedules and run reconciliation happen between requests.
       resources {
+        cpu_idle = false
         limits = {
           cpu    = var.control_plane_cpu
           memory = var.control_plane_memory
@@ -153,6 +158,16 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = var.agent_source_token_secret_name
       }
       env {
+        # The control plane address every run is given (FACTORY_URL in the agent's container).
+        name  = "FACTORY_PUBLIC_URL"
+        value = local.agent_control_plane_url
+      }
+      env {
+        # Agent service accounts are created here, never in the factory project (S1).
+        name  = "FACTORY_GCP_AGENT_IDENTITY_PROJECT"
+        value = var.agent_identity_project_id
+      }
+      env {
         name  = "FACTORY_RUNTIME_IMAGE"
         value = var.shared_runtime_image
       }
@@ -189,16 +204,8 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = google_compute_subnetwork.services.id
       }
       env {
-        name  = "FACTORY_ADDON_SA"
-        value = google_service_account.addon.email
-      }
-      env {
         name  = "FACTORY_ADDON_DATA_BUCKET"
         value = google_storage_bucket.addons.name
-      }
-      env {
-        name  = "FACTORY_ADDON_INVOKERS"
-        value = "allUsers"
       }
       env {
         name  = "FACTORY_URL"
@@ -224,7 +231,14 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         # Control plane answers only these Host headers; anything else gets 404 (defense in depth behind the LB 404).
         name  = "FACTORY_ALLOWED_HOSTS"
-        value = join(",", compact(concat(local.lb_hosts, [local.control_plane_host])))
+        value = join(",", compact(concat(local.lb_hosts, [local.control_plane_host, local.perimeter_on ? local.agent_control_plane_host : ""])))
+      }
+      env {
+        # How many addresses the proxies in front append to X-Forwarded-For: the load balancer adds the caller's and its
+        # own, and Cloudflare, when it is the only way in, adds one before them. Too high a number would trust an address
+        # the caller wrote. From Google's documentation; not yet seen on a live request.
+        name  = "FACTORY_TRUSTED_PROXY_COUNT"
+        value = var.ingress_mode == "cloudflare" ? "3" : "2"
       }
       env {
         # Webhook wake path: gatekeeper-ingress is internal only; third-party hooks arrive at api./api/v1/hooks/* and
@@ -255,6 +269,8 @@ resource "google_cloud_run_v2_service" "control_plane" {
 
       # --- Durable state paths on /data (GCS volume mount, R1) ---
       env {
+        # Everything the factory keeps and has no setting of its own below: approvals, model catalog and access, and the
+        # rest. Without it these would sit beside the ledger, on temporary disk.
         name  = "FACTORY_DATA_DIR"
         value = "/data"
       }
@@ -287,6 +303,19 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "/data/skills"
       }
       env {
+        name  = "FACTORY_GROUPS_DIR"
+        value = "/data/groups"
+      }
+      env {
+        name  = "FACTORY_ADDONS_DIR"
+        value = "/data/addons"
+      }
+      env {
+        # Packages stored before the bucket was configured; the control plane copies them up from here.
+        name  = "FACTORY_SKILL_PACKAGES_DIR"
+        value = "/data/skill-packages"
+      }
+      env {
         name  = "FACTORY_SCHEDULES_PATH"
         value = "/data/schedules.json"
       }
@@ -307,6 +336,19 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         name  = "FACTORY_LEDGER_WORM_URI"
         value = "gcs://${google_storage_bucket.ledger_worm.name}/ledger"
+      }
+      env {
+        # A crash loses at most this much of the ledger. A start reads the checkpoints back within Cloud Run's 240 seconds:
+        # the control plane merges them as they pile up. A release that does not merge them needs a longer interval.
+        name  = "FACTORY_LEDGER_CHECKPOINT_SECONDS"
+        value = "10"
+      }
+      env {
+        # LG1: Cloud Run starts a new instance before it stops the old one, and they share no disk. The lease is an object
+        # both can see: the new instance asks for it, and the old one ships its last rows before it lets go. The old one then
+        # stands still until Cloud Run ends it, so this service must have no liveness probe.
+        name  = "FACTORY_LEDGER_LEASE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/lease/ledger.json"
       }
       env {
         name  = "FACTORY_LEDGER_RETENTION_DAYS"
@@ -424,21 +466,23 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = jsonencode({ routes = [] })
       }
 
+      # The key that signs sign-in and run tokens. The control plane reads it by this name; no other service is given it.
+      # The gatekeeper-egress checks run tokens with the public half, so it can tell whose they are and never make one (S1).
+      env {
+        name  = "FACTORY_RUN_TOKEN_ALG"
+        value = "ES256"
+      }
+      env {
+        name  = "FACTORY_AS_SIGNING_KEY_SECRET"
+        value = "FACTORY_AS_SIGNING_KEY"
+      }
+
       # --- Platform Secrets (seeded out-of-band in Secret Manager per K5) ---
       env {
         name = "FACTORY_TOKEN"
         value_source {
           secret_key_ref {
             secret  = "${local.secrets_prefix}FACTORY_TOKEN"
-            version = "latest"
-          }
-        }
-      }
-      env {
-        name = "FACTORY_RUN_TOKEN_KEY"
-        value_source {
-          secret_key_ref {
-            secret  = "${local.secrets_prefix}FACTORY_RUN_TOKEN_KEY"
             version = "latest"
           }
         }
@@ -496,7 +540,11 @@ resource "google_cloud_run_v2_service" "control_plane" {
 
   depends_on = [
     google_artifact_registry_repository.dynamic_agents,
-    google_project_iam_member.cp_secret_admin,
+    google_project_iam_member.cp_secret_create,
+    google_project_iam_member.cp_secret_write,
+    google_project_iam_member.cp_secret_read,
+    google_project_iam_member.cp_secret_grant,
+    google_project_iam_member.cp_setup_digest_reader,
     google_secret_manager_secret_iam_member.cp_egress_token,
     google_storage_bucket_iam_member.cp_state_admin,
     google_storage_bucket_iam_member.cp_ledger_reader,
@@ -527,7 +575,7 @@ resource "google_cloud_run_v2_service" "console" {
     service_account = google_service_account.console.email
 
     scaling {
-      min_instance_count = 1
+      min_instance_count = var.console_min_instances
       max_instance_count = 2
     }
 
@@ -547,7 +595,9 @@ resource "google_cloud_run_v2_service" "console" {
         container_port = 8080
       }
 
+      # CPU is billed only while a request is served: the console does no background work.
       resources {
+        cpu_idle = true
         limits = {
           cpu    = "1000m"
           memory = "512Mi"
@@ -574,6 +624,11 @@ resource "google_cloud_run_v2_service" "console" {
       env {
         name  = "FACTORY_CONSOLE_ADDON_UPSTREAM"
         value = "https://${local.name}-addon-{name}-${data.google_project.current.number}.${var.region}.run.app"
+      }
+      env {
+        # AS3: an add-on is open only to callers with the invoker role, so the console names itself to it.
+        name  = "FACTORY_CONSOLE_ADDON_IDENTITY"
+        value = "google"
       }
     }
   }
@@ -770,7 +825,7 @@ resource "google_cloud_run_v2_job" "agents" {
         }
         env {
           name  = "FACTORY_URL"
-          value = local.images_ready ? local.control_plane_url : ""
+          value = local.images_ready ? local.agent_control_plane_url : ""
         }
 
         dynamic "env" {

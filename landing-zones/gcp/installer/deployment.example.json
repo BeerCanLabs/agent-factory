@@ -6,7 +6,8 @@
     "create_project": true,
     "billing_account": "<XXXXXX-XXXXXX-XXXXXX>",
     "region": "us-central1",
-    "zone_suffix": "a"
+    "zone_suffix": "a",
+    "agent_identity_project_id": "<project-that-holds-only-agent-identities>"
   },
   "base_domain": "example.com",
   "egress_mode": "dual_homed",

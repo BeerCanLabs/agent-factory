@@ -1,5 +1,8 @@
 import { SUBSCRIPTION_TEMPLATES, type SubscriptionErrorRecogniser, type SubscriptionTemplate } from '@beercanlabs/factory-contract';
-import { asText, modelCapabilities, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ToolCall } from './models.js';
+import { asText, modelCapabilities, openAiEffort, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ModelCallOptions, type ToolCall } from './models.js';
+import type { Effort } from './capabilities.js';
+import { callProvider, retryAfterMs } from './upstream.js';
+import { openAiUsage, type ModelUsage } from './usage.js';
 
 /**
  * The Responses API adapter for subscription models (DESIGN_AUTHORITY §6.9 M5(3), (6), (7)).
@@ -91,7 +94,7 @@ export function subscriptionHeaders(template: SubscriptionTemplate, tok: { acces
 
 type ResponsesInput = Record<string, unknown>;
 
-export function toResponsesRequest(modelId: string, req: ChatRequest, vendor: SubscriptionTemplate['vendor']): Record<string, unknown> {
+export function toResponsesRequest(modelId: string, req: ChatRequest, vendor: SubscriptionTemplate['vendor'], effort?: Effort): Record<string, unknown> {
   const instructions: string[] = [];
   const input: ResponsesInput[] = [];
   const vision = modelCapabilities(modelId).vision;
@@ -149,6 +152,7 @@ export function toResponsesRequest(modelId: string, req: ChatRequest, vendor: Su
       body.tool_choice = { type: 'function', name: (tc as { function: { name: string } }).function.name };
     }
   }
+  if (effort) body.reasoning = { effort: openAiEffort(effort, vendor) };
   // The ChatGPT Codex backend rejects the sampling and length knobs; xAI accepts them.
   if (vendor === 'xai') {
     if (req.maxTokens !== undefined) body.max_output_tokens = req.maxTokens;
@@ -194,14 +198,12 @@ export function fromResponses(r: ResponsesObject, fallbackText = ''): ChatResult
   if (!content && toolCalls.length === 0) content = fallbackText;
   const reason = r.incomplete_details?.reason;
   const finishReason = toolCalls.length > 0 ? 'tool_calls' : reason === 'max_output_tokens' ? 'length' : reason === 'content_filter' ? 'content_filter' : 'stop';
-  const inTok = r.usage?.input_tokens;
-  const outTok = r.usage?.output_tokens;
   const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
     finishReason,
-    usage: typeof inTok === 'number' && typeof outTok === 'number' ? { input: inTok, output: outTok } : null,
+    usage: openAiUsage(r.usage),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
   };
 }
@@ -295,7 +297,7 @@ export type ImageGenerationRequest = {
 export type ImageGenerationResult = {
   created?: number;
   data: Array<{ url?: string; b64_json?: string; revised_prompt?: string }>;
-  usage: { input: number; output: number } | null;
+  usage: ModelUsage | null;
 };
 
 async function resolveToken(
@@ -324,7 +326,7 @@ export function subscriptionResponses(opts: ResponsesAdapterOptions): ModelAdapt
   const doFetch = opts.fetch ?? fetch;
   const now = opts.now ?? Date.now;
   return {
-    async complete(entry: CatalogEntry, req: ChatRequest): Promise<ChatResult> {
+    async complete(entry: CatalogEntry, req: ChatRequest, call?: ModelCallOptions): Promise<ChatResult> {
       if (entry.credentialMode !== 'subscription' || !entry.connection) {
         throw new ModelUpstreamError(503, 'subscription_unconfigured', 'the catalog entry names no subscription connection');
       }
@@ -340,27 +342,25 @@ export function subscriptionResponses(opts: ResponsesAdapterOptions): ModelAdapt
       const sendOnce = async () => {
         const headers = { ...subscriptionHeaders(template, tok, opts.version), 'Content-Type': 'application/json' };
         try {
-          return await doFetch(subscriptionInferenceUrl(template), {
+          return await callProvider(subscriptionInferenceUrl(template), {
             method: 'POST',
             // GAP-182: the token is bound to the template's inference host; never follow a redirect elsewhere with it.
             redirect: 'error',
             headers,
-            body: JSON.stringify(toResponsesRequest(entry.id, req, template.vendor)),
-            signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-          });
+            body: JSON.stringify(toResponsesRequest(entry.id, req, template.vendor, entry.effort)),
+          }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
         } catch (err) {
-          throw new ModelUpstreamError(502, 'upstream_unreachable', redact(err instanceof Error ? err.message : String(err)));
+          if (err instanceof ModelUpstreamError) throw new ModelUpstreamError(err.status, err.code, redact(err.message), err.upstreamStatus, err.detail);
+          throw err;
         }
       };
-      let res = await sendOnce();
-      let text = await res.text();
+      let { res, text } = await sendOnce();
       // A vendor 401 may mean an access token revoked server-side before its local expiry: invalidate once so Keymaster
       // runs a single refresh (surfacing `SubscriptionNeedsReconsentError` on `invalid_grant`, or retrying once with the fresh token).
       if (res.status === 401 && !recogniseSubscriptionError(template, 401, (() => { try { return JSON.parse(text); } catch { return undefined; } })(), now())) {
         ({ tok, template } = await resolveToken(opts, connection, { invalidate: true }));
         seenTokens.push(tok.accessToken);
-        res = await sendOnce();
-        text = await res.text();
+        ({ res, text } = await sendOnce());
       }
       const contentType = res.headers.get('content-type') ?? '';
       const asStream = contentType.includes('text/event-stream');
@@ -373,8 +373,8 @@ export function subscriptionResponses(opts: ResponsesAdapterOptions): ModelAdapt
       const fail = (status: number | undefined, body: unknown, message: string, upstreamStatus: number): never => {
         const hit = recogniseSubscriptionError(template, status, body, now());
         if (hit) throw new SubscriptionLimitError(connection, hit.rec.kind, hit.rec.code, hit.resetAt, upstreamStatus);
-        if (status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, upstreamStatus);
-        throw new ModelUpstreamError(502, 'upstream_error', message, upstreamStatus);
+        if (status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')) });
+        throw new ModelUpstreamError(502, 'upstream_error', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')) });
       };
       if (!res.ok) {
         const parsed = json ?? (() => { try { return JSON.parse(text); } catch { return undefined; } })();
@@ -406,6 +406,7 @@ export async function generateSubscriptionImage(
   opts: ResponsesAdapterOptions,
   entry: CatalogEntry,
   req: ImageGenerationRequest,
+  signal?: AbortSignal,
 ): Promise<ImageGenerationResult> {
   if (entry.credentialMode !== 'subscription' || !entry.connection) {
     throw new ModelUpstreamError(403, 'subscription_image_required', 'image generation is served only through a subscription connection');
@@ -434,20 +435,19 @@ export async function generateSubscriptionImage(
   const sendOnce = async () => {
     const headers = { ...subscriptionHeaders(template, tok, opts.version), 'Content-Type': 'application/json' };
     try {
-      return await doFetch(url, {
+      return await callProvider(url, {
         method: 'POST',
         // GAP-182: the token is bound to the template's image host; never follow a redirect elsewhere with it.
         redirect: 'error',
         headers,
         body: JSON.stringify(upstreamBody),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-      });
+      }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal });
     } catch (err) {
-      throw new ModelUpstreamError(502, 'upstream_unreachable', redact(err instanceof Error ? err.message : String(err)));
+      if (err instanceof ModelUpstreamError) throw new ModelUpstreamError(err.status, err.code, redact(err.message), err.upstreamStatus, err.detail);
+      throw err;
     }
   };
-  let res = await sendOnce();
-  let text = await res.text();
+  let { res, text } = await sendOnce();
   if (res.status === 401 && !recogniseSubscriptionError(template, 401, (() => { try { return JSON.parse(text); } catch { return undefined; } })(), now())) {
     ({ tok, template } = await resolveToken(opts, connection, { invalidate: true }));
     seenTokens.push(tok.accessToken);
@@ -455,8 +455,7 @@ export async function generateSubscriptionImage(
     if (retriedUrl !== url) {
       throw new ModelUpstreamError(502, 'upstream_error', 'the subscription template image host changed during token refresh');
     }
-    res = await sendOnce();
-    text = await res.text();
+    ({ res, text } = await sendOnce());
   }
   let json: unknown;
   try {
@@ -489,12 +488,10 @@ export async function generateSubscriptionImage(
   if (data.length === 0) {
     return fail(undefined, body, 'the vendor returned no image', 200);
   }
-  const inTok = body.usage?.input_tokens ?? body.usage?.prompt_tokens;
-  const outTok = body.usage?.output_tokens ?? body.usage?.completion_tokens;
   return {
     ...(typeof body.created === 'number' ? { created: body.created } : {}),
     data,
-    usage: typeof inTok === 'number' && typeof outTok === 'number' ? { input: inTok, output: outTok } : null,
+    usage: openAiUsage(body.usage),
   };
 }
 

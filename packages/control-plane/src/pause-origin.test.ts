@@ -14,6 +14,10 @@ describe('#1332 pauseOrigin', () => {
     assert.deepEqual(pauseOrigin([row('PAUSE', 'user:ops', 't2')], HEALTH), { by: 'operator', at: 't2' });
     assert.deepEqual(pauseOrigin([row('ISOLATE', 'user:ops', 't2')], HEALTH), { by: 'operator', at: 't2' });
   });
+  it('LG3: a pause after an unrestored month reads as recovery', () => {
+    assert.deepEqual(pauseOrigin([row('PAUSE', 'factory:ledger', 't2')], HEALTH), { by: 'recovery', at: 't2' });
+    assert.equal(pauseOrigins([{ ...row('PAUSE', 'factory:ledger', 't2'), agentId: 'a' }], new Set(['a']), HEALTH).get('a')?.by, 'recovery');
+  });
   it('only the latest stop since the last resume counts', () => {
     const rows = [row('PAUSE', HEALTH, 't1'), row('CRASH_LOOP_PAUSED', HEALTH, 't1'), row('RESUME', 'user:ops', 't2'), row('PAUSE', 'user:ops', 't3')];
     assert.deepEqual(pauseOrigin(rows, HEALTH), { by: 'operator', at: 't3' });

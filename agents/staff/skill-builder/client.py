@@ -107,7 +107,7 @@ class ModelClient:
             headers={"content-type": "application/json", "authorization": f"Bearer {self.token}"},
         )
         try:
-            with _urlopen(req, timeout=120) as res:
+            with _urlopen(req, timeout=300) as res:
                 return json.loads(res.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
             try:

@@ -35,6 +35,7 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
   let upstream: http.Server;
   let egress: http.Server;
   let port = 0;
+  let up = 0;
   let ctx: RunContext;
   let token = '';
   let seq = 0;
@@ -60,7 +61,7 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
     ctx = {
       run: { runId, agentId: 'donna', state: 'WORKING', live: true },
       agentState: 'WORKING',
-      policy: { routes: ['google-gmail', 'google-calendar', 'discord', 'toString', 'tools-mcp', 'conn-gmail', 'local-svc', 'cal-sibling'] },
+      policy: { routes: ['google-gmail', 'google-calendar', 'discord', 'toString', 'tools-mcp', 'conn-gmail', 'local-svc', 'cal-sibling'], hosts: [`localhost:${up}`, `other.example.com:${up}`] },
       spend: { run: 0, day: 0, month: 0 },
       ...(access !== undefined ? { access: access as RunContext['access'] } : {}),
     };
@@ -75,7 +76,7 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true}');
     });
-    const up = await listen(upstream);
+    up = await listen(upstream);
     egress = createGatekeeperEgress({
       routes: [
         { id: 'google-gmail', kind: 'http', upstream: `http://127.0.0.1:${up}/gmail`, credential: { secret: 'GMAIL_KEY', header: 'x-key' } },
@@ -88,6 +89,8 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
         { id: 'conn-gmail', kind: 'http', upstream: `http://127.0.0.1:${up}/conn`, connection: 'google' },
       ],
       prices: {},
+      privateHosts: ['localhost', 'other.example.com'],
+      resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
       runTokens: tokens,
       control,
       providers,
@@ -155,7 +158,6 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
 
   it('a denied route’s own host is not a way around it: the forward proxy and CONNECT refuse that host', async () => {
     await run({ restricted: true, routes: { 'google-gmail': 'denied', 'google-calendar': 'allowed' } });
-    const up = (upstream.address() as { port: number }).port;
     const viaProxy = await new Promise<{ status: number; text: string }>((resolve, reject) => {
       const req = http.request({ host: '127.0.0.1', port, path: `http://127.0.0.1:${up}/gmail/x`, method: 'GET', headers: { host: `127.0.0.1:${up}`, 'proxy-authorization': `Bearer ${token}`, authorization: `Bearer ${token}` } }, (res) => {
         let text = '';
@@ -192,10 +194,10 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
     assert.equal(unreadable, 403);
     await run({ restricted: true, routes: { 'google-gmail': 'denied', 'google-calendar': 'allowed' } });
     assert.equal(upstreamSaw.length, 0);
-    // The same host is reachable for a run that is not restricted.
+    // A granted host is reachable for a run that is not restricted (its refusal when restricted is tested below).
     await run({ restricted: false });
     const ok = await new Promise<number>((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, path: `http://127.0.0.1:${up}/gmail/x`, method: 'GET', headers: { host: `127.0.0.1:${up}`, 'proxy-authorization': `Bearer ${token}`, authorization: `Bearer ${token}` } }, (res) => {
+      const req = http.request({ host: '127.0.0.1', port, path: `http://localhost:${up}/gmail/x`, method: 'GET', headers: { host: `localhost:${up}`, 'proxy-authorization': `Bearer ${token}`, authorization: `Bearer ${token}` } }, (res) => {
         res.resume();
         res.on('end', () => resolve(res.statusCode ?? 0));
       });
@@ -218,7 +220,6 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
 
   it('a CONNECT refusal of a denied route’s host is ledgered', async () => {
     await run({ restricted: true, routes: { 'google-gmail': 'denied' } });
-    const up = (upstream.address() as { port: number }).port;
     const status = (host: string) =>
       new Promise<number>((resolve, reject) => {
         const req = http.request({ host: '127.0.0.1', port, method: 'CONNECT', path: `${host}:${up}`, headers: { 'proxy-authorization': `Bearer ${token}` } });
@@ -233,7 +234,6 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
 
   it('a denied route’s host is matched without regard to case or a trailing dot, on CONNECT and on the forward proxy', async () => {
     await run({ restricted: true, routes: { 'local-svc': 'denied' } });
-    const up = (upstream.address() as { port: number }).port;
     const connect = (host: string) =>
       new Promise<number>((resolve, reject) => {
         const req = http.request({ host: '127.0.0.1', port, method: 'CONNECT', path: `${host}:${up}`, headers: { 'proxy-authorization': `Bearer ${token}` } });
@@ -275,13 +275,12 @@ describe('E12 item 4: the gatekeeper-egress enforces the requesting person’s r
 
   it('a denied route’s host does not close a different allowed host', async () => {
     await run({ restricted: true, routes: { 'local-svc': 'denied', 'google-calendar': 'allowed' } });
-    const up = (upstream.address() as { port: number }).port;
     const status = await new Promise<number>((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, path: `http://127.0.0.1:${up}/x`, method: 'GET', headers: { host: `127.0.0.1:${up}`, 'proxy-authorization': `Bearer ${token}`, authorization: `Bearer ${token}` } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)); });
+      const req = http.request({ host: '127.0.0.1', port, path: `http://other.example.com:${up}/x`, method: 'GET', headers: { host: `other.example.com:${up}`, 'proxy-authorization': `Bearer ${token}`, authorization: `Bearer ${token}` } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)); });
       req.on('error', reject);
       req.end();
     });
-    assert.notEqual(status, 403, 'only the denied route’s own host is refused');
+    assert.equal(status, 200, 'only the denied route’s own host is refused');
   });
 
   it('a sibling path that merely starts with the route’s prefix is outside it; encoded separators are refused for a restricted person', async () => {

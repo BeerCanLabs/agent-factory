@@ -23,6 +23,8 @@ export type ModelCapabilities = {
   vision: boolean;
   /** The provider may emit a reasoning/thinking block that must not leak into `content`. */
   reasoning: boolean;
+  /** The fewest prompt tokens the provider caches when asked to. Absent: the factory does not ask this model to. */
+  cacheMinTokens?: number;
 };
 
 const DEFAULT_CHAT: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
@@ -92,16 +94,51 @@ export function modelCapabilities(modelId: string): ModelCapabilities {
     const v = version(current[2], current[3]);
     return {
       ...io,
+      cacheMinTokens: claudeCacheMinimum(current[1], v),
       sampling: v <= 406,
       // Haiku 5.5 still accepts forced tool choice; Opus and Sonnet stop at 5.5.
       forcedToolChoice: current[1] === 'haiku' ? v <= 505 : v < 505,
     };
   }
   const frontier = /claude-(?:fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
-  if (frontier) return { ...io, sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
+  if (frontier) return { ...io, cacheMinTokens: 512, sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
   // Pre-4 naming: claude-3-5-sonnet, claude-2.1, claude-instant-1.2.
   if (/claude-(?:instant|\d)/.test(modelId)) return { ...io, sampling: true, forcedToolChoice: true };
   return { ...io, sampling: false, forcedToolChoice: false };
+}
+
+/** M3: how hard a catalog entry asks its model to think. An owner's setting; an agent never chooses it (M2). */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+export function isEffort(v: unknown): v is Effort {
+  return (EFFORTS as readonly unknown[]).includes(v);
+}
+
+/** The levels a Claude model accepts (checked 2026-12-10); none for a model that rejects the setting. */
+function claudeEfforts(modelId: string): readonly Effort[] {
+  if (/claude-(?:fable|mythos)-/.test(modelId)) return EFFORTS;
+  const m = /claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
+  if (!m) return [];
+  const v = Number(m[2]) * 100 + Number(m[3] ?? 0);
+  if (m[1] === 'haiku') return v >= 505 ? EFFORTS : [];
+  if (v >= 500 || (m[1] === 'opus' && v >= 407)) return EFFORTS;
+  if (v === 406) return ['low', 'medium', 'high', 'max'];
+  return m[1] === 'opus' && v === 405 ? ['low', 'medium', 'high'] : [];
+}
+
+/** The nearest level at or below `effort` that the Claude model accepts, or undefined to leave its default. */
+export function claudeEffort(modelId: string, effort: Effort | undefined): Effort | undefined {
+  const known = claudeEfforts(modelId);
+  return effort && [...known].reverse().find((e) => EFFORTS.indexOf(e) <= EFFORTS.indexOf(effort));
+}
+
+/** Anthropic's minimum cacheable prompt by model (checked 2026-12-10). An unlisted model gets the largest, which only caches less. */
+function claudeCacheMinimum(family: string, v: number): number {
+  if (v >= 505 || (family === 'opus' && v >= 500)) return 512;
+  if (family === 'sonnet' || (family === 'opus' && v === 408)) return 1024;
+  if (family === 'opus' && v === 407) return 2048;
+  return 4096;
 }
 
 /** Whether a Claude model accepts `temperature`/`top_p` (GAP-171). Kept for callers; see `modelCapabilities`. */

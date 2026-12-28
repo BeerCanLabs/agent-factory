@@ -456,3 +456,17 @@ describe('GAP-255 policy env', () => {
     assert.match(standaloneErr, /SDLC_X/);
   });
 });
+
+describe('add-on grants in a policy (§6.20 AS6, GAP-540)', () => {
+  const grant = { fleet: { actions: [{ method: 'GET', path: '/api/products', hold: false }] } };
+  it('keeps a well formed grant and refuses one that is not', () => {
+    const ok = validatePolicy({ routes: ['models'], addons: grant });
+    assert.deepEqual(ok.ok && ok.policy.addons, grant);
+    assert.equal(validatePolicy({ routes: ['models'], addons: { fleet: { actions: [{ method: 'GET', path: '/*', hold: false }] } } }).ok, false);
+    assert.equal(validatePolicy({ routes: ['models'], addons: { fleet: { actions: [{ method: 'GET', path: '/api' }] } } }).ok, false, 'hold must be said');
+  });
+  it('an add-on is never granted as a route or a host', () => {
+    for (const r of ['addons', 'addon:fleet']) assert.equal(validatePolicy({ routes: ['models', r] }).ok, false, r);
+    for (const h of ['factory-addon-fleet', 'factory-addon-fleet.factory.internal', '*.factory-addon-fleet.x']) assert.equal(validatePolicy({ routes: ['models'], hosts: [h] }).ok, false, h);
+  });
+});

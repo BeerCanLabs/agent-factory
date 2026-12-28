@@ -8,6 +8,7 @@ export {
   roleSkillRuleSchema,
   ROLE_NAME,
   ROUTE_ID,
+  isSkillRoute,
   secretsManifestSchema,
   surfaceSchema,
   artifactSchema,

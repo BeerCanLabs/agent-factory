@@ -3,17 +3,17 @@ import { AWS_PRESETS, GCP_PRESETS, clone, costOf, withCloudflare } from './insta
 
 const AWS_LEVERS = [
   { key: 'az', kind: 'choice', label: 'Availability zones', options: [
-    { value: 1, title: '1 zone', badge: 'planned', note: 'az_count = 1 is planned. Today the landing zone accepts only 2 or 3.' },
+    { value: 1, title: '1 zone', badge: 'today', note: 'az_count = 1, for a new Starter install.' },
     { value: 2, title: '2 zones', badge: 'today', note: 'az_count default. The load balancer, tasks, and endpoints span two zones.' },
     { value: 3, title: '3 zones', badge: 'today', note: 'az_count = 3 adds a third zone.' },
-  ], explain: 'More zones keep the front door reachable when one zone fails. The control plane is still one task: recovery is a restart, not active-active.', off: 'A single zone is cheaper and is not offered by today’s az_count setting.' },
-  { key: 'endpoints', kind: 'toggle', label: 'Private interface endpoints', badge: 'today', plannedOff: true, explain: 'Nine interface endpoints keep AWS API calls inside the VPC: ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, ecs, monitoring, ssm, and sts. About $7.30 per endpoint per zone each month. S3 and DynamoDB gateway endpoints stay on and have no hourly fee.', off: 'When off, those AWS APIs travel over HTTPS. Turning the nine endpoints off is a planned installer choice; the landing zone creates them today.' },
+  ], explain: 'More zones keep the front door reachable when one zone fails. The control plane is still one task: recovery is a restart, not active-active.', off: 'A single zone is cheaper, and everything stops if that zone fails.' },
+  { key: 'endpoints', kind: 'toggle', label: 'All private endpoints', badge: 'today', explain: 'Seven interface endpoints keep AWS API calls inside the VPC: ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, ecs, and sts. About $7.30 per endpoint per zone each month. S3 and DynamoDB gateway endpoints stay on and have no hourly fee.', off: 'When off, the four endpoints an agent needs to start stay on: ecr.api, ecr.dkr, logs, and secretsmanager. Agents never have an internet route. The platform’s other AWS calls leave through the gatekeeper host.' },
   { key: 'egress', kind: 'choice', label: 'Outbound egress', options: [
     { value: 'dual_homed', title: 'dual_homed host', badge: 'today', note: 'Default. No NAT gateway fee.' },
     { value: 'nat', title: 'NAT per zone', badge: 'today', note: 'egress_mode = nat. About $32.85 per zone each month, plus data processing.' },
   ], explain: 'dual_homed already exists and is cheaper. NAT per zone costs more and keeps egress alive if one zone fails.', off: 'dual_homed pins internet egress to one host in the first zone.' },
   { key: 'waf', kind: 'toggle', label: 'WAF on the load balancer', badge: 'today', explain: 'enable_waf defaults to on and attaches managed common, known-bad-inputs, and IP-reputation rules.', off: 'Without WAF the HTTPS front door still requires sign-in, but it loses that managed filter.' },
-  { key: 'insights', kind: 'toggle', label: 'Container Insights', badge: 'today', plannedOff: true, explain: 'Container Insights is enabled on the cluster today and is part of the roughly $30/month WAF-and-observability bundle.', off: 'You still get basic task logs. Turning Insights off is planned.' },
+  { key: 'insights', kind: 'toggle', label: 'Container Insights', badge: 'today', explain: 'Container Insights is enabled on the cluster and is part of the roughly $30/month WAF-and-observability bundle.', off: 'You still get basic task logs, and the alarms for stopped services still work.' },
   { key: 'flowLogs', kind: 'toggle', label: 'VPC flow logs', badge: 'today', explain: 'enable_flow_logs defaults to on and writes VPC flow logs to CloudWatch.', off: 'Without flow logs you lose a record of accepted and rejected VPC traffic.' },
   { key: 'compute', kind: 'choice', label: 'Compute sizing', options: [
     { value: 'small', title: 'Lean', badge: 'today', note: 'Smaller control plane. Fine for a quiet first factory.' },
@@ -23,20 +23,18 @@ const AWS_LEVERS = [
 ];
 
 const GCP_LEVERS = [
-  { key: 'frontDoor', kind: 'toggle', label: 'Load balancer and Cloud Armor', badge: 'today', plannedOff: true, explain: 'A named GCP install puts Cloud Load Balancing and Cloud Armor in front of Cloud Run. ingress_mode decides who may reach that front door.', off: 'Skipping the load balancer is a planned cheaper front door. Today a named install expects it once hostnames are set.' },
-  { key: 'console', kind: 'toggle', label: 'Keep the console warm', badge: 'today', explain: 'enable_console is opt-in. A warm console avoids a cold start for operators.', off: 'The console can stay off until an adopter turns it on.' },
-  { key: 'ingressAlwaysCpu', kind: 'toggle', label: 'Always-allocated ingress CPU', badge: 'today', explain: 'gatekeeper-ingress currently sets CPU always allocated so Discord presence is not throttled while idle.', off: 'Warm idle CPU is cheaper. Always-allocated CPU is what the landing zone uses today for ingress.' },
+  { key: 'console', kind: 'toggle', label: 'Keep the console warm', badge: 'today', explain: 'A warm console avoids a cold start for operators.', off: 'The console still works. It starts on the first request.' },
   { key: 'egress', kind: 'choice', label: 'Outbound egress', options: [
     { value: 'dual_homed', title: 'dual_homed VM', badge: 'today', note: 'Default. The gatekeeper VM has a public address and no Cloud NAT.' },
     { value: 'nat', title: 'Cloud NAT', badge: 'today', note: 'egress_mode = nat. Cloud NAT is scoped only to the egress subnet.' },
   ], explain: 'dual_homed already exists and is cheaper. Cloud NAT is the enterprise path.', off: 'dual_homed depends on one VM in one zone.' },
   { key: 'logging', kind: 'choice', label: 'Logging', options: [
     { value: 'basic', title: 'Baseline logs', badge: 'today', note: 'Cloud Logging is enabled with the project APIs.' },
-    { value: 'deep', title: 'Longer retention', badge: 'planned', note: 'Fuller retention for an enterprise review.' },
+    { value: 'deep', title: 'Longer retention', badge: 'today', note: 'Fuller retention for an enterprise review.' },
   ], explain: 'Logs tell you why a wake failed. Longer retention costs more.', off: 'Baseline logs keep the bill small.' },
   { key: 'compute', kind: 'choice', label: 'Egress VM size', options: [
     { value: 'small', title: 'e2-small', badge: 'today', note: 'Default gatekeeper_egress_machine_type.' },
-    { value: 'medium', title: 'e2-medium', badge: 'planned', note: 'More headroom for a busy factory.' },
+    { value: 'medium', title: 'e2-medium', badge: 'today', note: 'More headroom for a busy factory.' },
   ], explain: 'The gatekeeper-egress VM stays on. Agent jobs still scale to zero.', off: 'The default VM is enough for a first factory.' },
 ];
 
@@ -66,12 +64,20 @@ async function start(root) {
   root.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    if (btn.dataset.action === 'cloud') state.cloud = btn.dataset.cloud;
+    if (btn.dataset.action === 'cloud') {
+      state.cloud = btn.dataset.cloud;
+      // Google Cloud has no Starter tier: moving there from Starter shows its smallest, Standard.
+      if (state.cloud === 'gcp' && state.namedTier === 'starter') {
+        state.tier = state.namedTier = 'standard';
+        state.aws = clone(AWS_PRESETS.standard);
+        state.gcp = clone(GCP_PRESETS.standard);
+      }
+    }
     if (btn.dataset.action === 'tier') {
       state.tier = btn.dataset.tier;
       state.namedTier = btn.dataset.tier;
       state.aws = clone(AWS_PRESETS[state.tier]);
-      state.gcp = clone(GCP_PRESETS[state.tier]);
+      state.gcp = clone(GCP_PRESETS[state.tier] || GCP_PRESETS.standard);
     }
     if (btn.dataset.action === 'cloudflare') state.cloudflare = !state.cloudflare;
     if (btn.dataset.action === 'lever') {
@@ -99,7 +105,7 @@ function badge(kind) {
 }
 
 function billed(cloud, state, override) {
-  return withCloudflare(override || state[cloud], state.namedTier, state.cloudflare);
+  return withCloudflare(override || state[cloud], state.namedTier, cloud === 'aws' && state.cloudflare);
 }
 
 function leverDelta(cloud, state, key, next) {
@@ -117,9 +123,8 @@ function leversHtml(cloud, state) {
       if (lv.kind === 'toggle') {
         const on = !!s[lv.key];
         const delta = leverDelta(cloud, state, lv.key, !on);
-        const kind = (!on && lv.plannedOff) ? 'planned' : lv.badge;
         controls = '<button type="button" class="seg-btn" data-action="lever" data-cloud="' + cloud + '" data-key="' + lv.key + '" data-value="' + (!on) + '" aria-pressed="' + on + '">' + (on ? 'On' : 'Off') + '</button>' +
-          '<span class="delta">' + (delta > 0 ? '+' : '') + money(delta) + '/mo if flipped</span>' + badge(kind);
+          '<span class="delta">' + (delta > 0 ? '+' : '') + money(delta) + '/mo if flipped</span>' + badge(lv.badge);
       } else {
         controls = lv.options.map((op) => {
           const pressed = String(s[lv.key]) === String(op.value);
@@ -133,6 +138,10 @@ function leversHtml(cloud, state) {
 }
 
 function cloudPanel(cloud, state, copy, cast, blueprints) {
+  if (cloud === 'gcp' && state.namedTier === 'starter') {
+    const none = copy.changes.gcp.starter;
+    return '<div class="install-cloud"><div class="card"><div class="eyebrow">GCP · starter</div><p>' + esc(none.added) + '</p><p>' + esc(none.removed) + '</p></div></div>';
+  }
   const presetName = state.tier === 'custom' ? 'custom' : state.tier;
   const preset = billed(cloud, state);
   const bill = costOf(cloud, preset);
@@ -142,7 +151,7 @@ function cloudPanel(cloud, state, copy, cast, blueprints) {
   const tech = copy.tech[cloud];
   const cf = copy.cloudflare;
   const cfNote = state.cloudflare
-    ? '<div class="card"><div class="eyebrow">Cloudflare Free</div><p>' + esc(cf.detail) + '</p><p>' + esc(state.namedTier === 'enterprise' ? cf.enterprise : cf.starterStandard) + '</p></div>'
+    ? '<div class="card"><div class="eyebrow">Cloudflare Free</div>' + (cloud === 'gcp' ? '<p>' + esc(cf.gcp) + '</p>' : '<p>' + esc(cf.detail) + '</p><p>' + esc(state.namedTier === 'enterprise' ? cf.enterprise : cf.starterStandard) + '</p>') + '</div>'
     : '';
   return '<div class="install-cloud">' +
     '<div class="install-toolbar"><div class="install-cost"><div class="eyebrow">' + (cloud === 'gcp' ? 'GCP' : 'AWS') + ' · ' + presetName + '</div><b>' + money(bill.total) + '</b><span>Low-traffic monthly infrastructure. Model tokens not included.</span></div></div>' +
@@ -160,7 +169,10 @@ function cloudPanel(cloud, state, copy, cast, blueprints) {
 
 function render(root, state, copy, cast, blueprints) {
   root.querySelectorAll('[data-action="cloud"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cloud === state.cloud)));
-  root.querySelectorAll('[data-action="tier"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tier === state.tier)));
+  root.querySelectorAll('[data-action="tier"]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.tier === state.tier));
+    b.disabled = state.cloud === 'gcp' && b.dataset.tier === 'starter';
+  });
   root.querySelectorAll('[data-action="cloudflare"]').forEach((b) => b.setAttribute('aria-pressed', String(state.cloudflare)));
   const live = root.querySelector('[data-role="live"]');
   const panels = state.cloud === 'compare'
@@ -177,8 +189,8 @@ function diagram(cloud, s, tech, cast, cf) {
   const add = (x, y, ww, hh, title, sub, on) => nodes.push({ x, y, ww, hh, title, sub, on });
   const shift = s.cloudflare ? 78 : 0;
   const replaceIngress = s.cloudflare && s.tier !== 'enterprise';
-  const ingressOn = replaceIngress ? false : (aws || s.frontDoor);
-  const wafOn = replaceIngress ? false : (aws ? s.waf : s.frontDoor);
+  const ingressOn = replaceIngress ? false : true;
+  const wafOn = replaceIngress ? false : (aws ? s.waf : true);
 
   if (s.cloudflare) add(20, 16, 880, 58, cf.title, 'Unmetered DDoS protection; no public origin IP', true);
 
@@ -202,8 +214,8 @@ function diagram(cloud, s, tech, cast, cf) {
   add(20, 260 + shift, 430, 62, 'Agent runtime', tech.agents, true);
   add(470, 260 + shift, 430, 62, 'Mind and ledger', tech.state, true);
 
-  add(20, 344 + shift, 430, 66, tech.private, (aws ? s.endpoints : true) ? 'Private path to cloud APIs' : 'OFF / Not provisioned', aws ? s.endpoints : true);
-  add(470, 344 + shift, 430, 66, 'HTTPS to cloud APIs', aws && s.endpoints ? 'Standby path' : 'Used when the private path is off', aws ? !s.endpoints : false);
+  add(20, 344 + shift, 430, 66, tech.private, aws && !s.endpoints ? 'Only what agents need to start' : 'Private path to cloud APIs', true);
+  add(470, 344 + shift, 430, 66, 'HTTPS to cloud APIs', aws && !s.endpoints ? 'Platform calls only, never agents' : 'Standby path', aws && !s.endpoints);
 
   add(20, 432 + shift, 430, 66, tech.egressDual, s.egress === 'nat' ? 'OFF / Not provisioned' : 'No NAT fee', s.egress !== 'nat');
   add(470, 432 + shift, 430, 66, tech.egressNat, s.egress === 'nat' ? 'Dedicated outbound path' : 'OFF / Not provisioned', s.egress === 'nat');

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addonDeclarationSchema, addonOfRoute } from './addon.js';
 
 export const secretName = z
   .string()
@@ -125,6 +126,11 @@ export const artifactSchema = z
 /** A gatekeeper-egress route id: a plain name, never a host, URL or port. */
 export const ROUTE_ID = /^[a-z0-9][a-z0-9_-]*$/;
 
+/** A route a skill may name: a route id, or an add-on's `addon:<name>` (§6.20 AS6). */
+export function isSkillRoute(route: string): boolean {
+  return ROUTE_ID.test(route) || addonOfRoute(route) !== undefined;
+}
+
 export const skillEntry = z
   .object({
     id: z.string().min(1),
@@ -140,7 +146,7 @@ export const skillEntry = z
      * E12: the gatekeeper-egress routes this skill goes through, by id. A role allows or denies a skill, and the egress
      * sees routes, so this is how one becomes the other. A registered skill's routes are `requires.routes` (SK2).
      */
-    routes: z.array(z.string().regex(ROUTE_ID, 'a skill route is a gatekeeper-egress route id (lowercase letters, digits, - and _), never a host')).optional(),
+    routes: z.array(z.string().refine(isSkillRoute, 'a skill route is a gatekeeper-egress route id (lowercase letters, digits, - and _), never a host')).optional(),
   })
   .strict();
 
@@ -315,7 +321,7 @@ export function cartridgeRoleProblems(cartridge: { roles?: unknown; skills?: unk
       const routes = s && typeof s === 'object' ? (s as { routes?: unknown }).routes : undefined;
       if (routes === undefined) return;
       const id = typeof (s as { id?: unknown }).id === 'string' ? (s as { id: string }).id : String(n);
-      if (!Array.isArray(routes) || routes.some((r) => typeof r !== 'string' || !ROUTE_ID.test(r))) {
+      if (!Array.isArray(routes) || routes.some((r) => typeof r !== 'string' || !isSkillRoute(r))) {
         reasons.push(`skills.${id}.routes: a skill route is a gatekeeper-egress route id (lowercase letters, digits, - and _), never a host`);
       }
     });
@@ -365,6 +371,8 @@ export const cartridgeSchema = z
       .object({
         routes: z.array(z.string()).optional(),
         hosts: z.array(z.string()).optional(),
+        /** §6.20 AS6: the add-on actions the agent needs, by add-on name. */
+        addons: addonDeclarationSchema.optional(),
       })
       .strict()
       .optional(),
@@ -392,6 +400,8 @@ export const egressSchema = z
   .object({
     routes: z.array(z.string()).optional(),
     hosts: z.array(z.string()).optional(),
+    /** §6.20 AS6: the add-on actions the agent needs, by add-on name. */
+    addons: addonDeclarationSchema.optional(),
   })
   .strict();
 

@@ -6,12 +6,28 @@ resource "google_artifact_registry_repository" "dynamic_agents" {
   description   = "Agent Factory dynamic agent images (PaaS-built)"
   format        = "DOCKER"
 
+  # L4: a tag is written once. The control plane must be a release that reuses a published tag instead of pushing it again;
+  # deploy that release with this setting or before it.
+  docker_config {
+    immutable_tags = true
+  }
+
   cleanup_policy_dry_run = false
   cleanup_policies {
     id     = "keep-last-10"
     action = "KEEP"
     most_recent_versions {
       keep_count = 10
+    }
+  }
+  # Every agent's image is in one package, told apart by tag, so a tagged image may belong to a running agent and is
+  # never deleted here. Untagged images go after 30 days.
+  cleanup_policies {
+    id     = "delete-old-untagged"
+    action = "DELETE"
+    condition {
+      tag_state  = "UNTAGGED"
+      older_than = "2592000s"
     }
   }
 }

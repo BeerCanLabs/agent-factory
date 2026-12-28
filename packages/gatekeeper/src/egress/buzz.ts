@@ -14,6 +14,7 @@ import { normalizeBuzzPubkey } from '@beercanlabs/factory-bouncer';
 import { DEFAULT_MAX_A2A_HOPS, buildA2ATag } from '@beercanlabs/factory-contract';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import type { BuzzExchange, NostrEvent } from '../buzz-exchange.js';
+import { AddressRefusedError, pinned, type Address } from './dial.js';
 import type { ControlClient, Route, RunContext } from './gatekeeper-egress.js';
 
 const GROUP_ID = /^[\w.'-]{1,128}$/;
@@ -31,6 +32,8 @@ export type BuzzRouteDeps = {
   buzzExchange?: BuzzExchange;
   maxA2aHops?: number;
   allowHttpSystems: boolean;
+  /** E1: the checked addresses of the relay's host. Throws AddressRefusedError when one may not be reached. */
+  addressesOf: (dest: URL) => Promise<Address[]>;
   runToken?: string;
   control?: ControlClient;
   dmChannels?: Map<string, string>;
@@ -82,11 +85,12 @@ export function parseDmChannelResponse(msg: string): { channelId: string; create
 
 async function runBuzzRelaySession<T>(
   wsUrl: string,
+  addresses: Address[],
   agentId: string,
   exchange: BuzzExchange,
   fn: (session: RelaySession) => Promise<T>,
 ): Promise<T> {
-  const sock = new WebSocket(wsUrl, { handshakeTimeout: RELAY_TIMEOUT_MS });
+  const sock = new WebSocket(wsUrl, { handshakeTimeout: RELAY_TIMEOUT_MS, lookup: pinned(addresses) });
   let closed = false;
   let ready = false;
   let authSeen = false;
@@ -306,7 +310,7 @@ function validateHop(deps: BuzzRouteDeps, body: Record<string, unknown>): number
 
 async function resolveEgressIdentity(
   deps: BuzzRouteDeps,
-): Promise<{ wsUrl: string; buzzExchange: BuzzExchange; agentPubkey: string } | undefined> {
+): Promise<{ wsUrl: string; addresses: Address[]; buzzExchange: BuzzExchange; agentPubkey: string } | undefined> {
   const { res, ctx, route, buzzExchange, allowHttpSystems, deny } = deps;
   const wsUrl = deriveRelayWsUrl(route.upstream, allowHttpSystems);
   if (!wsUrl) {
@@ -329,7 +333,15 @@ async function resolveEgressIdentity(
     deny(res, ctx, route, 412, 'buzz_identity_unbound');
     return undefined;
   }
-  return { wsUrl, buzzExchange, agentPubkey };
+  let addresses: Address[];
+  try {
+    addresses = await deps.addressesOf(new URL(route.upstream!));
+  } catch (err) {
+    if (err instanceof AddressRefusedError) throw err;
+    deny(res, ctx, route, 502, 'relay_unreachable');
+    return undefined;
+  }
+  return { wsUrl, addresses, buzzExchange, agentPubkey };
 }
 
 async function handleBuzzPublish(deps: BuzzRouteDeps, body: Record<string, unknown>): Promise<void> {
@@ -345,7 +357,7 @@ async function handleBuzzPublish(deps: BuzzRouteDeps, body: Record<string, unkno
 
   const identity = await resolveEgressIdentity(deps);
   if (!identity) return;
-  const { wsUrl, buzzExchange, agentPubkey } = identity;
+  const { wsUrl, addresses, buzzExchange, agentPubkey } = identity;
 
   if (body.pubkey !== undefined) {
     const requested = normalizeBuzzPubkey(body.pubkey);
@@ -426,7 +438,7 @@ async function handleBuzzPublish(deps: BuzzRouteDeps, body: Record<string, unkno
     return deny(res, ctx, route, 502, 'buzz_sign_failed');
   }
 
-  const result = await runBuzzRelaySession(wsUrl, ctx.run.agentId, buzzExchange, (s) => s.sendEvent(signed));
+  const result = await runBuzzRelaySession(wsUrl, addresses, ctx.run.agentId, buzzExchange, (s) => s.sendEvent(signed));
   if (!result.ok) {
     void ledger(ctx, route, {
       type: 'action',
@@ -487,7 +499,7 @@ async function handleBuzzDm(deps: BuzzRouteDeps, body: Record<string, unknown>):
 
   const identity = await resolveEgressIdentity(deps);
   if (!identity) return;
-  const { wsUrl, buzzExchange } = identity;
+  const { wsUrl, addresses, buzzExchange } = identity;
 
   if (!control?.buzzDmTarget || !runToken) {
     return deny(res, ctx, route, 502, 'buzz_dm_failed');
@@ -510,7 +522,7 @@ async function handleBuzzDm(deps: BuzzRouteDeps, body: Record<string, unknown>):
   }
 
   const cacheKey = `${wsUrl}::${ctx.run.agentId}::${recipientPubkey}`;
-  const outcome = await runBuzzRelaySession<DmDeliveryOutcome>(wsUrl, ctx.run.agentId, buzzExchange, async (session) => {
+  const outcome = await runBuzzRelaySession<DmDeliveryOutcome>(wsUrl, addresses, ctx.run.agentId, buzzExchange, async (session) => {
     let channelId = dmChannels?.get(cacheKey);
     let created = false;
     if (!channelId) {

@@ -4,7 +4,8 @@
 # removes an add-on (L1).
 #
 # An add-on task runs in the agent subnets (no internet) in its own security group: reachable only from the console and
-# the control plane (the control-plane group), and reaching only the control plane, the gatekeeper-egress, the AWS
+# the control plane (the control-plane group) and from the gatekeeper-egress, which brings the agents' calls (AS6); never
+# from an agent itself. It reaches only the control plane, the gatekeeper-egress, the AWS
 # endpoints, the VPC resolver, the task metadata address and its own file system.
 
 variable "enable_addon_services" {
@@ -25,20 +26,27 @@ locals {
     { name = "FACTORY_ADDON_EFS_ID", value = aws_efs_file_system.addons[0].id },
     { name = "FACTORY_ADDON_NAMESPACE_ID", value = aws_service_discovery_private_dns_namespace.factory.id },
     { name = "FACTORY_ADDON_NAMESPACE_NAME", value = local.ns },
-    { name = "FACTORY_ADDON_EXECUTION_ROLE_ARN", value = aws_iam_role.execution.arn },
+    { name = "FACTORY_ADDON_EXECUTION_ROLE_ARN", value = aws_iam_role.addon_execution[0].arn },
     { name = "FACTORY_ADDON_TASK_ROLE_ARN", value = aws_iam_role.addon_task[0].arn },
     { name = "FACTORY_ADDON_FAMILY", value = local.name },
   ] : []
   addon_console_env = local.addons_on ? [
     { name = "FACTORY_CONSOLE_ADDON_UPSTREAM", value = "http://factory-addon-{name}.${local.ns}:{port}" },
   ] : []
+  # AS6: where the gatekeeper-egress finds an add-on an agent may call. Unset (add-ons off): it answers addon_unavailable.
+  addon_gatekeeper_env = local.addons_on ? [
+    { name = "FACTORY_GATEKEEPER_ADDON_UPSTREAM", value = "http://factory-addon-{name}.${local.ns}:{port}" },
+  ] : []
 }
 
+# The description is not changed for AS6: AWS replaces a group whose description changes, and running add-ons are in this one.
 resource "aws_security_group" "addons" {
   count       = local.addons_on ? 1 : 0
   name        = "${local.name}-addons"
   description = "Add-on services (AS4): reachable from the console and control plane only"
   vpc_id      = local.agents_vpc_id
+  # The endpoints exist before an older install's open 443 rule is replaced (GAP-480).
+  depends_on = [aws_vpc_endpoint.interface]
 
   egress {
     protocol        = "tcp"
@@ -58,10 +66,9 @@ resource "aws_security_group" "addons" {
     protocol        = "tcp"
     from_port       = 443
     to_port         = 443
-    security_groups = local.interface_endpoints_on ? [aws_security_group.endpoints.id] : []
+    security_groups = [aws_security_group.endpoints.id]
     prefix_list_ids = [aws_vpc_endpoint.s3.prefix_list_id]
-    cidr_blocks     = local.interface_endpoints_on ? [] : ["0.0.0.0/0"]
-    description     = local.interface_endpoints_on ? "" : "AWS APIs via the dual-homed egress path when Interface endpoints are off"
+    description     = ""
   }
   egress {
     protocol        = "tcp"
@@ -93,15 +100,48 @@ resource "aws_security_group" "addons" {
   }
 }
 
-# The console (and the control plane's health probe) reach an add-on on its port. Both run in the control-plane group.
+# The console reaches an add-on on its port, and so does the control plane's health probe.
 resource "aws_vpc_security_group_ingress_rule" "addons_from_console" {
   count                        = local.addons_on ? 1 : 0
   security_group_id            = aws_security_group.addons[0].id
   ip_protocol                  = "tcp"
   from_port                    = 1024
   to_port                      = 65535
+  referenced_security_group_id = aws_security_group.console.id
+  description                  = "add-on from console"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "addons_from_control_plane" {
+  count                        = local.addons_on ? 1 : 0
+  security_group_id            = aws_security_group.addons[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = 1024
+  to_port                      = 65535
   referenced_security_group_id = aws_security_group.control_plane.id
-  description                  = "add-on from console and control plane"
+  description                  = "add-on health probe from the control plane"
+}
+
+# §6.20 AS6 (GAP-540): an agent's call reaches an add-on only through the gatekeeper-egress, which checks it and signs it.
+# Its own egress already covers every VPC address, so only this side opens. The agents' group is never named here (E1).
+resource "aws_vpc_security_group_ingress_rule" "addons_from_gatekeeper_egress" {
+  count                        = local.addons_on && !local.island_option_b ? 1 : 0
+  security_group_id            = aws_security_group.addons[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = 1024
+  to_port                      = 65535
+  referenced_security_group_id = aws_security_group.gatekeeper_egress.id
+  description                  = "agent calls to add-ons from gatekeeper-egress"
+}
+
+# Island option B: the gatekeeper-egress is in the operator VPC, so its egress subnets are named by CIDR, as for 8088.
+resource "aws_vpc_security_group_ingress_rule" "addons_from_gatekeeper_egress_cidr" {
+  for_each          = local.addons_on && local.island_option_b ? { for i, c in local.island_egress_subnet_cidrs : "addons_from_gw_${i}" => c } : {}
+  security_group_id = aws_security_group.addons[0].id
+  ip_protocol       = "tcp"
+  from_port         = 1024
+  to_port           = 65535
+  cidr_ipv4         = each.value
+  description       = "agent calls to add-ons from gatekeeper-egress"
 }
 
 # The add-on's own server calls to the factory API (sign-in discovery, token, whoami) land on the control plane on 8088.
@@ -151,6 +191,41 @@ resource "aws_efs_backup_policy" "addons" {
   }
 }
 
+# P3 (GAP-481): encrypted mounts through an access point only. The add-on task role's own policy grants the mount.
+resource "aws_efs_file_system_policy" "addons" {
+  count          = local.addons_on ? 1 : 0
+  file_system_id = aws_efs_file_system.addons[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AddonTasksThroughAnAccessPoint"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.addon_task[0].arn }
+        Action    = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]
+        Resource  = aws_efs_file_system.addons[0].arn
+        Condition = { Null = { "elasticfilesystem:AccessPointArn" = "false" } }
+      },
+      {
+        Sid       = "EncryptedOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.addons[0].arn
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "AccessPointOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.addons[0].arn
+        Condition = { Null = { "elasticfilesystem:AccessPointArn" = "true" } }
+      },
+    ]
+  })
+}
+
 resource "aws_efs_mount_target" "addons" {
   count           = local.addons_on ? length(local.agents_subnet_ids) : 0
   file_system_id  = aws_efs_file_system.addons[0].id
@@ -185,7 +260,7 @@ resource "aws_iam_role_policy" "addon_task" {
 }
 
 # The control plane manages add-ons: only services named factory-addon-* in this cluster, access points on the add-on
-# file system, names in the factory namespace, and passing the add-on task role (and the shared execution role) to ECS.
+# file system, names in the factory namespace, and passing the add-on task role and the add-on start-up role to ECS.
 resource "aws_iam_policy" "control_plane_addons" {
   count = local.addons_on ? 1 : 0
   name  = "${local.name}-control-plane-addons"
@@ -234,7 +309,7 @@ resource "aws_iam_policy" "control_plane_addons" {
         Sid       = "PassAddonRolesToEcsTasks"
         Effect    = "Allow"
         Action    = ["iam:PassRole"]
-        Resource  = [aws_iam_role.addon_task[0].arn, aws_iam_role.execution.arn]
+        Resource  = [aws_iam_role.addon_task[0].arn, aws_iam_role.addon_execution[0].arn]
         Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
       },
     ]

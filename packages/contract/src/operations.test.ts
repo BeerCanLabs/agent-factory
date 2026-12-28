@@ -181,7 +181,7 @@ describe('Operations Contract & Schema Generators', () => {
       {
         operationId: 'internal_checkout',
         method: 'POST',
-        pattern: '/api/v1/keymaster/checkout',
+        pattern: '/api/v1/gatekeeper-egress/keymaster/checkout',
         summary: 'Checkout secret',
         staff: 'keymaster',
         mcpExposure: 'internal',

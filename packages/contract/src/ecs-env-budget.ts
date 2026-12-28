@@ -4,6 +4,8 @@
  * ECS runtime share one exact accounting rule without creating a cross-service dependency cycle.
  */
 
+import { addonUrlVariable } from './addon.js';
+
 /** ECS RunTask refuses `overrides` longer than this (`Container Overrides length must be at most 8192`). */
 export const ECS_OVERRIDES_LIMIT = 8192;
 
@@ -107,8 +109,10 @@ export function estimateNonRebuiltRoutesBytes(routes?: readonly string[]): numbe
 }
 
 /** Worst-case UTF-8 bytes reserved for ECS containerOverrides wrapper and factory-injected run metadata. */
-export function estimateFactoryEcsHeadroomBytes(opts?: { routes?: readonly string[] }): number {
-  return FACTORY_FIXED_ENV_HEADROOM_BYTES + estimateNonRebuiltRoutesBytes(opts?.routes);
+export function estimateFactoryEcsHeadroomBytes(opts?: { routes?: readonly string[]; addons?: readonly string[] }): number {
+  // §6.20 AS6: one `FACTORY_ADDON_<NAME>_URL` for each add-on the agent is granted.
+  const addons = (opts?.addons ?? []).reduce((n, name) => n + ecsEnvEntryBytes(addonUrlVariable(name), `${WORST_CASE_EGRESS_ORIGIN}/addons/${name}`) + 1, 0);
+  return FACTORY_FIXED_ENV_HEADROOM_BYTES + estimateNonRebuiltRoutesBytes(opts?.routes) + addons;
 }
 
 export type PolicyEnvVarSize = {
@@ -135,7 +139,7 @@ export type PolicyEnvBudgetEvaluation = {
  */
 export function evaluatePolicyEnvBudget(
   entries: ReadonlyArray<readonly [string, string]>,
-  opts?: { routes?: readonly string[] },
+  opts?: { routes?: readonly string[]; addons?: readonly string[] },
 ): PolicyEnvBudgetEvaluation {
   let rawBytes = 0;
   let serializedEntriesBytes = 0;

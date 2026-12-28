@@ -6,11 +6,15 @@
  * package remains free of `@google-cloud/*` SDK dependencies (conformance: property-manager.test.ts).
  */
 
+import { gcsHandoff, stageAccounts, type GcpBuildHandoff } from '@beercanlabs/factory-property-manager/gcp/handoff';
 import {
   SKILL_CHECK_SCRIPT,
+  SKILL_TEST_SCRIPT,
   cleanFailure,
+  manifestB64,
   parseSkillCheckResult,
   skillCheckEnv,
+  stagedSkillChecker,
   type SkillChecker,
   type SkillCheckOutcome,
 } from '@beercanlabs/factory-registrar';
@@ -140,7 +144,7 @@ DL
     if [ -f "$PKG_FILE" ] && [ "$(python3 -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$PKG_FILE")" = "$PACKAGE_HASH" ]; then
       if ! tar -xzf "$PKG_FILE" -C "skill-repo/$SKILL_PATH"; then
         SKILL_CHECK_RESULT='{"passed":false,"failures":["package: extraction failed (corrupt or invalid tar.gz)"]}'
-      elif ! python3 /tmp/skill_check.py --dir "skill-repo/$SKILL_PATH" --venv /tmp/skill-check-venv --out /tmp/skill-check.json; then
+      elif ! python3 /tmp/skill_check.py --dir "skill-repo/$SKILL_PATH" --out /tmp/skill-check.json; then
         SKILL_CHECK_RESULT='{"passed":false,"failures":["check: skill check execution failed"]}'
       elif [ -s /tmp/skill-check.json ]; then
         SKILL_CHECK_RESULT="$(cat /tmp/skill-check.json)"
@@ -181,16 +185,46 @@ TOKPY
   if GIT_TERMINAL_PROMPT=0 git "\${AUTH[@]}" clone --no-checkout -- "$REPO_URL" skill-repo \\
     && (cd skill-repo && git -c advice.detachedHead=false checkout --detach "$GIT_COMMIT" && [ "$(git rev-parse HEAD)" = "$GIT_COMMIT" ]); then
     unset AUTH
-    python3 /tmp/skill_check.py --dir "skill-repo/$SKILL_PATH" --venv /tmp/skill-check-venv --out /tmp/skill-check.json || true
+    python3 /tmp/skill_check.py --dir "skill-repo/$SKILL_PATH" --out /tmp/skill-check.json || true
     if [ -s /tmp/skill-check.json ]; then SKILL_CHECK_RESULT="$(cat /tmp/skill-check.json)"; fi
   else
     SKILL_CHECK_RESULT='{"passed":false,"failures":["source: could not fetch the repository at the pinned commit"]}'
   fi
   unset AUTH
 fi
+# Only a skill that passed goes on to the test stage, which is the first to run any of it.
+if [[ "$SKILL_CHECK_RESULT" == '{"passed":true,'* ]]; then
+  tar -czf /tmp/source.tar.gz -C "skill-repo/$SKILL_PATH" . && python3 -I - "$HANDOFF_BUCKET" "$HANDOFF/source.tar.gz" <<'UP' || SKILL_CHECK_RESULT='{"passed":false,"failures":["checks: the source could not be passed to the test stage"]}'
+import json, sys, urllib.parse, urllib.request
+bucket, key = sys.argv[1:3]
+req = urllib.request.Request("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", headers={"Metadata-Flavor": "Google"})
+tok = json.loads(urllib.request.urlopen(req, timeout=5).read().decode())["access_token"]
+url = "https://storage.googleapis.com/upload/storage/v1/b/%s/o?uploadType=media&name=%s" % (bucket, urllib.parse.quote(key, safe=""))
+urllib.request.urlopen(urllib.request.Request(url, data=open("/tmp/source.tar.gz", "rb").read(), method="POST", headers={"Authorization": "Bearer " + tok, "Content-Type": "application/octet-stream"}), timeout=60)
+UP
+fi
 mkdir -p /builder/outputs
 printf '%s' "$SKILL_CHECK_RESULT" > /builder/outputs/output
-export SKILL_CHECK_RESULT
+`;
+
+/**
+ * The test stage: runs the skill's tests and dry run as an unprivileged user, from a link to that skill's source alone. The
+ * result goes where only this script can write.
+ */
+export const GCP_SKILL_TEST_STEP_SCRIPT = `cat > /tmp/skill_test.py <<'PY'
+${SKILL_TEST_SCRIPT.replace(/\n$/, '')}
+PY
+SKILL_TEST_RESULT='{"passed":false,"failures":["checks: the tests did not run"]}'
+mkdir -p /tmp/skill-test/skill
+if curl -fsS -o /tmp/skill-source.tar.gz "$SOURCE_URL" && tar -xzf /tmp/skill-source.tar.gz -C /tmp/skill-test/skill; then
+  rm -rf /tmp/skill-result && mkdir -m 700 /tmp/skill-result
+  python3 /tmp/skill_test.py --dir /tmp/skill-test/skill --work /tmp/skill-test --user 65534 --out /tmp/skill-result/result.json || true
+  if [ -s /tmp/skill-result/result.json ]; then SKILL_TEST_RESULT="$(cat /tmp/skill-result/result.json)"; fi
+else
+  SKILL_TEST_RESULT='{"passed":false,"failures":["source: the test stage could not read the source"]}'
+fi
+rm -rf /builder/outputs/output; mkdir -p /builder/outputs
+printf '%s' "$SKILL_TEST_RESULT" > /builder/outputs/output
 `;
 
 function decodeStepOutput(raw: string | undefined): string | undefined {
@@ -224,85 +258,71 @@ export function gcpSkillCheckOutcome(build: GcpSkillBuild): SkillCheckOutcome {
   };
 }
 
+/**
+ * SK1 on Cloud Build, in two builds with an account each (landing-zones/gcp/cloudbuild.tf): the first fetches the skill and
+ * reads it, and may hold the source token; the second runs it and holds no credential.
+ */
 export function cloudBuildSkillChecker(
   opts: {
     api?: GcpCloudBuildApi;
+    handoff?: GcpBuildHandoff;
     pollMs?: number;
     projectId?: string;
     serviceAccount?: string;
+    testServiceAccount?: string;
   } = {},
 ): SkillChecker {
   const api = opts.api ?? defaultGcpCloudBuildApi();
-  return {
+  const handoff = () => opts.handoff ?? gcsHandoff();
+  const project = () => {
+    const projectId = opts.projectId ?? process.env.FACTORY_GCP_PROJECT;
+    if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
+    return projectId;
+  };
+  const startBuild = async (id: string, account: string | undefined, script: string, env: Record<string, string>) => {
+    const projectId = project();
+    // Without an account of its own a build would run as the project's default one, which can do far more.
+    if (!account) throw new Error('the skill check account is not set (FACTORY_SKILL_CHECKER_SA)');
+    const build = await api.createBuild(projectId, {
+      serviceAccount: account.startsWith('projects/') ? account : `projects/${projectId}/serviceAccounts/${account}`,
+      timeout: '1800s',
+      // `script`, not `args`: Cloud Build reads `$NAME` in args as a substitution of its own.
+      steps: [{ id, name: 'python:3.12', script: `#!/usr/bin/env bash\n${script}`, env: Object.entries(env).map(([k, v]) => `${k}=${v}`) }],
+      options: { logging: 'CLOUD_LOGGING_ONLY' },
+    });
+    return build.id;
+  };
+  return stagedSkillChecker({
     name: 'cloudbuild',
     supportsPackages: false,
-    async start(req) {
-      const projectId = opts.projectId ?? process.env.FACTORY_GCP_PROJECT;
-      if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
-      const sa = opts.serviceAccount ?? process.env.FACTORY_SKILL_CHECKER_SA;
-      const sourceTokenHosts = (process.env.FACTORY_AGENT_SOURCE_TOKEN_HOSTS || 'github.com')
-        .split(/[,\s]+/)
-        .filter(Boolean)
-        .join(' ');
-      const gitTokenSecretId = process.env.FACTORY_AGENT_SOURCE_TOKEN_SECRET || '';
-
-      const envMap = {
+    handoff,
+    startRead: (req, folder) =>
+      startBuild('skill-check', opts.serviceAccount ?? process.env.FACTORY_SKILL_CHECKER_SA, GCP_SKILL_CHECK_STEP_SCRIPT, {
         ...skillCheckEnv(req),
-        FACTORY_GCP_PROJECT: projectId,
-        SOURCE_TOKEN_HOSTS: sourceTokenHosts,
-        GIT_TOKEN_SECRET_ID: gitTokenSecretId,
+        FACTORY_GCP_PROJECT: project(),
+        SOURCE_TOKEN_HOSTS: (process.env.FACTORY_AGENT_SOURCE_TOKEN_HOSTS || 'github.com').split(/[,\s]+/).filter(Boolean).join(' '),
+        GIT_TOKEN_SECRET_ID: process.env.FACTORY_AGENT_SOURCE_TOKEN_SECRET || '',
+        HANDOFF_BUCKET: handoff().bucket,
+        HANDOFF: folder,
         ...(process.env.FACTORY_SKILL_PACKAGES_URI ? { PACKAGE_STORE_URI: process.env.FACTORY_SKILL_PACKAGES_URI } : {}),
-      };
-      const stepEnv = Object.entries(envMap).map(([k, v]) => `${k}=${v}`);
-
-      const build: Record<string, unknown> = {
-        ...(sa
-          ? {
-              serviceAccount: sa.startsWith('projects/')
-                ? sa
-                : `projects/${projectId}/serviceAccounts/${sa}`,
-            }
-          : {}),
-        timeout: '1200s',
-        steps: [
-          {
-            id: 'skill-check',
-            name: 'python:3.12',
-            entrypoint: 'bash',
-            args: ['-c', GCP_SKILL_CHECK_STEP_SCRIPT],
-            env: stepEnv,
-          },
-        ],
-        options: {
-          logging: 'CLOUD_LOGGING_ONLY',
-        },
-      };
-      const { id } = await api.createBuild(projectId, build);
-      return id;
-    },
-    async result(runId) {
-      const projectId = opts.projectId ?? process.env.FACTORY_GCP_PROJECT;
-      if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
+      }),
+    startTest: (manifest, sourceUrl) =>
+      startBuild('skill-test', opts.testServiceAccount ?? stageAccounts().sandbox, GCP_SKILL_TEST_STEP_SCRIPT, { SOURCE_URL: sourceUrl, SKILL_MANIFEST_B64: manifestB64(manifest) }),
+    async outcome(_stage, buildId) {
       let errors = 0;
       for (;;) {
         await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? 10_000));
         let build: GcpSkillBuild | null;
         try {
-          build = await api.getBuild(projectId, runId);
+          build = await api.getBuild(project(), buildId);
           errors = 0;
         } catch (err) {
           if (++errors >= 30) throw err;
           continue;
         }
-        if (!build) {
-          return {
-            passed: false,
-            failures: [`checks: build ${runId} not found in Cloud Build; re-run the checks`],
-          };
-        }
-        if (build.status === 'SUCCESS') return gcpSkillCheckOutcome(build);
-        if (build.status && TERMINAL_FAILURES.has(build.status)) return gcpSkillCheckOutcome(build);
+        if (!build) return { passed: false, failures: [`checks: build ${buildId} not found in Cloud Build; re-run the checks`] };
+        if (build.status === 'SUCCESS' || (build.status && TERMINAL_FAILURES.has(build.status))) return gcpSkillCheckOutcome(build);
       }
     },
-  };
+  });
 }

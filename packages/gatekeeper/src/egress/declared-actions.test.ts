@@ -1,0 +1,128 @@
+import { after, before, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import type net from 'node:net';
+import { RunTokens } from '@beercanlabs/factory-auth';
+import type { SkillActionHoldRule } from '@beercanlabs/factory-bouncer';
+import { createGatekeeperEgress, type ControlClient, type RunContext } from './gatekeeper-egress.js';
+
+const tokens = new RunTokens('declared-test-run-token-key-0123456789a');
+const listen = (s: http.Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as net.AddressInfo).port)));
+
+/** The actions a shipped connector's skill declares. The manifests use one plain layout, so no YAML parser is needed. */
+function actionsOf(connector: string): SkillActionHoldRule[] {
+  const text = readFileSync(fileURLToPath(new URL(`../../../../connectors/${connector}/skill/skill.yaml`, import.meta.url)), 'utf8');
+  return [...text.matchAll(/- id: (\S+)\n {4}route: (\S+)\n {4}method: (\S+)\n {4}path: (\S+)\n {4}hold: (true|false)/g)].map((m) => ({ actionId: m[1], route: m[2], method: m[3], path: m[4], hold: m[5] === 'true' }));
+}
+
+/** As the control plane sends them: without `hold`, which only `skillHolds` carries. */
+const grantedOf = (connector: string) => actionsOf(connector).map(({ hold: _, ...a }) => a);
+
+describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrency: false }, () => {
+  const rows: Array<Record<string, any>> = [];
+  let seen = 0;
+  let ctx: RunContext;
+  let token = '';
+  let upstream: http.Server;
+  const gks: http.Server[] = [];
+  let recordOnly = 0;
+  let enforcing = 0;
+  let seq = 0;
+  const control: ControlClient = {
+    async runContext(id) { return id === ctx.run.runId ? structuredClone(ctx) : null; },
+    async requestApproval() { throw new Error('unused'); },
+    async holdRequest() { return { approvalId: 'h', state: 'pending' }; },
+    async consumeApproval() { return false; },
+    async ledger(e) { rows.push(e); },
+  };
+  before(async () => {
+    upstream = http.createServer((q, r) => {
+      seen++;
+      q.resume();
+      r.end('{}');
+    });
+    const u = `http://127.0.0.1:${await listen(upstream)}`;
+    const make = async (enforceDeclaredActions: boolean) => {
+      const gk = createGatekeeperEgress({ routes: ['microsoft-graph', 'google-gmail', 'plain'].map((id) => ({ id, kind: 'http' as const, upstream: u })), prices: {}, runTokens: tokens, control, providers: [], contextTtlMs: 0, enforceDeclaredActions });
+      gks.push(gk);
+      return listen(gk);
+    };
+    recordOnly = await make(false);
+    enforcing = await make(true);
+  });
+  after(() => {
+    for (const s of [...gks, upstream]) {
+      s.closeAllConnections();
+      s.close();
+    }
+  });
+  beforeEach(async () => {
+    rows.length = seen = 0;
+    ctx = { run: { runId: `r${++seq}`, agentId: 'a', state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['microsoft-graph', 'google-gmail', 'plain'] }, spend: { run: 0, day: 0, month: 0 } };
+    token = await tokens.mint({ runId: ctx.run.runId, agentId: 'a' });
+  });
+  const send = (port: number, path: string, method = 'POST') =>
+    new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path, method, headers: { 'x-factory-run-token': token, 'content-type': 'application/json' } }, (r) => {
+        let text = '';
+        r.on('data', (c) => (text += c));
+        r.on('end', () => resolve({ status: r.statusCode ?? 0, text }));
+      });
+      req.on('error', reject);
+      req.end(method === 'POST' ? '{}' : undefined);
+    });
+
+  it('d8.1 every way the Hotmail connector’s route sends mail is held, and drafts are not', async () => {
+    const actions = actionsOf('hotmail');
+    assert.ok(actions.length >= 10);
+    ctx.skillHolds = actions.filter((a) => a.hold);
+    const g = '/microsoft-graph';
+    for (const p of [
+      '/v1.0/me/sendMail', '/beta/me/sendMail', '/v1.0/users/x@example.com/sendMail', '/v1.0/me/microsoft.graph.sendMail', '/v1.0/me/SENDMAIL', '/v1.0/me/sendMail()',
+      '/v1.0/me/messages/1/send', '/v1.0/me/messages/1/reply', '/v1.0/me/messages/1/replyAll', '/v1.0/me/messages/1/forward', "/v1.0/me/messages('1')/send", '/v1.0/me/messages/1/microsoft.graph.reply',
+      '/beta/users/x/mailFolders/a/childFolders/b/messages/1/forward', '/v1.0/$batch', '/beta/$batch', '/v1.0/%24batch', '/v1.0/me/messages/1/./send', '/v1.0/me//messages/1/send',
+    ]) assert.equal((await send(recordOnly, g + p)).status, 202, p);
+    assert.equal(seen, 0);
+    for (const p of ['/v1.0/me/messages', '/v1.0/me/messages/1/createReply', '/v1.0/me/messages/1/move']) assert.equal((await send(recordOnly, g + p)).status, 200, p);
+  });
+  it('d8.1 every way the Gmail connector’s route sends mail is held, and drafts are not', async () => {
+    ctx.skillHolds = actionsOf('gmail').filter((a) => a.hold);
+    for (const p of ['/gmail/v1/users/me/messages/send', '/gmail/v1/users/me/drafts/send', '/upload/gmail/v1/users/me/messages/send?uploadType=media', '/resumable/upload/gmail/v1/users/x/drafts/send', '/batch', '/batch/gmail/v1']) {
+      assert.equal((await send(recordOnly, `/google-gmail${p}`)).status, 202, p);
+    }
+    assert.equal(seen, 0);
+    assert.equal((await send(recordOnly, '/google-gmail/gmail/v1/users/me/drafts')).status, 200);
+  });
+
+  it('an undeclared write is recorded, without what could name a person, and still forwarded', async () => {
+    ctx.grantedActions = grantedOf('hotmail');
+    assert.equal((await send(recordOnly, '/microsoft-graph/v1.0/users/ann@example.com/events/AAMk123=?x=secret')).status, 200);
+    const row = rows.find((r) => r.action === 'EGRESS_UNDECLARED_ACTION')!;
+    assert.deepEqual([row.method, row.pathShape], ['POST', '/v1.0/{}/{}/{}/{}'], 'only words the skill itself declares');
+    assert.ok(!JSON.stringify(rows).includes('ann@'));
+    await send(recordOnly, '/microsoft-graph/v1.0/me/messages/alice/Smith/v12');
+    assert.equal(rows.filter((r) => r.action === 'EGRESS_UNDECLARED_ACTION').at(-1)?.pathShape, '/v1.0/me/messages/{}/{}/{}', 'a plain name is not kept either');
+  });
+  it('once turned on, it is refused; declared writes, reads and routes without declarations are not', async () => {
+    ctx.grantedActions = grantedOf('hotmail');
+    const g = '/microsoft-graph/v1.0/me';
+    for (const [p, m] of [[`${g}/events`, 'POST'], [`${g}/messages/1`, 'DELETE'], [`${g}/messages/1`, 'PATCH'], [`${g}/Messages`, 'POST'], [`${g}/messages/%zz`, 'POST']]) {
+      const r = await send(enforcing, p, m);
+      assert.deepEqual([r.status, JSON.parse(r.text).error], [403, 'action_not_declared'], `${m} ${p}`);
+    }
+    assert.equal(seen, 0);
+    assert.equal(rows.filter((r) => r.action === 'EGRESS_DENIED_ACTION_NOT_DECLARED').length, 5);
+    assert.equal((await send(enforcing, `${g}/messages`)).status, 200);
+    assert.equal((await send(enforcing, `${g}/anything`, 'GET')).status, 200);
+    assert.equal((await send(enforcing, '/plain/x', 'DELETE')).status, 200);
+    ctx.skillHolds = actionsOf('hotmail');
+    assert.equal((await send(enforcing, `${g}/messages/1/send`)).status, 202, 'a held action is declared, and still held');
+    assert.equal((await send(enforcing, `${g}/Messages/1/SEND`)).status, 202, 'in any letter case');
+  });
+  it('until the control plane sends the declared actions, nothing is judged', async () => {
+    assert.equal((await send(enforcing, '/microsoft-graph/v1.0/me/events')).status, 200);
+    assert.equal(rows.some((r) => String(r.action).includes('DECLARED')), false);
+  });
+});

@@ -156,7 +156,7 @@ run "existing_endpoint_set_and_sg_are_baseline" {
   command = plan
 
   assert {
-    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs"])
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "secretsmanager"])
     error_message = "placement existing keeps ecr.api, ecr.dkr and logs"
   }
   assert {

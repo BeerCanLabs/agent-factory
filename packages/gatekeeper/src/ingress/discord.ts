@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Partials, Events, ActivityType, ChannelType, PermissionFlagsBits } from 'discord.js';
 import type { DiscordClient, Conversation, Presence, AgentActivity } from './index.js';
-import { wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
+import { notStartedText, wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
 import {
   TYPING_MIN_GAP_MS,
   applyActivityToStats,
@@ -570,6 +570,33 @@ export function createDiscordClient(
     client.user?.setStatus(discordStatus(currentPresence));
   });
 
+  /** The message was not handled: say why in the channel, in place of the standby or progress message. */
+  async function endTurnWith(channelId: string, text: string): Promise<void> {
+    const session = standbySessions.get(channelId);
+    const turn = activeTurns.get(channelId);
+    const indicatorId = turn?.progressMessageId || session?.messageId;
+    if (turn) {
+      turn.finalized = true;
+      turn.finalizeFailed = true;
+      if (turn.editTimer) {
+        clearTimeout(turn.editTimer);
+        turn.editTimer = undefined;
+      }
+    }
+    clearStandbySession(channelId);
+    clearActiveTurn(channelId);
+    resetIdlePresence();
+    try {
+      const channel = await client.channels.fetch(channelId);
+      if (channel && 'send' in channel && 'messages' in channel) {
+        if (indicatorId) await (await channel.messages.fetch(indicatorId)).edit(text);
+        else await channel.send(text);
+      }
+    } catch (err) {
+      console.warn('[gatekeeper-ingress] Failed to post the wake refusal:', err);
+    }
+  }
+
   return {
     get connected() {
       return client.isReady();
@@ -668,30 +695,10 @@ export function createDiscordClient(
       client.user?.setActivity(text, { type: ActivityType.Custom });
     },
     async refuseWake(channelId: string, window: string, kind: 'wake' | 'handoff' = 'wake') {
-      const session = standbySessions.get(channelId);
-      const turn = activeTurns.get(channelId);
-      const indicatorId = turn?.progressMessageId || session?.messageId;
-      if (turn) {
-        turn.finalized = true;
-        turn.finalizeFailed = true;
-        if (turn.editTimer) {
-          clearTimeout(turn.editTimer);
-          turn.editTimer = undefined;
-        }
-      }
-      clearStandbySession(channelId);
-      clearActiveTurn(channelId);
-      resetIdlePresence();
-      const text = wakeRefusedText(agentName, window, kind);
-      try {
-        const channel = await client.channels.fetch(channelId);
-        if (channel && 'send' in channel && 'messages' in channel) {
-          if (indicatorId) await (await channel.messages.fetch(indicatorId)).edit(text);
-          else await channel.send(text);
-        }
-      } catch (err) {
-        console.warn('[gatekeeper-ingress] Failed to post the wake refusal:', err);
-      }
+      await endTurnWith(channelId, wakeRefusedText(agentName, window, kind));
+    },
+    async tellNotStarted(channelId: string) {
+      await endTurnWith(channelId, notStartedText(agentName));
     },
     setInterceptor(fn: (msg: Omit<Conversation, 'agentId'>) => Promise<boolean>) {
       interceptor = fn;

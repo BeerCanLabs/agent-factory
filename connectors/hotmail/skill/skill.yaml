@@ -1,6 +1,6 @@
 spec: 1
 id: hotmail
-version: 1.0.0
+version: 1.1.0
 name: Hotmail
 description: Search, draft and send Hotmail or Outlook mail through Microsoft Graph and the factory gatekeeper-egress.
 language: python
@@ -31,6 +31,52 @@ actions:
     route: microsoft-graph
     method: POST
     path: /v1.0/me/sendMail
+    hold: true
+  # Every other way Graph sends mail, on any version, mailbox or folder. `**` is any path; `{x}` is any text.
+  - id: other_send
+    route: microsoft-graph
+    method: POST
+    path: /**/send
+    hold: true
+  - id: other_send_call
+    route: microsoft-graph
+    method: POST
+    path: /**/send{call}
+    hold: true
+  - id: other_reply
+    route: microsoft-graph
+    method: POST
+    path: /**/reply
+    hold: true
+  - id: other_reply_call
+    route: microsoft-graph
+    method: POST
+    path: /**/reply{call}
+    hold: true
+  - id: other_forward
+    route: microsoft-graph
+    method: POST
+    path: /**/forward
+    hold: true
+  - id: other_forward_call
+    route: microsoft-graph
+    method: POST
+    path: /**/forward{call}
+    hold: true
+  - id: other_typed_call
+    route: microsoft-graph
+    method: POST
+    path: /**/microsoft.graph.{call}
+    hold: true
+  - id: batch_requests
+    route: microsoft-graph
+    method: POST
+    path: /**/$batch
+    hold: true
+  - id: batch_requests_call
+    route: microsoft-graph
+    method: POST
+    path: /**/$batch{call}
     hold: true
 smoke:
   action: search_mail

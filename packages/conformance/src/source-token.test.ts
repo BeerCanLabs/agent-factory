@@ -10,16 +10,15 @@ describe('S1 the source token goes only to allowed source hosts', () => {
 
   it('every CodeBuild project that clones registered repositories is covered', () => {
     const names = projects.map((m) => m[1]).sort();
-    assert.ok(names.includes('factory_agent_builder'), names.join(','));
-    assert.ok(names.includes('factory_skill_checker'), names.join(','));
-    assert.ok(names.includes('factory_skills_builder'), names.join(','));
+    const holders = projects.filter((m) => /GIT_TOKEN_SECRET_ID/.test(m[0])).map((m) => m[1]).sort();
+    assert.deepEqual(holders, ['factory_agent_fetcher', 'factory_skill_checker'], `only the fetch stages are given the token (L3), of ${names.join(',')}`);
   });
 
   for (const [block, name] of projects.map((m) => [m[0], m[1]] as const)) {
     if (!/GIT_TOKEN_SECRET_ID/.test(block)) continue;
     it(`${name} fetches the token only for an allowed host, from var.agent_source_token_hosts`, () => {
       assert.match(block, /name\s*=\s*"SOURCE_TOKEN_HOSTS"[\s\S]*?var\.agent_source_token_hosts/, 'SOURCE_TOKEN_HOSTS comes from the variable');
-      // The skills builder (TSK-272) reads the token only in compose-skills.sh, which the buildspec embeds.
+      // compose-skills.sh, which a buildspec may embed, is held to the same rule.
       const script = /compose-skills\.sh/.test(block) ? read('landing-zones/aws/compose-skills.sh') : '';
       const fetches = [...block.matchAll(/if \[ -n "\$GIT_TOKEN_SECRET_ID" \]([^\n]*)then/g), ...script.matchAll(/if \[ -n "\$\{GIT_TOKEN_SECRET_ID:-\}" \]([^\n]*)then/g)];
       assert.ok(fetches.length > 0, 'the build reads the token somewhere');

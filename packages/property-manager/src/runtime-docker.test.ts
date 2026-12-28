@@ -31,10 +31,19 @@ describe('dockerRuntime', () => {
     assert.equal(create.HostConfig.Privileged, false);
     assert.equal(create.HostConfig.ReadonlyRootfs, true);
     assert.deepEqual(create.HostConfig.CapDrop, ['ALL']);
+    assert.equal(create.HostConfig.Init, true, 'BR1: an init process');
     assert.deepEqual(create.HostConfig.Mounts, [{ Type: 'volume', Source: 'factory-mind', Target: '/store/echo-agent', VolumeOptions: { Subpath: 'echo-agent' } }]);
     assert.ok(create.Env.includes('FACTORY_RUN_ID=r1'));
     assert.ok(create.Env.includes('MEMORY_STORE_DIR=/store'));
     assert.deepEqual(made, ['echo-agent']);
+  });
+
+  it('BR1 a stopped agent gets up to 120 seconds to save and end', async () => {
+    const { api, calls } = fakeApi();
+    const rt = dockerRuntime({ api, images: { 'echo-agent': 'img' }, network: 'n' });
+    const { handle } = await rt.start(agent, {}, { runId: 'r9', runEnv: {} });
+    await rt.stop(agent, handle);
+    assert.ok(calls.some((c) => c.path === '/containers/c123/stop?t=120'), calls.map((c) => c.path).join());
   });
 
   it('reports exit codes, removes finished containers, and refuses unmapped agents', async () => {

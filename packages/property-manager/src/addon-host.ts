@@ -22,6 +22,8 @@ export type AddonHost = {
   /** Deletes the add-on's stored data. */
   purge(name: string): Promise<void>;
   status(name: string): Promise<AddonHostStatus>;
+  /** What a factory caller must send with a request to an add-on's address. Absent when the network alone decides who may call. */
+  callHeaders?(url: string): Promise<Record<string, string>>;
 };
 
 /** For tests and for factories with no add-on host: records what was asked and reports a given address. */

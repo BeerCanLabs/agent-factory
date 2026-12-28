@@ -51,7 +51,7 @@ test('Demo 4: interactive install asks tier and Cloudflare edge, takes the tunne
   assert.doesNotMatch(out.text, /Console head:/);
   assert.doesNotMatch(out.text, /Ingress mode:/);
   assert.match(out.text, /low-traffic monthly infrastructure estimates, not quotes/);
-  assert.match(out.text, /\$77\.28/);
+  assert.match(out.text, /\$115\.49/);
   assert.doesNotMatch(out.text, /Resolved knobs:/);
   assert.match(out.text, /Continue/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'demo4-prod.json'), 'utf8'));

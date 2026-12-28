@@ -64,7 +64,7 @@ OPS: list[tuple[str, str, str, str, dict]] = [
         "Search the skill catalog before writing a new skill.",
         {"type": "object", "properties": {"query": {"type": "string"}, "capability": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}},
     ),
-    ("validate_skill_package", "skills.build", "validate_package", "Validate a skill package without saving it. Static checks only: the package is not run, so never say it was run or tested. Returns diagnostics to fix.", _FILES),
+    ("validate_skill_package", "skills.build", "validate_package", "Validate a skill package without saving it. Returns diagnostics to fix, or valid with dryRun. The tests and dry run take a few minutes in the factory's isolated test stage: while dryRun.state is running or busy, validate the same package again later to read the result. Say it was run or tested only when dryRun.ran is true.", _FILES),
     (
         "register_skill_package",
         "skills.build",

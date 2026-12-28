@@ -98,14 +98,19 @@ override_resource {
 }
 
 override_resource {
-  target          = aws_iam_role.accountant
+  target          = aws_iam_role.addon_execution
   override_during = plan
   values          = { arn = "arn:aws:iam::123456789012:role/example" }
 }
 
 override_resource {
-  target          = aws_secretsmanager_secret.generated
+  target          = aws_iam_role.accountant
   override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example" }
+}
+
+override_data {
+  target          = data.aws_secretsmanager_secret.platform_key
   values          = { arn = "arn:aws:secretsmanager:us-example-1:123456789012:secret:example" }
 }
 

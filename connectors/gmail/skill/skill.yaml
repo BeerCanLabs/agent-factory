@@ -1,6 +1,6 @@
 spec: 1
 id: gmail
-version: 1.1.0
+version: 1.2.0
 name: Gmail
 description: Search Gmail, create drafts, and read Google Calendar through the factory gatekeeper-egress. Direct sending stays gated. Calendar writes stay off.
 language: python
@@ -26,6 +26,22 @@ actions:
     method: POST
     path: /gmail/v1/users/{userId}/drafts
     hold: false
+  # Every way Gmail sends mail, uploads and batches included. `**` is any path.
+  - id: send_message
+    route: google-gmail
+    method: POST
+    path: /**/messages/send
+    hold: true
+  - id: send_draft
+    route: google-gmail
+    method: POST
+    path: /**/drafts/send
+    hold: true
+  - id: batch_requests
+    route: google-gmail
+    method: POST
+    path: /**/batch/**
+    hold: true
   - id: list_calendars
     route: google-calendar
     method: GET

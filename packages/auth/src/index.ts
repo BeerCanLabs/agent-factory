@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { SignJWT, createLocalJWKSet, createRemoteJWKSet, decodeProtectedHeader, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
+import { RUN_TOKEN_AUDIENCE, RUN_TOKEN_ISSUER, RUN_TOKEN_TYP, runTokenHeader, verifyPublicRunToken, verifySharedRunToken, publicRunTokenVerifier, type RunTokenClaims } from './run-token-verifier.js';
+import { SignJWT, createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { parseIssuerAliases, publicJwksOf, stripTrailingSlash, type AsKeySet } from './as-keys.js';
 
 export {
@@ -16,6 +17,19 @@ export {
   type JwksFetcher,
 } from './access.js';
 
+export {
+  JWKS_FRESH_MS,
+  JWKS_RETRY_MS,
+  PublicRunTokenVerifier,
+  RUN_TOKEN_AUDIENCE,
+  RUN_TOKEN_ISSUER,
+  RUN_TOKEN_TYP,
+  publicRunTokenVerifier,
+  type PublicRunTokenOptions,
+  type RunTokenClaims,
+} from './run-token-verifier.js';
+export * from './addon-assertion.js';
+export { AddressLimit, PendingTable, clientAddress, trustedProxyCountFromEnv } from './client-address.js';
 export { API_KEY_PREFIX, apiKeyFromAuthorization, generateApiKey, hashApiKey, sameHash } from './keys.js';
 export {
   AS_SIGNING_ALG,
@@ -337,20 +351,15 @@ export function authFromEnv(env: NodeJS.ProcessEnv = process.env, log: (line: st
   return providers.length === 1 ? providers[0] : anyAuth(providers);
 }
 
-/** Audience of every run token, HS256 and ES256. */
-export const RUN_TOKEN_AUDIENCE = 'agent-factory:run';
-/** `typ` header of a run token. Access tokens (`at+jwt`) signed by the same AS key are not run tokens. */
-export const RUN_TOKEN_TYP = 'factory-run+jwt';
 /** Current run-token lifetime: six hours. */
 export const RUN_TOKEN_TTL_SEC = 6 * 3600;
-/** Issuer of an HS256 run token, and of an ES256 run token when no AS issuer is configured. */
-export const RUN_TOKEN_ISSUER = 'agent-factory';
 
 export type RunTokenAlg = 'HS256' | 'ES256';
 
 /**
  * `FACTORY_RUN_TOKEN_ALG`. Unset and `HS256` keep today's shared-secret tokens.
- * `ES256` is the AS-signed path (#601). Leave it unset until #764 verifies those tokens at egress.
+ * `ES256` is the AS-signed path (#601). Leave it unset until every landing zone keeps a permanent signing key and the
+ * gatekeeper-egress verifies with `PublicRunTokenVerifier` (GAP-524).
  */
 export function runTokenAlgFromEnv(env: NodeJS.ProcessEnv = process.env): RunTokenAlg {
   const raw = (env.FACTORY_RUN_TOKEN_ALG ?? '').trim();
@@ -362,7 +371,7 @@ export function runTokenAlgFromEnv(env: NodeJS.ProcessEnv = process.env): RunTok
 export type RunTokensOptions = {
   /** Defaults to HS256. ES256 mints with the active AS key and verifies via its public JWKS. */
   alg?: RunTokenAlg;
-  /** Required when `alg` is ES256. Verification uses only the public JWKS. */
+  /** Required when `alg` is ES256; unused otherwise. Verification uses only the public JWKS. */
   asKeys?: AsKeySet;
   /** ES256 `iss`. Defaults to `agent-factory`. */
   issuer?: string;
@@ -373,10 +382,12 @@ export type RunTokensOptions = {
 
 /**
  * Run tokens for this process. The flag defaults off, so a caller that passes no alg gets HS256
- * even when an AS key set is available. Egress keeps constructing `new RunTokens(secret)` until #764.
+ * even when an AS key set is available.
  */
 export function runTokensFromEnv(env: NodeJS.ProcessEnv = process.env, asKeys?: AsKeySet): RunTokens {
   const alg = runTokenAlgFromEnv(env);
+  // A key made at start-up is gone after a restart, and every live run's token with it (A2, GAP-524).
+  if (alg === 'ES256' && asKeys?.ephemeral) throw new Error('FACTORY_RUN_TOKEN_ALG=ES256 needs a permanent signing key: set FACTORY_AS_SIGNING_KEY or FACTORY_AS_SIGNING_KEY_SECRET');
   const issuer = stripTrailingSlash(
     env.FACTORY_AS_ISSUER?.trim() || env.FACTORY_LOGIN_BASE_URL?.trim() || env.FACTORY_PUBLIC_BASE_URL?.trim() || RUN_TOKEN_ISSUER,
   );
@@ -389,16 +400,27 @@ export function runTokensFromEnv(env: NodeJS.ProcessEnv = process.env, asKeys?: 
 }
 
 /**
+ * What a service that only checks run tokens uses (the gatekeeper-egress). It follows the same `FACTORY_RUN_TOKEN_ALG` as
+ * the control plane: with `ES256` it holds no key at all; until then it needs the shared `FACTORY_RUN_TOKEN_KEY`.
+ */
+export function runTokenVerifierFromEnv(controlPlaneUrl: string, env: NodeJS.ProcessEnv = process.env): { verify(token: string | undefined): Promise<RunTokenClaims | null> } {
+  if (runTokenAlgFromEnv(env) === 'ES256') return publicRunTokenVerifier(controlPlaneUrl);
+  if (!env.FACTORY_RUN_TOKEN_KEY) throw new Error('FACTORY_RUN_TOKEN_KEY is required unless FACTORY_RUN_TOKEN_ALG=ES256');
+  return new RunTokens(env.FACTORY_RUN_TOKEN_KEY);
+}
+
+/**
  * Short-lived credential an agent run presents to the factory and its gatekeeper-egress.
  * Default: HS256 over FACTORY_RUN_TOKEN_KEY, shared by the control plane (mint) and gatekeeper-egress (verify).
  * `FACTORY_RUN_TOKEN_ALG=ES256`: mint with the active AS key and verify via the public JWKS (current and previous).
- * HS256 tokens stay accepted while that flag is on, until they expire. Signature and expiry only;
+ * Whichever kind is on is the only one accepted: a run holding the other kind ends at the switch. Signature and expiry only;
  * the holder must also confirm the run is still live.
  */
 export class RunTokens {
   private readonly key: Uint8Array;
+  /** The key these tokens are signed with is gone after a restart. */
   readonly ephemeral: boolean;
-  /** Signing algorithm for tokens this instance mints. Verification of HS256 stays available either way. */
+  /** Signing algorithm of the tokens this instance mints, and the only one it accepts. */
   readonly alg: RunTokenAlg;
   private readonly ttlSec: number;
   private readonly asKeys?: AsKeySet;
@@ -408,15 +430,13 @@ export class RunTokens {
   constructor(secret: string | undefined, ttlOrOpts: number | RunTokensOptions = RUN_TOKEN_TTL_SEC) {
     const opts: RunTokensOptions = typeof ttlOrOpts === 'number' ? { ttlSec: ttlOrOpts } : ttlOrOpts;
     if (secret && secret.length < 32) throw new Error('FACTORY_RUN_TOKEN_KEY must be at least 32 characters');
-    this.ephemeral = !secret;
     this.key = secret ? new TextEncoder().encode(secret) : randomBytes(32);
     this.alg = opts.alg ?? 'HS256';
+    this.ephemeral = this.alg === 'ES256' ? Boolean(opts.asKeys?.ephemeral) : !secret;
     this.ttlSec = opts.ttlSec ?? RUN_TOKEN_TTL_SEC;
     if (!Number.isFinite(this.ttlSec) || this.ttlSec <= 0) throw new Error('run token lifetime must be a positive number of seconds');
-    if (this.alg === 'ES256') {
-      if (!opts.asKeys) throw new Error('FACTORY_RUN_TOKEN_ALG=ES256 requires the AS signing key set');
-      this.asKeys = opts.asKeys;
-    }
+    if (this.alg === 'ES256' && !opts.asKeys) throw new Error('FACTORY_RUN_TOKEN_ALG=ES256 requires the AS signing key set');
+    if (this.alg === 'ES256') this.asKeys = opts.asKeys;
     this.esIssuer = stripTrailingSlash(opts.issuer?.trim() || RUN_TOKEN_ISSUER);
     this.esIssuers = [...new Set([this.esIssuer, ...(opts.issuerAliases ?? []).map((v) => stripTrailingSlash(v.trim()))].filter(Boolean))];
   }
@@ -428,13 +448,10 @@ export class RunTokens {
 
   async verify(token: string | undefined): Promise<{ runId: string; agentId: string } | null> {
     if (!token) return null;
-    const alg = headerAlg(token);
-    if (alg === 'ES256') {
-      if (this.alg !== 'ES256') return null;
-      return this.verifyEs256(token);
-    }
-    if (alg !== undefined && alg !== 'HS256') return null;
-    return this.verifyHs256(token);
+    const { alg } = runTokenHeader(token);
+    // One kind at a time (A2): the kind this factory mints is the only one it accepts.
+    if (alg !== this.alg) return null;
+    return this.asKeys ? verifyPublicRunToken(token, publicJwksOf(this.asKeys), this.esIssuers) : verifySharedRunToken(token, this.key);
   }
 
   private mintHs256(run: { runId: string; agentId: string }): Promise<string> {
@@ -448,21 +465,6 @@ export class RunTokens {
       .sign(this.key);
   }
 
-  private async verifyHs256(token: string): Promise<{ runId: string; agentId: string } | null> {
-    try {
-      const { payload } = await jwtVerify(token, this.key, {
-        issuer: RUN_TOKEN_ISSUER,
-        audience: RUN_TOKEN_AUDIENCE,
-        algorithms: ['HS256'],
-        typ: RUN_TOKEN_TYP,
-      });
-      if (typeof payload.run !== 'string' || typeof payload.sub !== 'string') return null;
-      return { runId: payload.run, agentId: payload.sub };
-    } catch {
-      return null;
-    }
-  }
-
   private mintEs256(run: { runId: string; agentId: string }): Promise<string> {
     const keys = this.asKeys;
     if (!keys) throw new Error('FACTORY_RUN_TOKEN_ALG=ES256 requires the AS signing key set');
@@ -474,42 +476,5 @@ export class RunTokens {
       .setIssuedAt()
       .setExpirationTime(`${this.ttlSec}s`)
       .sign(keys.current.privateKey);
-  }
-
-  /** Public JWKS only. A rotated-out key still in the set verifies; an unknown `kid` does not. */
-  private async verifyEs256(token: string): Promise<{ runId: string; agentId: string } | null> {
-    const keys = this.asKeys;
-    if (!keys) return null;
-    let header: ReturnType<typeof decodeProtectedHeader>;
-    try {
-      header = decodeProtectedHeader(token);
-    } catch {
-      return null;
-    }
-    if (header.alg !== 'ES256' || header.typ !== RUN_TOKEN_TYP || typeof header.kid !== 'string' || !header.kid) return null;
-    const jwks = publicJwksOf(keys);
-    if (!jwks.keys.some((key) => key.kid === header.kid)) return null;
-    try {
-      const { payload } = await jwtVerify(token, createLocalJWKSet({ keys: jwks.keys }), {
-        issuer: this.esIssuers,
-        audience: RUN_TOKEN_AUDIENCE,
-        algorithms: ['ES256'],
-        typ: RUN_TOKEN_TYP,
-      });
-      if (typeof payload.sub !== 'string' || !payload.sub) return null;
-      if (typeof payload.agent !== 'string' || !payload.agent) return null;
-      return { runId: payload.sub, agentId: payload.agent };
-    } catch {
-      return null;
-    }
-  }
-}
-
-function headerAlg(token: string): string | undefined {
-  try {
-    const alg = decodeProtectedHeader(token).alg;
-    return typeof alg === 'string' ? alg : undefined;
-  } catch {
-    return undefined;
   }
 }

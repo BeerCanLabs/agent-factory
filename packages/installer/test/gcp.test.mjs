@@ -34,6 +34,25 @@ test('GCP record validates with the same rules as AWS, minus the ACM certificate
   assert.ok(validate({ ...rec(), network: { ...rec().network, egress_mode: 'none' } }).some((e) => /acknowledge_no_egress/.test(e)));
 });
 
+const RUNTIME = { shared_runtime_image: 'ghcr.io/beercanlabs/factory-agent-runtime:abc1234', shared_runtime_digest: `sha256:${'b'.repeat(64)}`, shared_runtime_commit: 'c'.repeat(40), shared_runtime_repo: 'https://github.com/example/factory' };
+
+test('RT1: the shared runtime the release names is deployed from the factory\'s own registry, by its signed digest', async () => {
+  const p = await loadProvider(moduleDir);
+  const cfg = toProviderConfig({ ...rec(), images: { ...rec().images, ...RUNTIME } });
+  assert.deepEqual(p.validate(cfg), []);
+  const vars = p.toTfvars(cfg);
+  assert.equal(vars.shared_runtime_image, `us-east1-docker.pkg.dev/acme-factory-01/factory-prod-platform/factory-agent-runtime@${RUNTIME.shared_runtime_digest}`);
+  assert.deepEqual([vars.shared_runtime_commit, vars.shared_runtime_repo], [RUNTIME.shared_runtime_commit, RUNTIME.shared_runtime_repo]);
+  assert.deepEqual(p.mirrorPlan(cfg).at(-1), { name: 'factory-agent-runtime', source: `ghcr.io/beercanlabs/factory-agent-runtime@${RUNTIME.shared_runtime_digest}`, digest: RUNTIME.shared_runtime_digest });
+  // A release that does not say which runtime it was signed with, or built from, is refused.
+  for (const key of ['shared_runtime_digest', 'shared_runtime_commit']) {
+    const images = { ...rec().images, ...RUNTIME };
+    delete images[key];
+    assert.ok(p.validate(toProviderConfig({ ...rec(), images })).some((e) => e.includes(key)), key);
+  }
+  assert.equal(p.toTfvars(toProviderConfig(rec())).shared_runtime_image, '', 'a record without one still installs');
+});
+
 test('the shared record maps onto the GCP provider with renamed endpoints intact, and the shipped provider accepts it', async () => {
   const cfg = toProviderConfig(rec());
   assert.deepEqual(cfg.hostnames, { auth: 'login.acme.test', api: 'factoryapi.acme.test', console: 'garrison.acme.test', extra: [] });

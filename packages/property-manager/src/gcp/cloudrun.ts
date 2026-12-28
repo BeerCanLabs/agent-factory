@@ -9,6 +9,7 @@ import { toGcpSecretId } from '@beercanlabs/factory-secrets-bind';
 import { RunLogsUnavailableError, type RunLogLine, type RunLogPage } from '../runtime.js';
 import { parseJobMap } from '../runtime-cloudrun.js';
 import { agentContainerSecrets, secretName } from '../aws/gatekeeper-held.js';
+import { pinnedArImage, type GcpRegistryClient } from './image-digest.js';
 
 type Job = protos.google.cloud.run.v2.IJob;
 type EnvVar = protos.google.cloud.run.v2.IEnvVar;
@@ -61,7 +62,7 @@ export async function registerAgentJob(
   serviceAccountEmail: string,
   memoryPrefix: string = agentId,
   launchEnv: Record<string, string> = {},
-  opts: { client?: Pick<JobsClient, 'createJob' | 'updateJob'> } = {},
+  opts: { client?: Pick<JobsClient, 'createJob' | 'updateJob'>; registry?: GcpRegistryClient } = {},
 ): Promise<string> {
   const projectId = process.env.FACTORY_GCP_PROJECT;
   if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
@@ -69,6 +70,8 @@ export async function registerAgentJob(
   const region = process.env.FACTORY_GCP_REGION;
   if (!region) throw new Error('FACTORY_GCP_REGION environment variable is not set');
 
+  // L4: the job names the image by digest.
+  const image = await pinnedArImage(imageUri, { client: opts.registry });
   const client = opts.client ?? new JobsClient();
   const parent = `projects/${projectId}/locations/${region}`;
   const jobName = `factory-agent-${agentId}`;
@@ -114,7 +117,7 @@ export async function registerAgentJob(
                   {
                     network: vpcNetwork,
                     subnetwork: agentsSubnet,
-                    tags: ['factory-agent'],
+                    tags: ['factory-agent'], // the landing zone's agent firewall rules target this tag
                   },
                 ],
                 egress: 'ALL_TRAFFIC' as const,
@@ -123,7 +126,7 @@ export async function registerAgentJob(
           : {}),
         containers: [
           {
-            image: imageUri,
+            image,
             name: 'worker',
             resources: {
               limits: {
@@ -197,6 +200,7 @@ export async function readAgentRunLogs(
   if (!projectId) throw new RunLogsUnavailableError();
   const limit = Math.min(Math.max(1, Math.floor(opts.limit || 200)), 1000);
   const execShort = executionHandle.split('/').pop() || executionHandle;
+  if (!/^[A-Za-z0-9-]+$/.test(execShort) || !/^[A-Za-z0-9-]+$/.test(agentId)) throw new RunLogsUnavailableError();
   const jobName = parseJobMap(process.env.FACTORY_CLOUDRUN_JOBS)[agentId] || `factory-agent-${agentId}`;
   const filter = `resource.type="cloud_run_job" AND resource.labels.job_name="${jobName}" AND labels."run.googleapis.com/execution_name"="${execShort}"`;
   const fetchFn = opts.fetch ?? fetch;

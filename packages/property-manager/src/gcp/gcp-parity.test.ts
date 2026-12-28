@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSkillsImage, readAgentBuild } from './cloudbuild.js';
+import { buildSkillsImage, readAgentBuild, type GcpBuild } from './cloudbuild.js';
 import { deleteAgentJob, readAgentRunLogs, registerAgentJob } from './cloudrun.js';
 import { deleteAgentServiceAccount, provisionAgentServiceAccount } from './iam.js';
 import { gcpDeployProvider } from './deploy.js';
@@ -15,11 +15,12 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
     assert.equal(typeof dp.readBuild, 'function');
   });
 
-  it('buildSkillsImage refuses base images outside this project Artifact Registry and emits onBuild progress', async () => {
+  it('L3 buildSkillsImage reads packages with the source account, pushes with the publisher, runs no submitted code, and reports progress', async () => {
     const saved = { ...process.env };
     process.env.FACTORY_GCP_PROJECT = 'acme-proj';
     process.env.FACTORY_GCP_REGION = 'us-central1';
     process.env.FACTORY_ARTIFACT_REGISTRY = 'us-central1-docker.pkg.dev/acme-proj/factory-prod-agents/dynamic';
+    process.env.FACTORY_BUILDER_SA = 'factory-prod-cb@acme-proj.iam.gserviceaccount.com';
     try {
       await assert.rejects(
         () => buildSkillsImage('donna', { image: 'docker.io/library/node:22', commit: 'a'.repeat(40) }, [{ id: 's1', version: '1.0.0', packageHash: 'b'.repeat(64) }], { pollMs: 0 }),
@@ -27,25 +28,41 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
       );
 
       const updates: string[] = [];
-      let createdBuild: any;
+      const created: GcpBuild[] = [];
+      const DIGEST = `sha256:${'e'.repeat(64)}`;
+      let published = false;
+      const registry = {
+        async request() {
+          if (!published) throw Object.assign(new Error('no such tag'), { code: 404 });
+          return { data: { version: `projects/p/locations/l/repositories/r/packages/i/versions/${DIGEST}` } };
+        },
+      };
+      const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async () => '', writeOnceUrl: async () => '', put: async () => undefined };
       const client = {
         async createBuild(req: any) {
-          createdBuild = req.build;
-          return [{ metadata: { build: { id: 'bld-1' } } }] as any;
+          created.push(req.build);
+          published = created.length === 2;
+          return [{ metadata: { build: { id: `bld-${created.length}` } } }] as any;
         },
         async getBuild() {
           return [{ id: 'bld-1', status: 'SUCCESS', steps: [{ id: 'push', status: 'SUCCESS' }] }] as any;
         },
       };
-      const uri = await buildSkillsImage(
+      const build = () => buildSkillsImage(
         'donna',
         { image: 'us-central1-docker.pkg.dev/acme-proj/factory-prod-platform/factory-agent-runtime@sha256:' + 'c'.repeat(64), commit: 'a'.repeat(40) },
         [{ id: 'action-scheduling', version: '1.0.0', packageHash: 'd'.repeat(64) }],
-        { client, pollMs: 0, packageStoreUri: 'gcs://cfg/skill-packages', onBuild: (b) => updates.push(b.status) },
+        { client, registry, handoff, pollMs: 0, packageStoreUri: 'gcs://cfg/skill-packages', onBuild: (b) => updates.push(`${b.buildId} ${b.status}`) },
       );
-      assert.match(uri, /^us-central1-docker\.pkg\.dev\/acme-proj\/factory-prod-agents\/dynamic:donna-aaaaaaaaaaaa-[0-9a-f]{12}$/);
-      assert.deepEqual(updates, ['QUEUED', 'SUCCESS']);
-      assert.equal(createdBuild.steps[0].id, 'skills');
+      const image = `us-central1-docker.pkg.dev/acme-proj/factory-prod-agents/dynamic@${DIGEST}`;
+      assert.equal(await build(), image);
+      assert.deepEqual(updates, ['bld-1 QUEUED', 'bld-1 SUCCESS', 'bld-2 QUEUED', 'bld-2 SUCCESS']);
+      assert.deepEqual(created.map((b) => b.serviceAccount?.split('/').pop()), ['factory-prod-cb-source@acme-proj.iam.gserviceaccount.com', 'factory-prod-cb@acme-proj.iam.gserviceaccount.com']);
+      assert.deepEqual(created.map((b) => b.steps?.map((s) => s.id)), [['skills', 'store'], ['image', 'seal', 'push']]);
+      assert.ok(created[0].steps?.[0].env?.includes('PACKAGE_STORE_URI=gcs://cfg/skill-packages'));
+      assert.match(created[1].steps?.[1].script ?? '', /docker build --network none/);
+      assert.equal(await build(), image, 'L4: the tag is written once');
+      assert.equal(created.length, 2);
     } finally {
       process.env = saved;
     }
@@ -59,7 +76,7 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
     process.env.FACTORY_GCP_AGENTS_SUBNET = 'projects/acme-proj/regions/us-central1/subnetworks/a';
     try {
       let captured: any;
-      await registerAgentJob('donna', 'img:1', [], 'sa@acme', 'donna', {}, {
+      await registerAgentJob('donna', `us-central1-docker.pkg.dev/acme-proj/r/i@sha256:${'d'.repeat(64)}`, [], 'sa@acme', 'donna', {}, {
         client: {
           async createJob(req: any) {
             captured = req.job;
@@ -88,14 +105,14 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
       const client = {
         async request(opts: any) {
           calls.push(`${opts.method} ${opts.url}`);
-          if (opts.url.endsWith('/iam') && opts.method === 'GET') {
+          if (opts.url.includes('/iam?') && opts.method === 'GET') {
             return { data: { bindings: [{ role: 'roles/storage.objectAdmin', members: ['serviceAccount:factory-agent-juror@acme-proj.iam.gserviceaccount.com'] }] } };
           }
           return { data: {} };
         },
       };
       await provisionAgentServiceAccount('juror', [], { client, memory: false });
-      assert.ok(!calls.some((c) => c.endsWith('/iam') || c.includes('/managedFolders')));
+      assert.ok(!calls.some((c) => c.includes('/iam?') || c.endsWith('/iam') || c.includes('/managedFolders')));
       const deleted = await deleteAgentServiceAccount('juror', { client, memoryPrefix: 'juror' });
       assert.deepEqual(deleted, ['factory-agent-juror@acme-proj.iam.gserviceaccount.com']);
       assert.ok(calls.some((c) => c.startsWith('PUT ') && c.endsWith('/managedFolders/juror%2F/iam')));

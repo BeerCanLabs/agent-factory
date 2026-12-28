@@ -19,6 +19,8 @@ import { checkCallbackUrl, deliverCallback, type CallbackPolicy } from './callba
 import { isTerminal, type Run, type RunState, type RunStore, type RunTokens } from './runs.js';
 import type { Runtime } from './runtime.js';
 import { isHeldSecret } from './aws/gatekeeper-held.js';
+import type { MailboxStore, StoredMessage } from './mailbox-store.js';
+import { noteStartStages, stageSeconds, startStages } from './start-timing.js';
 
 export type Outcome<T> = { status: number; body: T | { error: string; [k: string]: unknown } };
 
@@ -34,6 +36,8 @@ export type PropertyManagerPolicies = {
     secondaryModel?: string | null;
     /** GAP-255: an admin's non-secret deployment settings for the agent's runs. */
     env?: Record<string, string>;
+    /** §6.20 AS6: the add-ons the agent is granted, by name. */
+    addons?: Record<string, unknown>;
   };
   has(agentId: string): boolean;
   /** E1.4 (#295): drops a helper run's in-memory policy when the run ends. */
@@ -98,6 +102,8 @@ export type PropertyManagerState = {
   metrics?: FactoryMetrics;
   /** In-memory mailboxes for running tasks to receive follow-up messages while warm. */
   mailboxes?: Map<string, MailboxQueue>;
+  /** AM7: where accepted messages are kept until the agent confirms them. Unset: in memory only. */
+  mailboxStore?: MailboxStore;
   /** #481: told once when a run first reaches a terminal state (after its teardown); must not throw or block. */
   onRunEnded?: (run: Run) => void;
   /** #481: told when the kill switch resumes an agent (an event, so owed work can go on without a timer). */
@@ -125,15 +131,13 @@ export type PropertyManagerState = {
   configs?: { current(agentId: string): { agent?: { memory?: { archetype?: string } } } | undefined };
 };
 
-export type MailboxMessage = {
-  id: string;
-  timestamp: string;
-  payload: unknown;
-};
+export type MailboxMessage = StoredMessage;
 
 export type MailboxQueue = {
   messages: MailboxMessage[];
   waiters: Array<(msg: MailboxMessage) => void>;
+  /** AM7: handed to a run that has not asked for its next message yet, so not known to be handled. */
+  handed?: MailboxMessage[];
 };
 
 const archetypeMissingNoted = new WeakMap<object, Set<string>>();
@@ -172,25 +176,127 @@ function noteArchetypeMissing(state: PropertyManagerState, agent: AgentRecord): 
   });
 }
 
-export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown) {
-  if (!state.mailboxes) state.mailboxes = new Map();
-  let queue = state.mailboxes.get(agentId);
-  if (!queue) {
-    queue = { messages: [], waiters: [] };
-    state.mailboxes.set(agentId, queue);
+/** RT3: the ids of messages already put in a mailbox, per agent, so a message the ingress sends again is taken once. */
+const deliveredMessages = new WeakMap<PropertyManagerState, Map<string, Set<string>>>();
+const DELIVERED_KEPT = 500;
+
+/** The id a head gave a message, with the channel it is unique in. */
+function messageKey(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const { messageId, channelId } = payload as { messageId?: unknown; channelId?: unknown };
+  if (typeof messageId !== 'string' || !messageId) return undefined;
+  return `${typeof channelId === 'string' ? channelId : ''}|${messageId}`;
+}
+
+/** True the second time a message arrives: in this mailbox, or as the message a run was started with. */
+function alreadyAccepted(state: PropertyManagerState, agentId: string, payload: unknown): boolean {
+  const key = messageKey(payload);
+  if (!key) return false;
+  let byAgent = deliveredMessages.get(state);
+  if (!byAgent) deliveredMessages.set(state, (byAgent = new Map()));
+  let seen = byAgent.get(agentId);
+  if (!seen) byAgent.set(agentId, (seen = new Set()));
+  if (seen.has(key) || state.runs.list({ agentId }).some((r) => messageKey(r.input) === key)) return true;
+  seen.add(key);
+  if (seen.size > DELIVERED_KEPT) seen.delete(seen.values().next().value as string);
+  return false;
+}
+
+/** How many accepted ids are kept across a restart: the ones the ingress may still be sending again (RT3). */
+const SEEN_STORED = 50;
+/** A message whose run died is given to one more run, never to run after run. */
+const MAX_TRIES = 2;
+
+function keepMailbox(state: PropertyManagerState, agentId: string): void {
+  const store = state.mailboxStore;
+  if (!store) return;
+  const queue = state.mailboxes?.get(agentId);
+  const messages = [...(queue?.handed ?? []), ...(queue?.messages ?? [])];
+  const seen = [...(deliveredMessages.get(state)?.get(agentId) ?? [])].slice(-SEEN_STORED);
+  if (!messages.length && !seen.length) store.remove(agentId);
+  else store.save({ agentId, messages, seen });
+}
+
+function mailboxOf(state: PropertyManagerState, agentId: string): MailboxQueue {
+  const boxes = (state.mailboxes ??= new Map());
+  let queue = boxes.get(agentId);
+  if (!queue) boxes.set(agentId, (queue = { messages: [], waiters: [] }));
+  return queue;
+}
+
+/** Marks a message as given to a run. It is kept until that run confirms it. */
+function handTo(queue: MailboxQueue, msg: MailboxMessage, runId: string | undefined): void {
+  msg.handedTo = runId ?? '';
+  msg.tries = (msg.tries ?? 0) + 1;
+  (queue.handed ??= []).push(msg);
+}
+
+/**
+ * AM7: a run asks for its next message, which confirms the ones it was given before. Returns the next one waiting, if any;
+ * a run that then waits is given a later one through its waiter.
+ */
+export function nextFromMailbox(state: PropertyManagerState, run: Pick<Run, 'agentId' | 'runId'>): MailboxMessage | undefined {
+  const queue = mailboxOf(state, run.agentId);
+  const confirmed = queue.handed?.length ?? 0;
+  queue.handed = [];
+  const next = queue.messages.shift();
+  if (next) handTo(queue, next, run.runId);
+  if (confirmed || next) keepMailbox(state, run.agentId);
+  return next;
+}
+
+/** AM7: a run has ended. What it was given and did not confirm was handled if it ended well; otherwise it waits for the next run. */
+function settleHanded(state: PropertyManagerState, run: Run): void {
+  const queue = state.mailboxes?.get(run.agentId);
+  if (!queue?.handed?.length) return;
+  const back = run.state === 'DONE' ? [] : queue.handed.filter((m) => (m.tries ?? 0) < MAX_TRIES);
+  queue.handed = [];
+  queue.messages.unshift(...back.map(({ handedTo: _, ...m }) => m));
+  keepMailbox(state, run.agentId);
+}
+
+/**
+ * AM7: at start-up, before any request is served: the messages accepted before the restart are waiting again. A run that
+ * is still alive reads them; an agent with none is woken for them.
+ */
+export async function restoreMailboxes(state: PropertyManagerState): Promise<void> {
+  const boxes = state.mailboxStore?.load() ?? [];
+  for (const box of boxes) {
+    if (!state.agents.has(box.agentId)) {
+      state.mailboxStore!.remove(box.agentId);
+      continue;
+    }
+    const queue = mailboxOf(state, box.agentId);
+    for (const msg of box.messages) {
+      const holder = msg.handedTo ? state.runs.get(msg.handedTo) : undefined;
+      if (holder && !isTerminal(holder.state)) (queue.handed ??= []).push(msg);
+      else if (msg.handedTo === undefined || (holder?.state !== 'DONE' && (msg.tries ?? 0) < MAX_TRIES)) queue.messages.push({ id: msg.id, timestamp: msg.timestamp, payload: msg.payload, ...(msg.tries ? { tries: msg.tries } : {}) });
+    }
+    let byAgent = deliveredMessages.get(state);
+    if (!byAgent) deliveredMessages.set(state, (byAgent = new Map()));
+    byAgent.set(box.agentId, new Set([...box.seen, ...(byAgent.get(box.agentId) ?? [])]));
+    keepMailbox(state, box.agentId);
   }
+  for (const box of boxes) {
+    await recoverUnreadMailbox(state, box.agentId).catch((err) => console.error(`[property-manager] ${box.agentId}: could not wake for a kept message: ${err instanceof Error ? err.message : String(err)}`));
+  }
+}
+
+export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown) {
+  if (alreadyAccepted(state, agentId, payload)) return;
+  const queue = mailboxOf(state, agentId);
   const msg: MailboxMessage = {
     id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
     payload,
   };
-  const waiter = queue.waiters.shift();
-  if (waiter) {
-    waiter(msg);
-  } else {
-    queue.messages.push(msg);
-  }
   const run = activeRun(state, agentId);
+  const waiter = queue.waiters.shift();
+  if (waiter && state.mailboxStore) handTo(queue, msg, run?.runId);
+  else if (!waiter) queue.messages.push(msg);
+  // Kept before anyone is told it was accepted, and before the agent can answer it.
+  keepMailbox(state, agentId);
+  waiter?.(msg);
   if (run) {
     scheduleTimeout(state, run);
   }
@@ -310,6 +416,9 @@ async function bindAgentSecrets(state: PropertyManagerState, names: string[]): P
   return { ok: true, env };
 }
 
+/** RT6: a container that has not said it is ready yet gets at least this long: a cold start is not idle time. */
+export const START_ALLOWANCE_MS = 5 * 60_000;
+
 export function scheduleTimeout(state: PropertyManagerState, run: Run) {
   if (run.trigger === 'smoke') return;
   if (!state.idleTimers) return;
@@ -334,6 +443,10 @@ export function scheduleTimeout(state: PropertyManagerState, run: Run) {
     } else {
       // Default idleMs matches or is unset: grant full warm-down window plus grace
       timeoutMs = declaredWarmDownMs + graceMs;
+    }
+    if (!run.readyAt && timeoutMs < START_ALLOWANCE_MS) {
+      const left = state.idleMs > 0 ? state.idleMs - (Date.now() - started) : Infinity;
+      timeoutMs = Math.max(timeoutMs, Math.min(START_ALLOWANCE_MS, left));
     }
   } else {
     const idleWindowMs = state.idleMs > 0 ? state.idleMs : 3_600_000;
@@ -692,6 +805,8 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
         FACTORY_GATEKEEPER_EGRESS_URL: state.gatekeeperEgressUrl,
         FACTORY_RUN_TOKEN: runToken,
         FACTORY_EGRESS_ROUTES: (state.policies.has(agent.id) ? state.policies.get(agent.id).routes ?? [] : []).join(','),
+        // §6.20 AS6: a skill's smoke run reaches no add-on.
+        FACTORY_EGRESS_ADDONS: state.policies.has(agent.id) && run.trigger !== 'smoke' ? Object.keys(state.policies.get(agent.id).addons ?? {}).join(',') : '',
       })),
     };
   } catch (err) {
@@ -708,6 +823,7 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       const now = state.runs.get(run.runId);
       return !now || now.state !== 'STARTING' || agent.state === 'PAUSED' || agent.state === 'ISOLATED';
     };
+    noteStartStages(state, run.runId, { launchRequested: new Date().toISOString() });
     const { handle } = await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned });
     if (abandoned()) {
       await state.runtime.stop(agent, handle).catch((e) => console.warn(`could not stop the abandoned task of run ${run.runId}: ${e instanceof Error ? e.message : e}`));
@@ -721,6 +837,7 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       return now ?? run;
     }
     cur = state.runs.update(run.runId, { state: 'WORKING', taskHandle: handle, startedAt: new Date().toISOString() });
+    noteStartStages(state, run.runId, { launchAccepted: cur.startedAt });
   } catch (err) {
     // The run token is never recorded: a CLI failure message can carry the whole command line.
     const message = (err instanceof Error ? err.message : String(err)).split(runToken).join('[redacted]');
@@ -753,6 +870,7 @@ export async function markRunReady(state: PropertyManagerState, runId: string) {
   if (!run || run.readyAt || run.state !== 'WORKING') return;
   const ready = state.runs.update(runId, { readyAt: new Date().toISOString() });
   record(state, ready, 'RUN_READY', `run:${run.agentId}`);
+  scheduleTimeout(state, ready); // RT6: the idle window starts now, not when the task was asked for
   await notifyGatekeeperIngress(state, run.agentId, 'available', run.trigger);
 }
 
@@ -805,6 +923,10 @@ export async function finishRun(
     });
     record(state, done, `RUN_${terminal}`, extra.actor);
     state.metrics?.runs.add(1, { agent: done.agentId, state: terminal, trigger: done.trigger });
+    const stages = startStages(state, done);
+    if (done.startedAt && Object.keys(stages).length > 3) {
+      console.log(JSON.stringify({ event: 'run_start_timing', runId, agentId: done.agentId, stages, seconds: Object.fromEntries(stageSeconds(stages).map((x) => [x.stage, x.seconds])) }));
+    }
     if (done.startedAt) {
       state.metrics?.runSeconds.record((Date.parse(done.updatedAt) - Date.parse(done.startedAt)) / 1000, { agent: done.agentId, state: terminal });
     }
@@ -819,6 +941,7 @@ export async function finishRun(
     }
 
     const queue = besideOwnRun ? undefined : state.mailboxes?.get(done.agentId);
+    if (!besideOwnRun) settleHanded(state, done);
     if (queue) {
       while (queue.waiters.length > 0) {
         const w = queue.waiters.shift();
@@ -847,20 +970,6 @@ export async function finishRun(
     ended(state, done);
 
     if (cur.trigger !== 'smoke') {
-      if (agent && agent.pendingDrain && agent.stagedCommit) {
-        console.log(`[property-manager] Applying pending drained update for ${agent.id} at ${agent.stagedCommit}...`);
-        agent.commit = agent.stagedCommit;
-        agent.deployedCommit = agent.stagedCommit;
-        if (agent.stagedVersion) agent.installedVersion = agent.stagedVersion;
-        if (agent.stagedVersion && agent.offeredVersion === agent.stagedVersion) {
-          agent.updateAvailable = false;
-        }
-        delete agent.pendingDrain;
-        delete agent.stagedCommit;
-        delete agent.stagedVersion;
-        if (!agent.ephemeral) registryOf(state).update(agent);
-      }
-
       if (terminal === 'FAILED' && done.agentId !== 'med-doc' && state.agents.has('med-doc')) {
         state.ledger.append({
           timestamp: new Date().toISOString(),
@@ -940,6 +1049,7 @@ async function recoverUnreadMailbox(state: PropertyManagerState, agentId: string
   const payload = next?.payload;
   if (payload == null) {
     queue.messages.shift();
+    keepMailbox(state, agentId);
     await recoverUnreadMailbox(state, agentId);
     return;
   }
@@ -953,7 +1063,12 @@ async function recoverUnreadMailbox(state: PropertyManagerState, agentId: string
     ...(factoryKind ? { factoryKind } : {}),
     ...(caller ? { caller } : {}),
   });
-  if (out.status < 300) queue.messages.shift();
+  if (out.status < 300) {
+    // By identity: the run may already have read on.
+    const at = queue.messages.indexOf(next);
+    if (at >= 0) queue.messages.splice(at, 1);
+    keepMailbox(state, agentId);
+  }
 }
 
 async function fireCallback(state: PropertyManagerState, run: Run) {
@@ -1188,6 +1303,7 @@ async function reconcilePass(state: PropertyManagerState): Promise<void> {
       console.warn(`[reconciler] status for run ${run.runId} failed; retrying next pass:`, err instanceof Error ? err.message.slice(0, 200) : err);
       continue;
     }
+    if (s.state !== 'unknown') noteStartStages(state, run.runId, s.stages);
     if (s.state === 'stopped') {
       await finishRun(state, run.runId, s.exitCode === 0 ? 'DONE' : 'FAILED', {
         actor: SYSTEM.reconciler,

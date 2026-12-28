@@ -14,7 +14,7 @@ Nothing in this repository applies these changes. The operator's deployment appl
 
 Lowering `az_count` is not supported, including from 2 to 1. `az_count = 1` is allowed on a new install only. See the README.
 
-Changing other tier knobs on an existing 2-AZ install (`vpc_endpoints_mode` from `all` to `off`, `egress_mode` from `nat` to `dual_homed`, enabling `enable_cloudflare_tunnel`, toggling `enable_public_alb` / `enable_waf`) is supported. The plan may add or remove Interface endpoints, NAT gateways, the public ALB and the `cloudflared` sidecar. It must not destroy or replace EFS, S3, DynamoDB gateway endpoints, Secrets Manager secrets or agent data.
+Changing other tier knobs on an existing 2-AZ install (`vpc_endpoints_mode` from `all` to `minimal`, `egress_mode` from `nat` to `dual_homed`, enabling `enable_cloudflare_tunnel`, toggling `enable_public_alb` / `enable_waf`) is supported. The plan may add or remove Interface endpoints, NAT gateways, the public ALB and the `cloudflared` sidecar. It must not destroy or replace EFS, S3, DynamoDB gateway endpoints, Secrets Manager secrets or agent data.
 
 ## 2. The egress blip risk
 

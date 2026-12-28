@@ -104,7 +104,9 @@ export function validate(rec) {
     if (rec.cloud === 'gcp') req(/^(sm|gcpsm):\/\/|^projects\/[^/]+\/secrets\//.test(v), `secrets.${k} must be a Secret Manager reference (sm://name or projects/<p>/secrets/<name>), never a value`);
     else req(/^arn:aws:secretsmanager:/.test(v), `secrets.${k} must be a Secrets Manager ARN, never a value`);
   }
-  for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
+  for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image', 'shared_runtime_digest'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
+  // The release manifest signs the shared runtime's digest beside its commit tag; the landing zone keeps the tag (RT1).
+  if (rec.images?.shared_runtime_digest) req(/^sha256:[0-9a-f]{64}$/.test(rec.images.shared_runtime_digest), 'images.shared_runtime_digest must be sha256:<64 hex>');
   for (const [k, a] of Object.entries(rec.images?.agents || {})) req(/@sha256:[0-9a-f]{64}$/.test(a?.image || ''), `images.agents.${k}.image must be pinned by digest`);
   // RT1: the shared runtime is pinned by a tag naming its commit (never a digest or :latest).
   if (rec.images?.shared_runtime_image) req(/\/factory-agent-runtime:(?!latest$)[A-Za-z0-9_.-]+$/.test(rec.images.shared_runtime_image), 'images.shared_runtime_image must be <registry>/factory-agent-runtime:<commit tag>');
@@ -177,6 +179,10 @@ export function planOnlyAwsImage(rec, key) {
 export const SERVICE_KEY_NAMES = ['GATEKEEPER_INGRESS', 'GATEKEEPER_EGRESS'];
 export const serviceKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/FACTORY_KEY_${k}`;
 
+/** K7: the platform's own keys. The installer makes them before the apply; the landing zone gets only their ARNs. */
+export const PLATFORM_KEY_NAMES = ['FACTORY_TOKEN', 'GATEKEEPER_INGRESS_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_AS_SIGNING_KEY', 'ECHO_WEBHOOK_SECRET'];
+export const platformKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/${k}`;
+
 /**
  * Gap 2: who owns the gatekeepers' service-key secrets. Decided once and kept in the record (aws.service_keys):
  * - `existing`: both secrets already exist (an S8-imported deployment). The landing zone looks them up by name and
@@ -233,6 +239,9 @@ export function toTfvars(rec, { planOnly = false } = {}) {
     const missing = SERVICE_KEY_NAMES.filter((k) => !v.service_key_secret_arns[k]);
     if (missing.length) throw new Error(`service keys ${missing.join(', ')} are not created yet; run factory install`);
   }
+  // K7: ARNs only. A record from before the installer made these names none, and the landing zone looks them up by name.
+  const platformKeys = Object.fromEntries(PLATFORM_KEY_NAMES.map((k) => [k, rec.secrets?.[k] || (planOnly ? `arn:aws:secretsmanager:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:secret:${platformKeySecretName(rec, k)}-planonly` : undefined)]));
+  if (rec.cloud !== 'gcp' && Object.values(platformKeys).every(Boolean)) v.platform_key_secret_arns = platformKeys;
   set('access_team_domain', id.access_team_domain);
   set('access_aud', id.access_aud);
   set('factory_public_base_url', id.public_base_url || `https://${n.api_hostname}`);

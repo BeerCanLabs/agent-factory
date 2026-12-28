@@ -3,6 +3,8 @@
 import { AWS_PRESETS, GCP_PRESETS, clone, costOf, withCloudflare } from './cost.mjs';
 
 export const TIERS = ['starter', 'standard', 'enterprise'];
+/** The tiers a cloud offers. Google Cloud has no Starter until a cheaper one is built. */
+export const tiersFor = (cloud) => (cloud === 'gcp' ? TIERS.filter((t) => t !== 'starter') : TIERS);
 export const WAF_PROVIDERS = ['none', 'cloudflare', 'cloud_native'];
 export const COST_DISCLAIMER = 'These figures are low-traffic monthly infrastructure estimates, not quotes. They exclude model-token usage, large data transfer, support plans, and taxes. Prices vary by region.';
 export const CLOUDFLARE_LABEL = 'Tunnel + basic WAF · $0/mo';
@@ -20,7 +22,6 @@ export const TIER_WHO = {
     enterprise: 'Maximum resilience and compliance. Multi-zone, private cloud APIs, dedicated NAT, full observability, and a larger control plane.',
   },
   gcp: {
-    starter: 'Small team or solo. Lowest monthly infrastructure cost; dual-homed egress and a warm console.',
     standard: 'Growing team. Cloud Load Balancing and Cloud Armor in front of Cloud Run, with a warm console.',
     enterprise: 'Maximum resilience and compliance. Cloud NAT, Cloud Armor, always-warm console, and a larger gatekeeper VM.',
   },
@@ -39,8 +40,7 @@ const AWS_OVERRIDE_KEYS = new Set([
 ]);
 const GCP_OVERRIDE_KEYS = new Set([
   'egress_mode', 'egress', 'gatekeeper_egress_machine_type', 'compute', 'ledger_retention_days', 'logging',
-  'enable_load_balancer', 'enable_cloud_armor', 'frontDoor', 'console_min_instances', 'console',
-  'ingress_cpu_idle', 'ingressAlwaysCpu', 'observability',
+  'console_min_instances', 'console', 'observability',
 ]);
 
 const AWS_COMPUTE = {
@@ -71,7 +71,7 @@ export function parseWafProvider(value) {
 
 export function defaultWafProvider(cloud, tier) {
   if (!isTier(tier)) return 'none';
-  if (cloud === 'gcp') return GCP_PRESETS[tier].frontDoor ? 'cloud_native' : 'none';
+  if (cloud === 'gcp') return 'cloud_native';
   return AWS_PRESETS[tier].waf ? 'cloud_native' : 'none';
 }
 
@@ -106,7 +106,6 @@ function awsStateFromKnobs(knobs, tier, cloudflare) {
 
 function gcpStateFromKnobs(knobs, tier, cloudflare) {
   return withCloudflare({
-    frontDoor: knobs.enable_load_balancer,
     ingressAlwaysCpu: knobs.ingress_cpu_idle === false,
     egress: knobs.egress_mode,
     logging: knobs.logging,
@@ -119,8 +118,9 @@ function applyAwsOverrides(knobs, overrides = {}) {
   const o = overrides || {};
   if (o.az_count !== undefined || o.az !== undefined) knobs.az_count = Number(o.az_count ?? o.az);
   if (o.egress_mode !== undefined || o.egress !== undefined) knobs.egress_mode = o.egress_mode ?? o.egress;
-  if (o.vpc_endpoints_mode !== undefined) knobs.vpc_endpoints_mode = o.vpc_endpoints_mode;
-  if (o.endpoints !== undefined) knobs.vpc_endpoints_mode = o.endpoints ? 'all' : 'off';
+  // `off` is the old name for `minimal` (older records and answers files).
+  if (o.vpc_endpoints_mode !== undefined) knobs.vpc_endpoints_mode = o.vpc_endpoints_mode === 'off' ? 'minimal' : o.vpc_endpoints_mode;
+  if (o.endpoints !== undefined) knobs.vpc_endpoints_mode = o.endpoints ? 'all' : 'minimal';
   if (o.enable_waf !== undefined || o.waf !== undefined) knobs.enable_waf = Boolean(o.enable_waf ?? o.waf);
   if (o.enable_flow_logs !== undefined || o.flowLogs !== undefined) knobs.enable_flow_logs = Boolean(o.enable_flow_logs ?? o.flowLogs);
   if (o.enable_container_insights !== undefined || o.insights !== undefined) knobs.enable_container_insights = Boolean(o.enable_container_insights ?? o.insights);
@@ -171,6 +171,11 @@ export function allowedOverrideKeys(cloud) {
 export function validateTierFields(rec) {
   const e = [];
   if (rec.tier !== undefined && !isTier(rec.tier)) e.push('tier must be starter, standard, or enterprise');
+  if (rec.cloud === 'gcp') {
+    if (rec.tier === 'starter') e.push('Google Cloud has no Starter tier; choose standard or enterprise');
+    if (rec.cloudflare_free_edge === true || /^(cloudflare|cf)$/i.test(rec.waf_provider || '')) e.push('Google Cloud has no Cloudflare tunnel; the way in is the load balancer with Cloud Armor (waf_provider cloud_native)');
+    if (/^(none|off|no)$/i.test(rec.waf_provider || '') && isTier(rec.tier)) e.push('Google Cloud always has Cloud Armor; waf_provider must be cloud_native');
+  }
   if (rec.cloudflare_free_edge !== undefined && typeof rec.cloudflare_free_edge !== 'boolean') e.push('cloudflare_free_edge must be a boolean');
   if (rec.waf_provider !== undefined && rec.waf_provider !== null && rec.waf_provider !== '') {
     try { parseWafProvider(rec.waf_provider); } catch (err) { e.push(err.message); }
@@ -205,7 +210,7 @@ export function resolveAwsKnobs(rec) {
   const knobs = {
     az_count: preset.az,
     egress_mode: preset.egress,
-    vpc_endpoints_mode: preset.endpoints ? 'all' : 'off',
+    vpc_endpoints_mode: preset.endpoints ? 'all' : 'minimal',
     enable_waf: preset.waf,
     enable_flow_logs: preset.flowLogs,
     enable_container_insights: preset.insights,
@@ -233,20 +238,20 @@ export function resolveAwsKnobs(rec) {
   }
   knobs.enable_cloudflare_tunnel = cloudflare;
   knobs.waf_provider = provider;
-  knobs.control_plane_outbound_via_gatekeeper = knobs.vpc_endpoints_mode === 'off' && knobs.egress_mode === 'dual_homed';
+  knobs.control_plane_outbound_via_gatekeeper = knobs.vpc_endpoints_mode === 'minimal' && knobs.egress_mode === 'dual_homed';
   return knobs;
 }
 
 export function resolveGcpKnobs(rec) {
-  const preset = GCP_PRESETS[rec.tier];
+  const preset = GCP_PRESETS[rec.tier] || GCP_PRESETS.standard;
   const knobs = {
     egress_mode: preset.egress,
     gatekeeper_egress_machine_type: preset.compute === 'medium' ? 'e2-medium' : 'e2-small',
     compute: preset.compute,
     logging: preset.logging,
     ledger_retention_days: preset.logging === 'deep' ? 730 : 365,
-    enable_load_balancer: preset.frontDoor,
-    enable_cloud_armor: preset.frontDoor,
+    enable_load_balancer: true,
+    enable_cloud_armor: true,
     console_min_instances: preset.console ? 1 : 0,
     ingress_cpu_idle: !preset.ingressAlwaysCpu,
   };
@@ -273,7 +278,7 @@ export function resolveGcpKnobs(rec) {
   return knobs;
 }
 
-/** Hosts the control plane may reach through the gatekeeper-egress when interface VPC endpoints are off. */
+/** Hosts the control plane may reach through the gatekeeper-egress when only the start-up interface VPC endpoints are on. */
 export function controlPlaneTunnelHosts(rec) {
   const region = rec.aws?.region || 'us-east-1';
   return [
@@ -355,7 +360,7 @@ export function estimateFor(rec) {
 
 export function tierEstimates(cloud, cloudflare) {
   const presets = cloud === 'gcp' ? GCP_PRESETS : AWS_PRESETS;
-  return Object.fromEntries(TIERS.map((tier) => [tier, costOf(cloud, withCloudflare(clone(presets[tier]), tier, cloudflare))]));
+  return Object.fromEntries(tiersFor(cloud).map((tier) => [tier, costOf(cloud, withCloudflare(clone(presets[tier]), tier, cloudflare))]));
 }
 
 export function money(n) {
@@ -365,37 +370,28 @@ export function money(n) {
 export function tradeoffs(cloud, tier, cloudflare) {
   if (cloud === 'gcp') {
     const lines = {
-      starter: [
-        'Cloud Run kept warm, warm console, Private Google Access, dual-homed gatekeeper VM (e2-small).',
-        'Cloud Load Balancing, Cloud Armor, and Cloud NAT stay off. Callers use the Cloud Run service URL.',
-      ],
       standard: [
         'Cloud Load Balancing and Cloud Armor in front of Cloud Run; dual-homed gatekeeper egress.',
         'Warm console stays on. Cloud NAT stays off.',
       ],
       enterprise: [
-        'Cloud NAT, e2-medium gatekeeper VM, always-warm console, always-allocated ingress CPU, longer log retention.',
+        'Cloud NAT, e2-medium gatekeeper VM, always-warm console, longer log retention.',
         'Cloud Load Balancing and Cloud Armor stay on.',
       ],
     };
-    const extra = cloudflare
-      ? (tier === 'enterprise'
-        ? 'Cloudflare Free adds a $0/mo tunnel and edge DDoS protection; Cloud Armor stays on.'
-        : 'Cloudflare Free replaces Cloud Load Balancing and Cloud Armor with the tunnel.')
-      : 'Cloudflare Free edge is off.';
-    return [...lines[tier], extra];
+    return lines[tier] || [];
   }
   const lines = {
     starter: [
-      'One availability zone, smaller control plane (0.5 vCPU), dual-homed gatekeeper egress, interface VPC endpoints off.',
+      'One availability zone, smaller control plane (0.5 vCPU), dual-homed gatekeeper egress, only the four interface VPC endpoints agents need to start.',
       'WAF, Container Insights, and flow logs stay off. Free S3/DynamoDB gateway endpoints stay on. Public ALB stays on unless Cloudflare Free is chosen.',
     ],
     standard: [
       'Two availability zones, default control-plane size, dual-homed egress, AWS WAF, Container Insights, and flow logs.',
-      'Interface VPC endpoints and per-zone NAT stay off.',
+      'Only the four interface VPC endpoints agents need to start; per-zone NAT stays off.',
     ],
     enterprise: [
-      'Three availability zones, nine interface VPC endpoints per zone, a NAT gateway per zone, WAF, full observability, larger control plane (2 vCPU).',
+      'Three availability zones, seven interface VPC endpoints per zone, a NAT gateway per zone, WAF, full observability, larger control plane (2 vCPU).',
       'The dual-homed gatekeeper host is replaced by per-zone NAT gateways.',
     ],
   };
@@ -454,7 +450,7 @@ export function overrideChoices(cloud) {
   const waf = { value: 'waf', label: 'WAF / WAF provider' };
   const egress = { value: 'egress_mode', label: 'Egress mode' };
   const observability = { value: 'observability', label: 'Observability' };
-  if (cloud === 'gcp') return [waf, egress, observability, { value: 'done', label: 'Done customizing' }];
+  if (cloud === 'gcp') return [egress, observability, { value: 'done', label: 'Done customizing' }];
   return [
     waf,
     { value: 'az_count', label: 'Availability zones (az_count)' },

@@ -117,6 +117,7 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       spend: new SpendTracker(),
       resolveCommit: async () => REPO_COMMIT,
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       idleMs: 0,
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),

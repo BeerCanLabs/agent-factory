@@ -115,6 +115,7 @@ describe('Owner-approved privacy settings (#784, GAP-374, TSK-464)', { concurren
       spend: new SpendTracker(),
       resolveCommit: async () => SHA,
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       idleMs: 0,
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),

@@ -1,5 +1,5 @@
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { WakeRefusedError, UnauthorizedCallerError, type WakeOrHandoffResult } from './wake.js';
+import { NotStartedError, WakeRefusedError, UnauthorizedCallerError, type WakeOrHandoffResult } from './wake.js';
 
 export type { WakeOrHandoffResult };
 
@@ -49,6 +49,8 @@ export type DiscordClient = {
   bindTurnRun?(channelId: string, runId: string, woke?: boolean): void;
   /** The factory refused to wake the agent over budget: tell the channel why, replacing the standby message. */
   refuseWake?(channelId: string, window: string, kind?: 'wake' | 'handoff'): Promise<void>;
+  /** RT6: the agent could not be started for a message: tell the channel, replacing the standby message. */
+  tellNotStarted?(channelId: string): Promise<void>;
   /** The factory refused the caller because they are unmapped or unauthorized. */
   refuseUnauthorized?(channelId: string): Promise<void>;
   recordActivity?(activity: AgentActivity): Promise<void>;
@@ -66,6 +68,7 @@ export type DiscordClient = {
 export function fakeDiscordClient(): DiscordClient & {
   refusals: Array<{ channelId: string; window: string; kind: 'wake' | 'handoff' }>;
   unauthorizedRefusals: string[];
+  notStarted: string[];
   activities: AgentActivity[];
   boundRuns: Array<{ channelId: string; runId: string; woke?: boolean }>;
   sent: Array<{ channelId: string; text: string }>;
@@ -91,6 +94,10 @@ export function fakeDiscordClient(): DiscordClient & {
     presence: 'offline',
     refusals: [] as Array<{ channelId: string; window: string; kind: 'wake' | 'handoff' }>,
     unauthorizedRefusals: [] as string[],
+    notStarted: [] as string[],
+    async tellNotStarted(channelId) {
+      this.notStarted.push(channelId);
+    },
     activities: [] as AgentActivity[],
     boundRuns: [] as Array<{ channelId: string; runId: string; woke?: boolean }>,
     setAgentName(_name) {},
@@ -293,6 +300,7 @@ export function createGatekeeperIngress(opts: {
           // The agent is out of budget: say so from the Gatekeeper; the agent never sees the message.
           if (err instanceof WakeRefusedError) await state.discord.refuseWake?.(msg.channelId, err.window, err.kind).catch(() => {});
           else if (err instanceof UnauthorizedCallerError) await state.discord.refuseUnauthorized?.(msg.channelId).catch(() => {});
+          else if (err instanceof NotStartedError) await state.discord.tellNotStarted?.(msg.channelId).catch(() => {});
           else console.error(`[gatekeeper-ingress] handoff ${msg.agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
         }
         return;
@@ -307,6 +315,7 @@ export function createGatekeeperIngress(opts: {
       } catch (err) {
         if (err instanceof WakeRefusedError) await state.discord.refuseWake?.(msg.channelId, err.window, err.kind).catch(() => {});
         else if (err instanceof UnauthorizedCallerError) await state.discord.refuseUnauthorized?.(msg.channelId).catch(() => {});
+        else if (err instanceof NotStartedError) await state.discord.tellNotStarted?.(msg.channelId).catch(() => {});
         else console.error(`[gatekeeper-ingress] wake ${msg.agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
         // Re-read: the control plane may have moved presence on while the wake was in flight.
         if ((state.discord.presence as Presence) === 'starting') await state.discord.setPresence('offline');

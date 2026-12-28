@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test';
+import { RevocationSet } from './revocation-set.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import { canonicalAccessResource, generateEphemeralAsKey, signAccessToken } from '@beercanlabs/factory-auth';
@@ -129,6 +130,47 @@ describe('resource-server verifier (Slice 5)', () => {
       assert.equal(out().status, 503);
       assert.equal(out().body.error, 'auth_store_unavailable');
     }
+  });
+
+  it('reads the five stores side by side, once for all that wait, and a revocation is refused on the next request', async () => {
+    const asKeys = { current: await generateEphemeralAsKey('rv-unit'), ephemeral: false };
+    const issuer = 'https://auth.example.test';
+    const aud = canonicalAccessResource(issuer, 'api');
+    const principals = await PrincipalStore.open();
+    await principals.create({ id: 'user:ada', displayName: 'Ada', emails: ['ada@example.com'], by: 'user:admin' });
+    const [grants, keys, mcpOAuthStore, revocations] = [await GrantStore.open(undefined, { principals }), await ApiKeyStore.open(), await McpOAuthStore.open(), await RevocationSet.open()];
+    const anchor = await keys.create({ owner: 'user:ada', deviceFamily: 'mcp:c1', by: 'user:ada', expiresAt: null, secretPrefix: 'fk_at_', audience: aud, oauthClientId: 'c1' });
+    const { token } = await signAccessToken(asKeys, { issuer, subject: 'user:ada', audiences: [aud], clientId: 'c1', sid: anchor.record.id, scope: 'mcp' });
+    const state = { asIssuer: issuer, asKeys, principals, grants, keys, mcpOAuthStore, revocations, ledger: new MemoryLedger() } as unknown as FactoryState;
+    let reads = 0;
+    let now = 0;
+    let most = 0;
+    for (const store of [principals, grants, keys, mcpOAuthStore, revocations]) {
+      const real = store.reload.bind(store);
+      store.reload = async () => {
+        reads += 1;
+        most = Math.max(most, ++now);
+        await new Promise((r) => setTimeout(r, 20));
+        await real();
+        now -= 1;
+      };
+    }
+    const ask = () => {
+      const res = { setHeader() {}, writeHead: () => res, end() {} } as unknown as http.ServerResponse;
+      return verifyResourceRequest(state, { url: '/api/v1/agents', headers: { authorization: `Bearer ${token}`, host: 'auth.example.test' } } as unknown as http.IncomingMessage, res);
+    };
+    assert.equal(await ask(), true);
+    assert.deepEqual([reads, most], [5, 5]);
+    reads = 0;
+    assert.deepEqual(await Promise.all(Array.from({ length: 20 }, ask)), Array(20).fill(true));
+    assert.ok(reads <= 20, `those that arrive together share a read (${reads / 5} reads for 20 requests)`);
+
+    // Revoked elsewhere while a read is under way: a request that arrives after it is refused.
+    const early = ask();
+    await new Promise((r) => setTimeout(r, 5));
+    await keys.revoke(anchor.record.id, 'user:admin');
+    assert.equal(await ask(), false);
+    await early;
   });
 
   it('extractMcpClientId prefers verified access JWT clientId over unverified headers', () => {

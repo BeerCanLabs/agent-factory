@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addonActionIssue, addonOfRoute } from './addon.js';
 import { canonicalArchetype, connectionSchema, credentialSource, secretName } from './schema.js';
 
 /**
@@ -180,6 +181,7 @@ export function skillDesignIssues(manifest: SkillManifest, opts: SkillDesignOpti
   };
 
   manifest.requires.routes.forEach((r, i) => {
+    if (addonOfRoute(r)) return; // §6.20 AS6: an add-on's own route.
     if (LOOKS_LIKE_HOST.test(r) || r.includes('.')) {
       issues.push({ path: `requires.routes.${i}`, message: `"${r}" is a host, not a route: skills declare gatekeeper-egress routes only, never raw hosts (E1, SK2)` });
     } else if (!PLAIN_ROUTE.test(r)) {
@@ -218,6 +220,8 @@ export function skillDesignIssues(manifest: SkillManifest, opts: SkillDesignOpti
     if (!routes.has(a.route)) {
       issues.push({ path: `actions.${i}.route`, message: `action "${a.id}" uses route "${a.route}", which the skill does not declare in requires.routes (E8, E11)` });
     }
+    const onAddon = addonOfRoute(a.route) !== undefined && addonActionIssue(a.method, a.path);
+    if (onAddon) issues.push({ path: `actions.${i}`, message: `action "${a.id}" at an add-on: ${onAddon} (AS6)` });
     if (a.path.includes('://')) {
       issues.push({ path: `actions.${i}.path`, message: `action "${a.id}" path is a URL, not a path: actions go through a route, never a host (E1, E11)` });
     }

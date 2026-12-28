@@ -15,6 +15,7 @@ import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
+import { createFromConfiguration } from './agent-creation.js';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime, type Run } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
@@ -211,6 +212,35 @@ describe('Headless agent-builder house staff agent (TSK-282, GAP-208, L2, CL2, C
     assert.ok(res.body.skills.some((s: any) => s.id === 'discord-progress'));
     assert.ok(Array.isArray(res.body.models));
     assert.equal(res.body.defaultModel, 'gemini-2.0-flash');
+  });
+
+  it('M2: with no default model set, the catalog names none and an agent that names no model is refused', async () => {
+    const run = state.runs.create({
+      agentId: 'agent-builder', state: 'WORKING', actor: 'token:operator',
+      caller: { actor: 'token:operator', roles: ['operator'], provider: 'token' }, trigger: 'api',
+    } as never);
+    const token = await tokens.mint({ runId: run.runId, agentId: 'agent-builder' });
+    const configured = state.defaultModel;
+    state.defaultModel = undefined;
+    try {
+      const catalog = await callBuilder(run.runId, token, { op: 'catalog' });
+      assert.deepEqual([catalog.status, catalog.body.models, catalog.body.defaultModel], [200, [], null]);
+      const spec = { id: 'builder-no-model', memory: { archetype: 'purpose-built' } };
+      const refused = await callBuilder(run.runId, token, { op: 'validate', spec });
+      assert.deepEqual([refused.status, refused.body.error], [409, 'no_default_model']);
+      assert.match(refused.body.message, /default model/);
+      const created = await createFromConfiguration(state, { actor: 'token:operator', roles: ['operator'], provider: 'token' } as never, { ...spec, name: 'No model', role: 'r' } as never);
+      assert.deepEqual([created.status, created.body.error], [409, 'no_default_model'], 'creating it says the same');
+      const named = await callBuilder(run.runId, token, { op: 'validate', spec: { ...spec, model: 'a-named-model' } });
+      assert.notEqual(named.body.error, 'no_default_model');
+      // The default an admin set in the catalog counts, whatever the start-up setting was.
+      state.modelStore = { getDefault: () => 'set-by-admin', getOffered: () => undefined, listOffered: () => [] } as never;
+      const byAdmin = await callBuilder(run.runId, token, { op: 'validate', spec });
+      assert.notEqual(byAdmin.body.error, 'no_default_model');
+    } finally {
+      state.defaultModel = configured;
+      state.modelStore = undefined;
+    }
   });
 
   it('validates candidate specifications without mutating factory state (dry run)', async () => {

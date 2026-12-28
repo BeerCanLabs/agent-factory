@@ -423,8 +423,13 @@ export class CheckStateLog {
   }
 }
 
-type Seen = { runId?: string; at: number };
+type Seen = { runId?: string; at: number; /** How long it counts as handled; absent means KEEP_MS. */ keepMs?: number };
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * A1 (GAP-526): how long the same signed body counts as the same delivery when it arrived without a delivery id. Such a
+ * sender may really send one body twice (a timer, an alert that repeats), so the window is short.
+ */
+export const UNNAMED_DELIVERY_KEEP_MS = 10 * 60 * 1000;
 const KEEP_MAX = 5000;
 
 /**
@@ -434,7 +439,10 @@ const KEEP_MAX = 5000;
  */
 export class DeliveryLog {
   private readonly agents = new Map<string, Map<string, Seen>>();
-  constructor(private readonly dir?: string) {
+  constructor(
+    private readonly dir?: string,
+    private readonly now: () => number = Date.now,
+  ) {
     if (dir) mkdirSync(dir, { recursive: true });
   }
 
@@ -455,8 +463,7 @@ export class DeliveryLog {
   }
 
   private save(agentId: string, m: Map<string, Seen>) {
-    const cutoff = Date.now() - KEEP_MS;
-    for (const [k, v] of m) if (v.at < cutoff) m.delete(k);
+    for (const [k, v] of m) if (this.passed(v)) m.delete(k);
     while (m.size > KEEP_MAX) m.delete(m.keys().next().value as string);
     if (!this.dir) return;
     const path = join(this.dir, `${agentId}.json`);
@@ -465,19 +472,25 @@ export class DeliveryLog {
     renameSync(tmp, path);
   }
 
-  /** Claims the delivery; undefined when it was new, else what the first one did. */
-  claim(agentId: string, delivery: string): Seen | undefined {
+  private passed(v: Seen): boolean {
+    return v.at + (v.keepMs ?? KEEP_MS) <= this.now();
+  }
+
+  /** Claims the delivery for `keepMs`; undefined when it was new, else what the first one did. */
+  claim(agentId: string, delivery: string, keepMs?: number): Seen | undefined {
     const m = this.load(agentId);
     const prior = m.get(delivery);
-    if (prior) return prior;
-    m.set(delivery, { at: Date.now() });
+    if (prior && !this.passed(prior)) return prior;
+    m.delete(delivery);
+    m.set(delivery, { at: this.now(), ...(keepMs !== undefined ? { keepMs } : {}) });
     this.save(agentId, m);
     return undefined;
   }
 
   done(agentId: string, delivery: string, runId: string | undefined) {
     const m = this.load(agentId);
-    m.set(delivery, { at: Date.now(), ...(runId ? { runId } : {}) });
+    const keepMs = m.get(delivery)?.keepMs;
+    m.set(delivery, { at: this.now(), ...(runId ? { runId } : {}), ...(keepMs !== undefined ? { keepMs } : {}) });
     this.save(agentId, m);
   }
 

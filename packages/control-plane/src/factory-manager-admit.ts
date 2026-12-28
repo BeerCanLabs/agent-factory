@@ -164,14 +164,14 @@ const FINLEY_ADMITTED = 'FINLEY_ADMITTED';
 /** The builders that are installed: admitted (ledgered) and still registered. */
 export function installedBuilders(state: FactoryState): string[] {
   return Object.entries(BUILDER_ADMITTED)
-    .filter(([id, action]) => state.agents.has(id) && state.ledger.query().some((e) => e.agentId === id && e.action === action))
+    .filter(([id, action]) => state.agents.has(id) && state.ledger.seen(action, id))
     .map(([id]) => id);
 }
 
 /** House staff the Manager may hand a conversation to: the installed builders, and Chuck once he is admitted. */
 export function installedHandoffTargets(state: FactoryState): string[] {
   const targets = installedBuilders(state);
-  if (state.agents.has(FINLEY_HANDOFF_ID) && state.ledger.query().some((e) => e.agentId === FINLEY_HANDOFF_ID && e.action === FINLEY_ADMITTED)) {
+  if (state.agents.has(FINLEY_HANDOFF_ID) && state.ledger.seen(FINLEY_ADMITTED, FINLEY_HANDOFF_ID)) {
     targets.push(FINLEY_HANDOFF_ID);
   }
   return targets;
@@ -237,7 +237,7 @@ export function refreshAdmittedManagerSoulOnStart(state: FactoryState): Promise<
 
 export async function admitFactoryManager(state: FactoryState, principal: { actor: string }, reason?: string): Promise<AdmitResult> {
   let agent = state.agents.get(FACTORY_MANAGER_ID);
-  const admittedRowExists = (): boolean => state.ledger.query().some((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED');
+  const admittedRowExists = (): boolean => state.ledger.seen('FACTORY_MANAGER_ADMITTED', FACTORY_MANAGER_ID);
   const alreadyAdmitted = Boolean(agent) && admittedRowExists();
 
   if (!alreadyAdmitted) {
@@ -336,7 +336,7 @@ async function refreshBuilderSoul(state: FactoryState, principal: { actor: strin
  */
 async function admitBuilder(state: FactoryState, principal: { actor: string }, reason: string | undefined, spec: BuilderSpec): Promise<AdmitResult> {
   let agent = state.agents.get(spec.id);
-  const rowExists = (): boolean => state.ledger.query().some((e) => e.agentId === spec.id && e.action === spec.admittedAction);
+  const rowExists = (): boolean => state.ledger.seen(spec.admittedAction, spec.id);
   const alreadyAdmitted = Boolean(agent) && rowExists();
   if (!alreadyAdmitted) {
     const refused = modelRouteCause(state);
