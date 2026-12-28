@@ -52,7 +52,7 @@ describe('RT7 always warm, over HTTP', { concurrency: false }, () => {
       stop: async (_a, handle) => (stopped.push(handle!), 0),
     };
     state = {
-      agents: new Map(), registryDir: join(dir, 'registry'), ledger, version: '0.1.0', providers: [envProvider({})], runtime, runs: new MemoryRunStore(), runTokens: new RunTokens('warm-run-token-key-0123456789abcdef'),
+      agents: new Map(), registryDir: join(dir, 'registry'), defaultModel: 'test-model', ledger, version: '0.1.0', providers: [envProvider({})], runtime, runs: new MemoryRunStore(), runTokens: new RunTokens('warm-run-token-key-0123456789abcdef'),
       auth: bearerAuth([{ name: 'admin', token: ADMIN!, roles: ['admin'] }, { name: 'owner-svc', token: OWNER!, roles: [] }, { name: 'other-svc', token: OTHER!, roles: [] }, { name: 'viewer', token: VIEWER!, roles: ['viewer'] }]),
       callbacks: { allowedProtocols: ['http:'], allowedHostnames: [], allowPrivateIps: true }, approvals: new ApprovalStore(), policies: new PolicyStore(), spend: new SpendTracker(), resolveCommit: async () => SHA,
       secretValues: new Set(), idleMs: 0, idleTimers: new Map(), mailboxes: new Map(),

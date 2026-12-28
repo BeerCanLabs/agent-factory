@@ -116,7 +116,7 @@ describe('SK4 the ready pool, over HTTP', { concurrency: false }, () => {
     };
     const store = { get: async (h: string) => (h === HASH ? served : null), isQuarantined: async () => false };
     state = {
-      agents: new Map(), registryDir: join(dir, 'registry'), ledger, version: '0.1.0', providers: [], runtime, runs: new MemoryRunStore(), runTokens: new RunTokens('pool-run-token-key-0123456789abcdef'),
+      agents: new Map(), registryDir: join(dir, 'registry'), defaultModel: 'test-model', ledger, version: '0.1.0', providers: [], runtime, runs: new MemoryRunStore(), runTokens: new RunTokens('pool-run-token-key-0123456789abcdef'),
       auth: bearerAuth([{ name: 'admin', token: ADMIN!, roles: ['admin'] }, { name: 'operator', token: OPERATOR!, roles: ['operator'] }, { name: 'viewer', token: VIEWER!, roles: ['viewer'] }]),
       callbacks: { allowedProtocols: ['http:'], allowedHostnames: [], allowPrivateIps: true }, approvals: new ApprovalStore(), policies: new PolicyStore(), spend: new SpendTracker(), resolveCommit: async () => SHA,
       secretValues: new Set(), idleMs: 0, idleTimers: new Map(), mailboxes: new Map(), skillPackages: store, mind: { store: { root: join(dir, 'minds') } }, sharedRuntime: { repo: 'r', commit: SHA, image: IMAGE },
