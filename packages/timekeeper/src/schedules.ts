@@ -44,6 +44,8 @@ export type ScheduledAction = {
   createdVia?: ScheduleOrigin;
   /** Whose authority its runs carry. Absent on a schedule saved before this was recorded, which reads as `system`. */
   requestedBy?: ScheduleRequester;
+  /** RT9: the team its runs are for. Checked again each time it fires. */
+  teamId?: string;
   lastRunAt?: string;
   lastRunMinute?: string;
 };

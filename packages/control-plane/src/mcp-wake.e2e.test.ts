@@ -86,7 +86,7 @@ describe('MCP wake_agent matches REST (E4.1)', { concurrency: false }, () => {
   it('lists model and input on the wake_agent tool', async () => {
     const r = await call(port, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tool = r.body.result.tools.find((t: any) => t.name === 'wake_agent');
-    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ['id', 'input', 'model']);
+    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ['id', 'input', 'model', 'teamId']);
     assert.deepEqual(tool.inputSchema.required, ['id']);
   });
 

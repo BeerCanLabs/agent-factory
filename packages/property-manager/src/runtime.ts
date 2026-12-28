@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { gatekeeperEgressEnv, openMind, type Mind, type MindStore } from '@beercanlabs/factory-hydrate';
 import type { StartStages } from './start-timing.js';
@@ -10,11 +10,17 @@ import { canonicalJson, type AgentRecord } from '@beercanlabs/factory-registrar'
 export type RunContext = {
   runId: string;
   runEnv: Record<string, string>;
+  /** RT9: the one memory folder this run may use, when it is not the agent's own. */
+  memoryPrefix?: string;
+  /** RT9: other runs of this agent may be live, so this run's files are kept apart from theirs. */
+  sideBySide?: boolean;
   /** True once the run no longer wants its compute (cancelled, reset, or the agent paused or isolated). A runtime that waits
    * between attempts checks it so a long start cannot outlive the decision to stop. */
   abandoned?: () => boolean;
   /** RT7, SK4: a container that waits for work, not a run. It is stopped by its handle and never counts as the agent running. */
   ready?: 'warm' | 'pool';
+  /** Called when the cloud account had no room for the task: a runtime that tries again says so the first time (RT9). */
+  noRoom?: () => void;
 };
 
 /** `stages` (RT4): when the cloud says the image was pulled and the container started. */
@@ -28,8 +34,8 @@ export type Runtime = {
   start(agent: AgentRecord, secrets: Record<string, string>, ctx: RunContext): Promise<{ handle?: string }>;
   stop(agent: AgentRecord, handle?: string): Promise<number | null>;
   running(id: string): boolean;
-  /** True when every task is its own compute (stopped by handle), so a second run of one agent can start beside a busy
-   * one. The activation check relies on it (#759); local and Docker runtimes are keyed by agent and leave it unset. */
+  /** True when an activation check may start beside a busy agent's own run instead of waiting for it (#759). Every
+   * runtime keeps runs apart (RT9); local and Docker hosts have less room, so there the check waits its turn. */
   concurrentRuns?: boolean;
   /** RT7: `start` with `ctx.ready` gives a container that waits for its work. Unset: this runtime cannot. */
   readyContainers?: boolean;
@@ -48,45 +54,60 @@ export function memoryRuntime(opts: {
   workerCommand?: (agent: AgentRecord) => { cmd: string; args: string[] } | undefined;
   onExit?: (agent: AgentRecord, code: number | null, ctx: RunContext) => void;
 }): Runtime {
-  const procs = new Map<string, ChildProcess>();
-  /** AM3: agents whose notebook this process read completely for their current run. Only these are written back. */
-  const read = new Map<string, Mind>();
-  /** Saves under way: the next run of an agent reads its notebook after them. */
+  /** run id -> what this process keeps for it. */
+  type Local = { agentId: string; child?: ChildProcess; mind?: Mind; folder: string; handle?: string; /** A side-by-side run's own directory, removed when it ends. */ dir?: string };
+  const runs = new Map<string, Local>();
+  const of = (agentId: string) => [...runs].filter(([, r]) => r.agentId === agentId);
+  /** Saves under way, by memory folder: the next run that reads a folder does so after them. */
   const saving = new Map<string, Promise<void>>();
-  const pushBack = async (agent: AgentRecord): Promise<void> => {
-    const mind = read.get(agent.id);
-    read.delete(agent.id);
-    if (!mind) return saving.get(agent.id);
-    const save = mind.save().then(
+  // AM3: only a notebook this process read completely is written back.
+  const pushBack = async (runId: string): Promise<void> => {
+    const run = runs.get(runId);
+    runs.delete(runId);
+    if (!run) return;
+    if (!run.mind) {
+      if (run.dir) rmSync(run.dir, { recursive: true, force: true });
+      return saving.get(run.folder);
+    }
+    const save = run.mind.save().then(
       (outcome) => {
-        if (outcome === 'conflict') console.error(`[property-manager] ${agent.id}: another run saved this memory first; both copies are kept (AM6)`);
+        if (outcome === 'conflict') console.error(`[property-manager] ${run.agentId}: another run saved this memory first; both copies are kept (AM6)`);
       },
-      (err) => console.error(`[property-manager] ${agent.id}: memory was not saved: ${err instanceof Error ? err.message : String(err)}`),
+      (err) => console.error(`[property-manager] ${run.agentId}: memory was not saved: ${err instanceof Error ? err.message : String(err)}`),
     );
-    saving.set(agent.id, save);
+    const before = saving.get(run.folder);
+    const both = before ? Promise.all([before, save]).then(() => undefined) : save;
+    saving.set(run.folder, both);
     await save;
-    if (saving.get(agent.id) === save) saving.delete(agent.id);
+    if (run.dir) rmSync(run.dir, { recursive: true, force: true });
+    if (saving.get(run.folder) === both) saving.delete(run.folder);
   };
+  const dirOf = (agentId: string, ctx: Pick<RunContext, 'runId' | 'memoryPrefix' | 'sideBySide'>) =>
+    ctx.memoryPrefix || ctx.sideBySide ? join(opts.ephemeralRoot, '.runs', ctx.runId) : join(opts.ephemeralRoot, agentId);
 
   return {
     running(id) {
-      return procs.has(id);
+      return of(id).some(([, r]) => r.child);
     },
     async start(agent, secrets, ctx) {
-      if (procs.has(agent.id)) return {};
-      const dest = join(opts.ephemeralRoot, agent.id);
+      if (!ctx.sideBySide && of(agent.id).some(([, r]) => r.child)) return {};
+      const dest = dirOf(agent.id, ctx);
+      const folder = ctx.memoryPrefix ?? agent.memoryPrefix ?? '';
       mkdirSync(dest, { recursive: true });
-      await saving.get(agent.id);
-      read.delete(agent.id);
-      if (agent.memoryPrefix && ctx.runEnv.FACTORY_MEMORY !== 'false') {
+      await saving.get(folder);
+      if (!ctx.sideBySide) for (const [id] of of(agent.id)) runs.delete(id);
+      const local: Local = { agentId: agent.id, folder, ...(ctx.memoryPrefix || ctx.sideBySide ? { dir: dest } : {}) };
+      if (folder && ctx.runEnv.FACTORY_MEMORY !== 'false') {
         try {
-          read.set(agent.id, await openMind(opts.store, agent.memoryPrefix, dest, { runId: ctx.runId }));
+          local.mind = await openMind(opts.store, folder, dest, { runId: ctx.runId });
         } catch (err) {
+          if (local.dir) rmSync(local.dir, { recursive: true, force: true });
           throw new Error(`mind_unavailable: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+      runs.set(ctx.runId, local);
       const spec = opts.workerCommand?.(agent);
-      if (!spec) return {};
+      if (!spec) return ctx.sideBySide ? { handle: (local.handle = `local:${ctx.runId}`) } : {};
       const child = spawn(spec.cmd, spec.args, {
         cwd: agent.dir,
         env: {
@@ -100,27 +121,35 @@ export function memoryRuntime(opts: {
         },
         stdio: 'inherit',
       });
-      procs.set(agent.id, child);
+      local.child = child;
+      local.handle = `pid:${child.pid}`;
       child.on('exit', (code) => {
-        procs.delete(agent.id);
-        void pushBack(agent).then(() => opts.onExit?.(agent, code, ctx));
+        local.child = undefined;
+        void pushBack(ctx.runId).then(() => {
+          opts.onExit?.(agent, code, ctx);
+        });
       });
-      return { handle: `pid:${child.pid}` };
+      return { handle: local.handle };
     },
     async deliver(agent, payload) {
       const dest = join(opts.ephemeralRoot, agent.id);
       mkdirSync(dest, { recursive: true });
       appendFileSync(join(dest, 'inbox.jsonl'), `${JSON.stringify(payload)}\n`);
     },
-    async stop(agent) {
-      const child = procs.get(agent.id);
-      if (!child) {
-        await pushBack(agent);
-        return null;
+    async stop(agent, handle) {
+      const mine = of(agent.id).filter(([, r]) => !handle || r.handle === handle || (!r.handle && !r.child));
+      let stopped: number | null = null;
+      for (const [id, r] of mine) {
+        if (!r.child) {
+          await pushBack(id);
+          continue;
+        }
+        const child = r.child;
+        r.child = undefined; // no longer running, as far as anyone asking is concerned; its exit still saves
+        child.kill('SIGTERM');
+        stopped = 0;
       }
-      procs.delete(agent.id);
-      child.kill('SIGTERM');
-      return 0;
+      return stopped;
     },
   };
 }
@@ -128,18 +157,18 @@ export function memoryRuntime(opts: {
 export type NoopStart = { agentId: string; secrets: Record<string, string>; runEnv: Record<string, string> };
 
 export function noopRuntime(): Runtime & { started: NoopStart[] } {
-  const ids = new Set<string>();
+  const live = new Map<string, string>();
   const started: NoopStart[] = [];
   return {
     started,
-    running: (id) => ids.has(id),
+    running: (id) => [...live.values()].includes(id),
     async start(agent, secrets, ctx) {
-      ids.add(agent.id);
+      live.set(`noop:${ctx.runId}`, agent.id);
       started.push({ agentId: agent.id, secrets, runEnv: ctx.runEnv });
       return { handle: `noop:${ctx.runId}` };
     },
-    async stop(agent) {
-      ids.delete(agent.id);
+    async stop(agent, handle) {
+      for (const [h, id] of live) if (id === agent.id && (!handle || h === handle)) live.delete(h);
       return 0;
     },
     async deliver() {},

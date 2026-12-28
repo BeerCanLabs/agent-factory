@@ -10,6 +10,10 @@
  * The older objects are left as they were: they are the original, and nothing reads or writes them again. Everything of
  * this format is under `volumes/`.
  *
+ * A copy that lost is not left behind (RT9): the next run finds it in `.mind-merge/<name>/`, and the agent, not the factory,
+ * brings it together with its notebook and removes that folder. The save that follows records the copy as brought together.
+ * The copy itself stays in the store.
+ *
  * Closed volumes (AM3) are their own objects, saved before the notebook that no longer holds their turns.
  */
 import { randomUUID } from 'node:crypto';
@@ -20,7 +24,7 @@ import { dirname, join } from 'node:path';
 import * as sqlite from 'node:sqlite';
 import { pack, safeName, unpack, type Source } from './archive.js';
 import type { MindStore } from './index.js';
-import { VOLUMES_DIR, VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
+import { MIND_MERGE_DIR, VOLUMES_DIR, VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
 import { VersionConflictError, openObjects, type ObjectStore } from './objects.js';
 
 const OWN = `${VOLUMES_DIR}/.mind`;
@@ -31,13 +35,22 @@ const META = '.mind-save.json';
 const SIDECARS = ['-wal', '-shm', '-journal'] as const;
 const PARALLEL = 8;
 
-type Meta = { format: 1; saveId: string; runId?: string; savedAt: string };
+/** `merged`: the copies that lost and are in this notebook, with the version of each that is. */
+type Meta = { format: 1; saveId: string; runId?: string; savedAt: string; merged?: Record<string, string> };
+/** Copies given to one run to bring together; the rest wait for the next. */
+const MERGES_AT_ONCE = 50;
 
 export type SaveOutcome = 'unchanged' | 'saved' | 'conflict';
 /** `dropOnConflict`: the caller will load again and redo its change, so its copy need not be kept. */
-export type MindOptions = { runId?: string; objects?: ObjectStore; dropOnConflict?: boolean };
+export type MindOptions = {
+  runId?: string;
+  objects?: ObjectStore;
+  dropOnConflict?: boolean;
+  /** The agent runs in this folder, so copies that lost to another save are put there for it to bring together. */
+  giveMerges?: boolean;
+};
 
-const notebookFile = (key: string) => key !== META && !key.startsWith(`${VOLUMES_DIR}/`) && !key.startsWith(`${VOLUME_REQUESTS_DIR}/`);
+const notebookFile = (key: string) => key !== META && !key.startsWith(`${VOLUMES_DIR}/`) && !key.startsWith(`${VOLUME_REQUESTS_DIR}/`) && !key.startsWith(`${MIND_MERGE_DIR}/`);
 
 async function each<T>(items: T[], run: (item: T) => Promise<void>): Promise<void> {
   const left = [...items];
@@ -55,7 +68,7 @@ async function walk(dir: string, rel = ''): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const e of await readdir(join(dir, rel), { withFileTypes: true }).catch((err) => (gone(err) ? [] : Promise.reject(err)))) {
     const path = rel ? `${rel}/${e.name}` : e.name;
-    if (!rel && (e.name === VOLUME_REQUESTS_DIR || e.name.startsWith('.pull-'))) continue;
+    if (!rel && (e.name === VOLUME_REQUESTS_DIR || e.name === MIND_MERGE_DIR || e.name.startsWith('.pull-'))) continue;
     if (path === OWN) continue;
     if (e.isDirectory()) for (const [k, v] of await walk(dir, path)) out.set(k, v);
     else if (e.isFile()) {
@@ -116,6 +129,11 @@ export class Mind {
   private seen = '';
   private content = '';
   private turn: Promise<unknown> = Promise.resolve();
+  private merged: Record<string, string> = {};
+  /** Even a copy that added nothing is recorded by a save. */
+  private mergedUnsaved = false;
+  /** Copies given to the agent, by the folder each is in. */
+  private readonly given = new Map<string, { key: string; version: string }>();
   /** Set once another run has saved over the copy this one loaded. */
   conflict: { key: string } | undefined;
 
@@ -140,6 +158,7 @@ export class Mind {
         const meta = JSON.parse(all.find((e) => e.name === META)?.body.toString('utf8') ?? 'null') as Meta | null;
         if (meta?.format !== 1) throw new Error('mind archive is of a format this version cannot read');
         this.version = got.version;
+        this.merged = meta.merged ?? {};
         for (const e of all) if (e.name !== META) await put(e.name, e.body);
         return;
       }
@@ -153,7 +172,45 @@ export class Mind {
     for (const key of listing.keys()) if (key.startsWith(`${VOLUMES_DIR}/`) && !key.startsWith(`${OWN}/`)) this.volumes.set(key, { seen: '' });
     // Only what changes from here needs a save, but a mind in the older format gets its archive from the first one, whatever changes.
     if (!found) this.seen = await this.fingerprint();
+    if (this.opts.giveMerges) await this.giveMerges(listing, signal);
     this.loaded = true;
+  }
+
+  /** RT9: a copy that cannot be read stays in the store and is offered to the next run: it never stops this one. */
+  private async giveMerges(listing: Map<string, string>, signal?: AbortSignal): Promise<void> {
+    await rm(join(this.dir, MIND_MERGE_DIR), { recursive: true, force: true });
+    this.given.clear();
+    const waiting = [...listing]
+      .filter(([key, version]) => key.startsWith(CONFLICTS_PREFIX) && /^[A-Za-z0-9][A-Za-z0-9._-]*\.tgz$/.test(key.slice(CONFLICTS_PREFIX.length)) && this.merged[key] !== version)
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    if (waiting.length > MERGES_AT_ONCE) console.error(`[mind] ${waiting.length} copies wait to be brought together: the oldest ${MERGES_AT_ONCE} now`);
+    for (const [key, version] of waiting.slice(0, MERGES_AT_ONCE)) {
+      const name = key.slice(CONFLICTS_PREFIX.length, -'.tgz'.length);
+      const to = join(this.dir, MIND_MERGE_DIR, name);
+      try {
+        const all = await unpack((await this.objects.get(key, signal)).body);
+        await mkdir(to, { recursive: true });
+        for (const e of all) {
+          if (e.name === META) continue;
+          await mkdir(dirname(join(to, e.name)), { recursive: true });
+          await writeFile(join(to, e.name), e.body);
+        }
+        this.given.set(name, { key, version });
+      } catch (err) {
+        await rm(to, { recursive: true, force: true });
+        console.error(`[mind] a copy kept beside this memory could not be read, it is kept: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /** The copies the agent is done with. Asked before the notebook is copied, so what is saved holds them. */
+  private async takeMerged(): Promise<void> {
+    for (const [name, { key, version }] of this.given) {
+      if (await stat(join(this.dir, MIND_MERGE_DIR, name)).then(() => true, (err) => (gone(err) ? false : Promise.reject(err)))) continue;
+      this.merged[key] = version;
+      this.given.delete(name);
+      this.mergedUnsaved = true;
+    }
   }
 
   /** Saves the folder if anything in it changed. A run that lost to another keeps saving, to its own copy beside the current one. */
@@ -169,7 +226,8 @@ export class Mind {
     signal?.throwIfAborted();
     const seen = await this.fingerprint();
     let outcome: SaveOutcome = 'unchanged';
-    if (seen !== this.seen) {
+    await this.takeMerged();
+    if (seen !== this.seen || this.mergedUnsaved) {
       const scratch = mkdtempSync(join(tmpdir(), 'mind-save-'));
       try {
         const all = await walk(this.dir);
@@ -179,6 +237,7 @@ export class Mind {
         await rm(scratch, { recursive: true, force: true });
       }
       this.seen = seen;
+      this.mergedUnsaved = false;
     }
     return outcome;
   }
@@ -259,7 +318,7 @@ export class Mind {
 
   private async replace(entries: AsyncIterable<Source>, signal?: AbortSignal): Promise<SaveOutcome> {
     const saveId = randomUUID();
-    const meta: Meta = { format: 1, saveId, ...(this.opts.runId ? { runId: this.opts.runId } : {}), savedAt: new Date().toISOString() };
+    const meta: Meta = { format: 1, saveId, ...(this.opts.runId ? { runId: this.opts.runId } : {}), savedAt: new Date().toISOString(), ...(Object.keys(this.merged).length ? { merged: { ...this.merged } } : {}) };
     const { archive: body, sum } = await pack(
       (async function* () {
         yield { name: META, body: Buffer.from(JSON.stringify(meta)) };
@@ -267,7 +326,7 @@ export class Mind {
       })(),
       (name) => name !== META,
     );
-    if (sum === this.content) return 'unchanged';
+    if (sum === this.content && !this.mergedUnsaved) return 'unchanged';
     const outcome = await this.send(saveId, body, signal);
     this.content = sum;
     return outcome;

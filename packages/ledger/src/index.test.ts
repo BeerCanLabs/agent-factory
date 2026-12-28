@@ -685,6 +685,27 @@ describe('parent fields (E1.5)', () => {
   });
 });
 
+describe('RT9 the team of a job in the ledger', () => {
+  it('keeps a well-formed teamId and drops anything else', () => {
+    assert.equal(toLedgerEvent({ agentId: 'a', type: 'llm', teamId: 'claims-east' }).teamId, 'claims-east');
+    for (const teamId of ['Free text', '../x', 7, '']) assert.equal(toLedgerEvent({ agentId: 'a', type: 'llm', teamId }).teamId, undefined, String(teamId));
+  });
+
+  it('rows from before teams still verify, with rows that name a team after them', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chain-team-'));
+    const path = join(dir, 'ledger.jsonl');
+    new FileLedger(path).append({ agentId: 'a', type: 'action', action: 'OLD', actor: 'token:t' });
+    assert.ok(!readFileSync(path, 'utf8').includes('teamId'));
+    const later = new FileLedger(path);
+    later.append({ agentId: 'a', type: 'action', action: 'NEW', actor: 'token:t', teamId: 'east' });
+    assert.equal(later.verify().ok, true);
+    assert.deepEqual(later.query().map((r) => r.teamId), [undefined, 'east']);
+    writeFileSync(path, readFileSync(path, 'utf8').replace('"east"', '"west"'));
+    assert.equal(new FileLedger(path).verify().ok, false, 'the team is part of what the chain protects');
+    rmSync(dir, { recursive: true });
+  });
+});
+
 describe('trigger attribution field (#345)', () => {
   it('keeps well-formed run trigger identifiers and drops free-text values', () => {
     for (const trigger of ['schedule', 'cron', 'conversation', 'smoke', 'event:crash']) {

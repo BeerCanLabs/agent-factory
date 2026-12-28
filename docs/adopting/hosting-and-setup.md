@@ -28,6 +28,7 @@ What “tenant” is *not*:
 
 - There is no organization object, no signup, no “create my church’s factory” API, and no data plane that isolates Org A from Org B on one control plane.
 - **Groups** (`/api/v1/groups`, `packages/control-plane/src/group-routes.ts`) are **RBAC groups inside one factory** (membership, roles). They are not customers, billing accounts, or isolation boundaries. Privilege required: `groups.manage`.
+- **Teams** (`/api/v1/teams`, `packages/control-plane/src/team-routes.ts`) decide **whose memory a job uses** ([design](../design/teams.md)). An admin keeps each team's members (people, groups, services, agents) and chat channels, and lists the teams an agent serves in its policy (`teams`). Privilege required: `groups.manage`. A deleted team's id is never used again, because it names that team's memory. `FACTORY_CLOUD_TASK_LIMIT` (`cloud_task_limit` in the aws and gcp zones) is how many tasks the account can run at once: an admin is warned at 80% of it, and nothing is held back.
 - **Principals** are people (`user:…`) and service actors inside that same factory (`packages/control-plane/src/grants-routes.ts`, MCP tools in `packages/control-plane/src/mcp.ts`). Multiple staff can be invited into one factory. That is “several logins,” not “several organizations.”
 - **Agents** have owners and policies. Two churches should not share a factory just because they can each own some agents: they would share the ledger, the systems catalog, the platform OAuth clients (the factory’s Google app), spend reports, and admin surface.
 

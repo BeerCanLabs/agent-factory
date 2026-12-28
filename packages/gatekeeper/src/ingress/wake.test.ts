@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { NotStartedError, WakeRefusedError, UnauthorizedCallerError, createWakePath, wakeBody, wakeFailure, wakeRefusedText, unauthorizedCallerText, wakeRequester } from './wake.js';
+import { NotStartedError, TeamRefusedError, teamRefusedText, WakeRefusedError, UnauthorizedCallerError, createWakePath, wakeBody, wakeFailure, wakeRefusedText, unauthorizedCallerText, wakeRequester } from './wake.js';
 
 describe('wake refusal', () => {
   it('a 402 budget_exceeded body becomes a typed refusal carrying the window', () => {
@@ -13,6 +13,16 @@ describe('wake refusal', () => {
     const err = wakeFailure(403, JSON.stringify({ error: 'unauthorized_caller', reason: 'Identity link not found' }));
     assert.ok(err instanceof UnauthorizedCallerError);
     assert.equal((err as UnauthorizedCallerError).reason, 'Identity link not found');
+  });
+
+  it('RT9 a message for no team the factory could settle on becomes a refusal the person can act on', () => {
+    for (const [status, error] of [[409, 'team_required'], [403, 'team_not_allowed'], [403, 'agent_does_not_serve_team']] as const) {
+      const err = wakeFailure(status, JSON.stringify({ error, teams: ['secret-team'] }));
+      assert.ok(err instanceof TeamRefusedError, error);
+      assert.equal((err as TeamRefusedError).code, error);
+      assert.match(teamRefusedText('Donna', error), /Donna/);
+      assert.doesNotMatch(teamRefusedText('Donna', error), /secret-team/, 'a channel may be open to others');
+    }
   });
 
   it('any other failure keeps the generic error', () => {
