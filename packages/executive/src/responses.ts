@@ -348,7 +348,7 @@ export function subscriptionResponses(opts: ResponsesAdapterOptions): ModelAdapt
             redirect: 'error',
             headers,
             body: JSON.stringify(toResponsesRequest(entry.id, req, template.vendor, entry.effort)),
-          }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
+          }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, silenceMs: call?.stream?.silenceMs });
         } catch (err) {
           if (err instanceof ModelUpstreamError) throw new ModelUpstreamError(err.status, err.code, redact(err.message), err.upstreamStatus, err.detail);
           throw err;

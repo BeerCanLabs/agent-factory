@@ -13,6 +13,8 @@ export type RunContext = {
   /** True once the run no longer wants its compute (cancelled, reset, or the agent paused or isolated). A runtime that waits
    * between attempts checks it so a long start cannot outlive the decision to stop. */
   abandoned?: () => boolean;
+  /** RT7, SK4: a container that waits for work, not a run. It is stopped by its handle and never counts as the agent running. */
+  ready?: 'warm' | 'pool';
 };
 
 /** `stages` (RT4): when the cloud says the image was pulled and the container started. */
@@ -29,6 +31,8 @@ export type Runtime = {
   /** True when every task is its own compute (stopped by handle), so a second run of one agent can start beside a busy
    * one. The activation check relies on it (#759); local and Docker runtimes are keyed by agent and leave it unset. */
   concurrentRuns?: boolean;
+  /** RT7: `start` with `ctx.ready` gives a container that waits for its work. Unset: this runtime cannot. */
+  readyContainers?: boolean;
   deliver(agent: AgentRecord, payload: unknown): Promise<void>;
   /** Present when tasks outlive the control plane, so runs can be reconciled after a restart. */
   status?(handle: string): Promise<TaskStatus>;

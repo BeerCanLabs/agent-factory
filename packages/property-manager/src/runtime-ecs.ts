@@ -215,6 +215,7 @@ export function ecsRuntime(opts: {
   };
   return {
     concurrentRuns: true,
+    readyContainers: true,
     running: (id) => runningFor(id).length > 0,
     async start(agent, _secrets, ctx) {
       if (opts.subnetGuard ?? !opts.cli) await guardSubnets();
@@ -296,7 +297,7 @@ export function ecsRuntime(opts: {
       const parsed = JSON.parse(out || '{}') as { tasks?: Array<{ taskArn?: string }>; failures?: Array<{ reason?: string }> };
       const arn = parsed.tasks?.[0]?.taskArn;
       if (!arn) throw new Error(`RunTask failed: ${parsed.failures?.map((f) => f.reason).join(', ') || 'no task returned'}`);
-      running.set(arn, agent.id);
+      if (!ctx.ready) running.set(arn, agent.id);
       return { handle: arn };
     },
     async stop(agent, handle) {

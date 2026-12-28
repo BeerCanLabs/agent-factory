@@ -64,7 +64,7 @@ import {
   type SkillSource,
   type GroupStore,
 } from '@beercanlabs/factory-registrar';
-import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, READY_POOL_COMPUTE, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, effectiveMindPrefix, scheduleTimeout, scopedMemoryAccess, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, workOf, workOfCall, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
@@ -119,6 +119,8 @@ import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
 import { configuredWebhookSecret } from './webhook-triggers.js';
+import { handleReadyContainers } from './ready-containers.js';
+import { handleReadyPool } from './ready-pool.js';
 import { handleAgentMemory } from './agent-memory.js';
 import { handleAgentBundle } from './agent-bundle.js';
 import { decidePendingAction, listPendingActions } from './delegated-actions.js';
@@ -345,6 +347,12 @@ export type FactoryState = {
   mind?: { store: import('@beercanlabs/factory-hydrate').MindStore };
   /** In-process mutexes per mind prefix for memory writes. */
   mindLocks?: Map<string, Promise<void>>;
+  /** RT7: the containers that wait for work. */
+  ready?: import('@beercanlabs/factory-property-manager').ReadyContainers;
+  /** SK4: the ready pool's setting. */
+  readyPool?: import('./ready-pool.js').ReadyPoolSettings;
+  /** RT9: tests only; production makes access limited to one memory folder with `scopedMemoryAccess`. */
+  memoryAccess?: typeof scopedMemoryAccess;
   /**
    * §6.14 SK1: runs the factory's checks on a registered skill version's code. Unset: chosen from the environment
    * (the Registrar's `skillCheckerFromEnv`); null: none.
@@ -4410,6 +4418,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if ((path.startsWith('/api/v1/keymaster/') || path === '/api/v1/gatekeeper-egress/github-app/token') && (await handleGitHubAppInstall(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleCredentials(state, req, res, path))) return;
   if (await handleAgentSettings(state, req, res, path)) return;
+  if (await handleReadyContainers(state, req, res, path)) return;
+  if (await handleReadyPool(state, req, res, path)) return;
   if (await handleAgentMemory(state, req, res, path)) return;
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
@@ -4998,6 +5008,24 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
+  // RT9: storage access limited to this run's own memory folder. A run that keeps no memory is given none.
+  const runMemory = path.match(/^\/api\/v1\/runs\/([^/]+)\/memory-access$/);
+  if (runMemory && req.method === 'GET') {
+    const run = await authenticateRun(req, res, state, runMemory[1]);
+    if (!run) return;
+    const agent = state.agents.get(run.agentId);
+    if (!agent || agent.ephemeral || run.trigger === 'smoke') return json(res, 403, { error: 'run_has_no_memory' });
+    try {
+      const got = await (state.memoryAccess ?? scopedMemoryAccess)(agent.id, run.teamId, { memoryPrefix: effectiveMindPrefix(agent) });
+      res.setHeader('Cache-Control', 'no-store');
+      json(res, 200, got);
+    } catch (err) {
+      console.error(`[control-plane] memory access for run ${run.runId}: ${err instanceof Error ? err.message : String(err)}`);
+      json(res, 503, { error: 'memory_access_unavailable' });
+    }
+    return;
+  }
+
   const runModels = path.match(/^\/api\/v1\/runs\/([^/]+)\/models$/);
   if (runModels && (req.method === 'GET' || req.method === 'PUT')) {
     const run = await authenticateRun(req, res, state, runModels[1]);
@@ -5527,7 +5555,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const limit = runLogLimit(url.searchParams.get('limit'));
     const cursor = url.searchParams.get('cursor') || undefined;
     try {
-      const page = await reader.call(state.deployProvider!, run.agentId, run.taskHandle, { limit, ...(cursor ? { cursor } : {}) });
+      // SK4: a pool container writes its log under the pool's compute.
+      const page = await reader.call(state.deployProvider!, run.startedFrom === 'pool' ? READY_POOL_COMPUTE : run.agentId, run.taskHandle, { limit, ...(cursor ? { cursor } : {}) });
       const indexed = (page.lines ?? []).map((line, index) => ({
         index,
         ts: typeof line.ts === 'string' ? line.ts : '',
@@ -6728,6 +6757,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         };
       }
     }
+    // RT7: the agent's owner sets this one in its settings; a policy that does not name it leaves it as it is.
+    if (existing?.alwaysWarm !== undefined && toValidate && typeof toValidate === 'object' && !Array.isArray(toValidate) && !('alwaysWarm' in toValidate)) {
+      toValidate = { ...toValidate, alwaysWarm: existing.alwaysWarm };
+    }
     const checked = validatePolicy(toValidate);
     if (!checked.ok) {
       json(res, 400, { error: checked.error });
@@ -6783,6 +6816,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
     unblockAffordableRuns(state, agentId, effectiveAgentBudgetUsd(state, agent, true), principal.actor);
+    void state.ready?.tick();
     const newRevision = policyRevision(nextPolicy);
     res.setHeader('ETag', `"${newRevision}"`);
     json(res, 200, wantsRevision || expectedRevision !== undefined ? { ...nextPolicy, revision: newRevision } : nextPolicy);
@@ -7905,6 +7939,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     });
     dropOpsAgent(state, agentId, principal.actor, 'retired');
     registryOf(state).save(agent);
+    void state.ready?.tick(); // RT7: a retired agent keeps no container waiting
     json(res, 200, agent);
     return;
   }

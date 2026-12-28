@@ -3,6 +3,7 @@ import { CheckCircle2, ExternalLink, GitCommit, Loader2, RotateCcw, ShieldCheck,
 import type { SkillSummary, SkillVersion } from '../../api/types.js';
 import { displayPrincipal } from '../../api/principal.js';
 import { ActionsTable } from './ActionsTable.js';
+import { ParallelTools } from './ParallelTools.js';
 import { Requirements } from './Requirements.js';
 import { StatusBadge } from './StatusBadge.js';
 import type { Decision } from './dialogs.js';
@@ -136,6 +137,7 @@ export const VersionRow: React.FC<{
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
           <div className={label}>Actions</div>
           <ActionsTable actions={v.manifest?.actions} loading={!v.manifest} />
+          <ParallelTools names={v.manifest?.parallelTools} />
         </div>
       </div>
     </div>

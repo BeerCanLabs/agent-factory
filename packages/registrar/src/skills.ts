@@ -501,6 +501,7 @@ export function summarizeSkill(registry: SkillRegistry, id: string): SkillSummar
       repo: v.repo,
       path: v.path,
       commit: v.commit,
+      ...(v.manifest.parallelTools?.length ? { parallelTools: v.manifest.parallelTools } : {}),
       tests: v.tests,
       ...(v.checks ? { checks: v.checks } : {}),
       ...(v.checkRun ? { checkRun: v.checkRun } : {}),

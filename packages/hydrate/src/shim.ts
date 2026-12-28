@@ -8,10 +8,12 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { MindStore } from './index.js';
+import type { MindStore, StorageAccess } from './index.js';
 import { Mind } from './mind.js';
 import { VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
 import { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';
+import { loadSkillPackages, parsePins } from './skill-packages.js';
+import { waitForWork } from './wait-for-work.js';
 
 export { gatekeeperEgressEnv };
 
@@ -58,7 +60,7 @@ async function rideThrough<T>(call: () => Promise<T>, again: (got: T) => boolean
   }
 }
 
-async function get(path: string): Promise<{ status?: number; body?: unknown }> {
+async function get(path: string, timeoutMs = 5000): Promise<{ status?: number; body?: unknown }> {
   const base = process.env.FACTORY_URL?.replace(/\/$/, '');
   const runId = process.env.FACTORY_RUN_ID;
   const token = process.env.FACTORY_RUN_TOKEN;
@@ -67,13 +69,60 @@ async function get(path: string): Promise<{ status?: number; body?: unknown }> {
     const res = await fetch(`${base}/api/v1/runs/${runId}/${path}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { status: res.status };
     return { status: res.status, body: await res.json() };
   } catch {
     return {};
   }
+}
+
+/** New access is asked for this long before the one held ends. */
+const ACCESS_MARGIN_MS = 5 * 60_000;
+
+/**
+ * RT9: access to this run's own memory and no other, from the factory. A refusal is an error: the shim never falls back to
+ * the container's identity.
+ */
+export function runMemoryAccess(): () => Promise<StorageAccess> {
+  let held: { access: StorageAccess; renewAt: number } | undefined;
+  let asking: Promise<StorageAccess> | undefined;
+  return async () => {
+    if (held && Date.now() < held.renewAt) return held.access;
+    asking ??= (async () => {
+      const got = await rideThrough(() => get('memory-access', 20_000), (r) => restarting(r.status));
+      const access = (got.body as { access?: StorageAccess } | undefined)?.access;
+      const until = Date.parse(access?.expiresAt ?? '');
+      if (!access || !(until > Date.now())) {
+        // Access that has not ended still works: saving goes on with it while the factory cannot be asked.
+        if (held && Date.parse(held.access.expiresAt) > Date.now()) return held.access;
+        throw new Error(`the factory gave no memory access: ${got.status ?? 'no answer'}`);
+      }
+      const life = until - Date.now();
+      held = { access, renewAt: until - Math.min(ACCESS_MARGIN_MS, life / 2) };
+      return access;
+    })().finally(() => (asking = undefined));
+    return asking;
+  };
+}
+
+/** SK4: one approved package of this run's agent, from the factory. */
+async function skillPackage(id: string): Promise<Buffer> {
+  const url = `${process.env.FACTORY_URL?.replace(/\/$/, '')}/api/v1/runs/${process.env.FACTORY_RUN_ID}/skills/${id}/package`;
+  const got = await rideThrough(
+    async (): Promise<{ status?: number; body?: Buffer }> => {
+      try {
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${process.env.FACTORY_RUN_TOKEN}` }, signal: AbortSignal.timeout(60_000) });
+        return { status: res.status, body: res.ok ? Buffer.from(await res.arrayBuffer()) : undefined };
+      } catch {
+        return {};
+      }
+    },
+    (r) => restarting(r.status),
+  );
+  if (!got.body) throw new Error(`skill_unavailable: ${id} could not be fetched (${got.status ?? 'no answer'})`);
+  return got.body;
 }
 
 async function post(path: string, body: unknown, timeoutMs = 5000, key?: string): Promise<number | undefined> {
@@ -244,12 +293,32 @@ export async function main(argv: string[]): Promise<number> {
     console.error('usage: factory-shim [--] <worker command...>');
     return 2;
   }
+  if (process.env.FACTORY_READY_ID) {
+    if (!(await waitForWork())) return 0;
+    stages = {}; // RT4: this container started before its run was asked for
+  }
+  // SK4: a container that waited has no skills in its image. All of them are checked before any is used, or the run ends.
+  const pins = process.env.FACTORY_SKILL_PACKAGES;
+  if (pins) {
+    try {
+      const got = await loadSkillPackages(parsePins(pins), skillPackage, `/tmp/factory-skills-${process.env.FACTORY_RUN_ID}`);
+      process.env.SKILLS_DIR = got.skillsDir;
+      process.env.FACTORY_SKILLS_MANIFEST = got.manifest;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      console.error(`[shim] ${error}: the worker was not started`);
+      const status = await postResult({ status: 'failed', error });
+      if (status === undefined || status >= 300) console.error(`[shim] result was not accepted: ${status ?? 'no response'}`);
+      return 1;
+    }
+  }
   const dir = process.env.MEMORY_DIR;
   if (!dir) {
     console.error('[shim] MEMORY_DIR must be set');
     return 2;
   }
   const store: MindStore = { root: process.env.MEMORY_STORE_DIR ?? '', uri: process.env.MEMORY_STORE_URI };
+  if (process.env.FACTORY_MEMORY_ACCESS === 'run' && /^(s3|gs|gcs):/.test(store.uri ?? '')) store.access = runMemoryAccess();
   const prefix = process.env.MEMORY_PREFIX;
   const usesStore = Boolean(store.uri || store.root);
   const isPurposeBuilt = process.env.FACTORY_MEMORY_ARCHETYPE === 'purpose-built';

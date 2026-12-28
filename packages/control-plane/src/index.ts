@@ -26,7 +26,8 @@ import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { grantExistingAgentsOnce } from './action-grants.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, ReadyContainers, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { ReadyPoolSettings, readyPool } from './ready-pool.js';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -719,6 +720,15 @@ const drainRecovery = () =>
     .catch((err) => console.error(`[control-plane] recovery outbox: ${err instanceof Error ? err.message : String(err)}`));
 await drainRecovery();
 setInterval(() => void drainRecovery(), 30_000).unref();
+// RT7: containers kept waiting. Looked after only while this process is the one that writes.
+state.readyPool = new ReadyPoolSettings(join(DATA_DIR, 'ready-pool.json'));
+state.ready = new ReadyContainers(state, {
+  file: join(DATA_DIR, 'ready-containers.json'),
+  active: () => acceptingRows && (sharedLease?.held ?? true),
+  isDeploying: (id) => isDeploying(state, id),
+  pool: readyPool(state),
+});
+setInterval(() => void state.ready!.tick(), 15_000).unref();
 if (state.runtime.status) {
   setInterval(() => void reconcileRuns(state), 15_000).unref();
 }

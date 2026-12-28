@@ -46,6 +46,12 @@ describe('ecsRuntime', () => {
     return { rt, calls, stop: () => (stopped = true) };
   }
 
+  it('RT7 a waiting task is not the agent running', async () => {
+    const { rt } = fake();
+    await rt.start(echo, {}, { runId: 'ready-1', runEnv: {}, ready: 'warm' });
+    assert.equal(rt.running('echo-agent'), false);
+  });
+
   it('RunTask carries run metadata but never secret values', async () => {
     const { rt, calls } = fake();
     const { handle } = await rt.start(echo, { ECHO_WEBHOOK_SECRET: 'super-secret-value' }, {

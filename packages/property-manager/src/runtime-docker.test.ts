@@ -38,6 +38,17 @@ describe('dockerRuntime', () => {
     assert.deepEqual(made, ['echo-agent']);
   });
 
+  it('RT7 a waiting container is not the agent running, and stopping it leaves the agent’s run alone', async () => {
+    const { api } = fakeApi();
+    let n = 0;
+    const rt = dockerRuntime({ api: async (m, p, b) => (p.startsWith('/containers/create') ? { status: 201, body: { Id: `c${++n}` } } : api(m, p, b)), images: { 'echo-agent': 'img' }, network: 'n' });
+    const waiting = await rt.start(agent, {}, { runId: 'ready-1', runEnv: {}, ready: 'warm' });
+    assert.equal(rt.running('echo-agent'), false);
+    await rt.start(agent, {}, { runId: 'r1', runEnv: {} });
+    await rt.stop(agent, waiting.handle);
+    assert.equal(rt.running('echo-agent'), true);
+  });
+
   it('BR1 a stopped agent gets up to 120 seconds to save and end', async () => {
     const { api, calls } = fakeApi();
     const rt = dockerRuntime({ api, images: { 'echo-agent': 'img' }, network: 'n' });

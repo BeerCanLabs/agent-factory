@@ -54,6 +54,7 @@ import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../
 import { outOfBudgetDetail, rowSpend } from '../components/fleet-model.js';
 import { budgetLine, needsFirstBudget, noBudgetYetText } from '../components/spend-model.js';
 import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
+import { AlwaysWarm } from '../components/AlwaysWarm.js';
 import { OwnersEditor, ACTOR_RE } from '../components/OwnersEditor.js';
 export { ACTOR_RE };
 import { AgentSkillsTab } from './skills/AgentSkillsTab.js';
@@ -1055,6 +1056,12 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             {agent.name} keeps its own notes. The factory saves them when it goes to sleep and gives them back when it wakes.
             It can reach only the outside services an admin allows on its Rules tab, always through the factory. The factory keeps the passwords and keys for those services, so the agent never sees them.
           </p>
+        </div>
+      )}
+
+      {activeTab === 'status' && (
+        <div className="max-w-2xl">
+          <AlwaysWarm agent={agent} />
         </div>
       )}
 
