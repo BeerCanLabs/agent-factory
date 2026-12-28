@@ -9,9 +9,24 @@ export type HoldRequest = {
   runId: string;
   route: string;
   argsSha256: string;
-  request: { method: string; path: string; headers: Record<string, string>; body: string; bodyEncoding: 'utf8' | 'base64'; preview?: string };
+  request: {
+    method: string;
+    path: string;
+    headers: Record<string, string>;
+    body: string;
+    bodyEncoding: 'utf8' | 'base64';
+    preview?: string;
+    /** S1: the gated secret this request is sent with once approved, by name, and where it goes (without its query). */
+    gatedSecret?: string;
+    destination?: string;
+  };
 };
-export type HoldOutcome = { approvalId: string; state: 'pending' | 'approved' | 'rejected' | 'consumed'; notes?: string };
+/** `gatedSecret` is returned when the approver is shown it; without it, a gated secret is not used. */
+export type HoldOutcome = { approvalId: string; state: 'pending' | 'approved' | 'rejected' | 'consumed'; notes?: string; gatedSecret?: string };
+
+/** S1: asks for a gated secret's value, for the one approved request `proofHash` names. Uses up the approval. */
+export type SecretCheckout = { runId: string; approvalId: string; gatedSecret: string; turnId: string; proofHash: string };
+export type SecretCheckoutOutcome = { ok: true; secretName: string; value: string; expiresAt: string } | { ok: false; status: number; error: string };
 
 /**
  * E9: the request headers that change what a held request does, so they are part of the reviewed copy and its hash
