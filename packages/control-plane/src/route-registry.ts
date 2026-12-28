@@ -4123,6 +4123,17 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "run_get_memory_access",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/memory-access",
+    summary: "Get storage access limited to the run's own memory (run token)",
+    description: "RT9: a short-lived credential for the agent's memory folder, or for the folder of the run's team and no other. Used by the container's start-up program.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "run_post_result",
     method: "POST",
     pattern: "/api/v1/runs/:id/result",

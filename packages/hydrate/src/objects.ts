@@ -77,13 +77,19 @@ export function signS3(req: { method: string; url: string; headers: Record<strin
   return headers;
 }
 
-function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectStore {
+function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv, access?: MindStore['access']): ObjectStore {
   const region = env.AWS_REGION || env.AWS_DEFAULT_REGION || 'us-east-1';
   const custom = (env.AWS_ENDPOINT_URL_S3 || env.AWS_ENDPOINT_URL || '').replace(/\/$/, '');
   const suffix = region.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com';
   // A bucket name with a dot does not match the wildcard certificate, so it goes in the path.
   const root = custom ? `${custom}/${bucket}` : bucket.includes('.') ? `https://s3.${region}.${suffix}/${bucket}` : `https://${bucket}.s3.${region}.${suffix}`;
-  const credentials = awsCredentialsFromEnv(env);
+  const own = access ? undefined : awsCredentialsFromEnv(env);
+  const credentials = async (): Promise<AwsCredentials> => {
+    if (own) return own();
+    const got = await access!();
+    if (got.kind !== 'aws') throw new Error('memory access is for another store');
+    return got;
+  };
   const call = (method: string, path: string, what: string, o: { body?: Buffer; headers?: Record<string, string>; signal?: AbortSignal } = {}) => {
     const url = `${root}${path}`;
     return request(
@@ -155,11 +161,16 @@ function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectSt
 
 // ---- Google Cloud Storage -------------------------------------------------------------------------------------------
 
-function gcsStore(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectStore {
+function gcsStore(bucket: string, base: string, env: NodeJS.ProcessEnv, access?: MindStore['access']): ObjectStore {
   const endpoint = (env.GCS_API_ENDPOINT || 'https://storage.googleapis.com').replace(/\/$/, '');
   const objects = `${endpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o`;
   let held: { token: string; until: number } | undefined;
   const auth = async (): Promise<Record<string, string>> => {
+    if (access) {
+      const got = await access();
+      if (got.kind !== 'gcp') throw new Error('memory access is for another store');
+      return { Authorization: `Bearer ${got.token}` };
+    }
     if (env.GOOGLE_OAUTH_ACCESS_TOKEN) return { Authorization: `Bearer ${env.GOOGLE_OAUTH_ACCESS_TOKEN.trim()}` };
     if (!held || held.until < Date.now()) {
       const res = await request('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', () => ({ headers: { 'Metadata-Flavor': 'Google' } }), 'service account token', AbortSignal.timeout(10_000));
@@ -294,5 +305,5 @@ export function openObjects(store: MindStore, prefix: string, env: NodeJS.Proces
     return folderStore(join(store.root, prefix));
   }
   const base = `${[m[3].replace(/\/+$/, ''), prefix].filter(Boolean).join('/')}/`;
-  return m[1] === 's3' ? s3Store(m[2], base, env) : gcsStore(m[2], base, env);
+  return m[1] === 's3' ? s3Store(m[2], base, env, store.access) : gcsStore(m[2], base, env, store.access);
 }

@@ -64,7 +64,7 @@ import {
   type SkillSource,
   type GroupStore,
 } from '@beercanlabs/factory-registrar';
-import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, effectiveMindPrefix, scheduleTimeout, scopedMemoryAccess, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
@@ -342,6 +342,8 @@ export type FactoryState = {
   mind?: { store: import('@beercanlabs/factory-hydrate').MindStore };
   /** In-process mutexes per mind prefix for memory writes. */
   mindLocks?: Map<string, Promise<void>>;
+  /** RT9: tests only; production makes access limited to one memory folder with `scopedMemoryAccess`. */
+  memoryAccess?: typeof scopedMemoryAccess;
   /**
    * §6.14 SK1: runs the factory's checks on a registered skill version's code. Unset: chosen from the environment
    * (the Registrar's `skillCheckerFromEnv`); null: none.
@@ -4971,6 +4973,24 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const run = await authenticateRun(req, res, state, runHandoff[1]);
     if (!run) return;
     await handleConversationHandoff(state, run, runHandoff[2] as 'handoff' | 'handback', req, res);
+    return;
+  }
+
+  // RT9: storage access limited to this run's own memory folder. A run that keeps no memory is given none.
+  const runMemory = path.match(/^\/api\/v1\/runs\/([^/]+)\/memory-access$/);
+  if (runMemory && req.method === 'GET') {
+    const run = await authenticateRun(req, res, state, runMemory[1]);
+    if (!run) return;
+    const agent = state.agents.get(run.agentId);
+    if (!agent || agent.ephemeral || run.trigger === 'smoke') return json(res, 403, { error: 'run_has_no_memory' });
+    try {
+      const got = await (state.memoryAccess ?? scopedMemoryAccess)(agent.id, run.teamId, { memoryPrefix: effectiveMindPrefix(agent) });
+      res.setHeader('Cache-Control', 'no-store');
+      json(res, 200, got);
+    } catch (err) {
+      console.error(`[control-plane] memory access for run ${run.runId}: ${err instanceof Error ? err.message : String(err)}`);
+      json(res, 503, { error: 'memory_access_unavailable' });
+    }
     return;
   }
 

@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { MindStore } from './index.js';
+import type { MindStore, StorageAccess } from './index.js';
 import { Mind } from './mind.js';
 import { VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
 import { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';
@@ -58,7 +58,7 @@ async function rideThrough<T>(call: () => Promise<T>, again: (got: T) => boolean
   }
 }
 
-async function get(path: string): Promise<{ status?: number; body?: unknown }> {
+async function get(path: string, timeoutMs = 5000): Promise<{ status?: number; body?: unknown }> {
   const base = process.env.FACTORY_URL?.replace(/\/$/, '');
   const runId = process.env.FACTORY_RUN_ID;
   const token = process.env.FACTORY_RUN_TOKEN;
@@ -67,13 +67,42 @@ async function get(path: string): Promise<{ status?: number; body?: unknown }> {
     const res = await fetch(`${base}/api/v1/runs/${runId}/${path}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { status: res.status };
     return { status: res.status, body: await res.json() };
   } catch {
     return {};
   }
+}
+
+/** New access is asked for this long before the one held ends. */
+const ACCESS_MARGIN_MS = 5 * 60_000;
+
+/**
+ * RT9: access to this run's own memory and no other, from the factory. A refusal is an error: the shim never falls back to
+ * the container's identity.
+ */
+export function runMemoryAccess(): () => Promise<StorageAccess> {
+  let held: { access: StorageAccess; renewAt: number } | undefined;
+  let asking: Promise<StorageAccess> | undefined;
+  return async () => {
+    if (held && Date.now() < held.renewAt) return held.access;
+    asking ??= (async () => {
+      const got = await rideThrough(() => get('memory-access', 20_000), (r) => restarting(r.status));
+      const access = (got.body as { access?: StorageAccess } | undefined)?.access;
+      const until = Date.parse(access?.expiresAt ?? '');
+      if (!access || !(until > Date.now())) {
+        // Access that has not ended still works: saving goes on with it while the factory cannot be asked.
+        if (held && Date.parse(held.access.expiresAt) > Date.now()) return held.access;
+        throw new Error(`the factory gave no memory access: ${got.status ?? 'no answer'}`);
+      }
+      const life = until - Date.now();
+      held = { access, renewAt: until - Math.min(ACCESS_MARGIN_MS, life / 2) };
+      return access;
+    })().finally(() => (asking = undefined));
+    return asking;
+  };
 }
 
 async function post(path: string, body: unknown, timeoutMs = 5000, key?: string): Promise<number | undefined> {
@@ -250,6 +279,7 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
   const store: MindStore = { root: process.env.MEMORY_STORE_DIR ?? '', uri: process.env.MEMORY_STORE_URI };
+  if (process.env.FACTORY_MEMORY_ACCESS === 'run' && store.uri) store.access = runMemoryAccess();
   const prefix = process.env.MEMORY_PREFIX;
   const usesStore = Boolean(store.uri || store.root);
   const isPurposeBuilt = process.env.FACTORY_MEMORY_ARCHETYPE === 'purpose-built';

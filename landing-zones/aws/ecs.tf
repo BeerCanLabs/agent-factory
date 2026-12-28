@@ -195,6 +195,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_GATEKEEPER_EGRESS_URL", value = local.gatekeeper_egress_url },
         # Where factory-registered agents keep their minds and send logs (aws/ecs.ts registers their task definitions).
         { name = "FACTORY_MIND_BUCKET", value = aws_s3_bucket.mind.bucket },
+        # RT9: the role access to one memory folder is made from (property-manager/src/memory-access.ts).
+        { name = "FACTORY_MEMORY_ACCESS_ROLE_ARN", value = aws_iam_role.memory_access.arn },
         # agent-factory #561: every agent role the control plane creates or writes carries this boundary (iam.ts).
         { name = "FACTORY_AGENT_ROLE_BOUNDARY_ARN", value = aws_iam_policy.agent_role_boundary.arn },
         { name = "FACTORY_LOG_GROUP", value = aws_cloudwatch_log_group.factory.name },
