@@ -10,7 +10,7 @@ const tokens = new RunTokens('hold-test-run-token-key-0123456789abcdef');
 const listen = (s: net.Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as net.AddressInfo).port)));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe('E4 budget is held before each model call (GAP-471)', { concurrency: false }, () => {
+describe('E4 budget is held before each model call (GAP-542)', { concurrency: false }, () => {
   const rows: Array<Record<string, any>> = [];
   const native: Array<Record<string, any>> = [];
   const factory: ChatRequest[] = [];
