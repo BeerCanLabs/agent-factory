@@ -36,7 +36,7 @@ def tools():
 
 
 class ParallelTools(SkillsBase):
-    def round(self, calls, marked=("look",)):
+    def round(self, calls, marked=("look",), methods=("GET",)):
         self.write_skill(body=BODY)
         seen = {"n": 0}
 
@@ -53,7 +53,7 @@ class ParallelTools(SkillsBase):
             seen["log"] = json.loads(messages[-1]["content"])
             return {"role": "assistant", "content": "done"}
 
-        code, _, _ = self.wake({**PA, "skills": [{"id": "notes", "parallelTools": list(marked)}]}, [turn("go")], model)
+        code, _, _ = self.wake({**PA, "skills": [{"id": "notes", "parallelTools": list(marked), "actionMethods": list(methods)}]}, [turn("go")], model)
         self.assertEqual(code, 0)
         return seen
 
@@ -76,6 +76,17 @@ class ParallelTools(SkillsBase):
         seen = self.round([("look", {"s": 0.2})] * 3, marked=())
         self.assertGreaterEqual(seen["took"], 0.6)
         self.assertTrue(all(others == [] for _, _, _, others in seen["log"]))
+
+    def one_at_a_time(self, methods):
+        seen = self.round([("look", {"s": 0.2})] * 3, methods=methods)
+        self.assertGreaterEqual(seen["took"], 0.6)
+        self.assertTrue(all(others == [] for _, _, _, others in seen["log"]))
+
+    def test_rt8_a_skill_that_writes_runs_one_at_a_time_whatever_its_list_says(self):
+        self.one_at_a_time(("GET", "POST"))
+
+    def test_rt8_a_skill_that_declares_no_actions_runs_one_at_a_time(self):
+        self.one_at_a_time(())
 
     def test_rt8_one_that_fails_does_not_disturb_the_others(self):
         seen = self.round([("look", {"s": 0.1}), ("look", {"s": 0.1, "fail": True}), ("look", {"s": 0.1})])

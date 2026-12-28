@@ -127,6 +127,8 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
     owns: [
       'packages/control-plane/src/app.ts',
       'packages/control-plane/src/apply.ts',
+      'packages/control-plane/src/ready-containers.ts',
+      'packages/control-plane/src/ready-pool.ts',
       'packages/control-plane/src/pause-origin.ts',
       'packages/control-plane/src/agent-builds.ts',
       'packages/control-plane/src/agent-identity.ts',

@@ -82,6 +82,8 @@ export {
   effectiveSkillDataClass,
   validateSkillManifest,
   skillDesignIssues,
+  parallelToolsIssue,
+  parallelToolsOf,
 } from './skill.js';
 export type { SkillManifest, SkillSmoke, SkillRequires, SkillCredential, SkillAction, SkillVisibility, SkillDataClass, SkillDataCategory, SkillIssue, SkillValidation, SkillDesignOptions } from './skill.js';
 

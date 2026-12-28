@@ -77,13 +77,19 @@ export function signS3(req: { method: string; url: string; headers: Record<strin
   return headers;
 }
 
-function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectStore {
+function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv, access?: MindStore['access']): ObjectStore {
   const region = env.AWS_REGION || env.AWS_DEFAULT_REGION || 'us-east-1';
   const custom = (env.AWS_ENDPOINT_URL_S3 || env.AWS_ENDPOINT_URL || '').replace(/\/$/, '');
   const suffix = region.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com';
   // A bucket name with a dot does not match the wildcard certificate, so it goes in the path.
   const root = custom ? `${custom}/${bucket}` : bucket.includes('.') ? `https://s3.${region}.${suffix}/${bucket}` : `https://${bucket}.s3.${region}.${suffix}`;
-  const credentials = awsCredentialsFromEnv(env);
+  const own = access ? undefined : awsCredentialsFromEnv(env);
+  const credentials = async (): Promise<AwsCredentials> => {
+    if (own) return own();
+    const got = await access!();
+    if (got.kind !== 'aws') throw new Error('memory access is for another store');
+    return got;
+  };
   const call = (method: string, path: string, what: string, o: { body?: Buffer; headers?: Record<string, string>; signal?: AbortSignal } = {}) => {
     const url = `${root}${path}`;
     return request(
@@ -155,11 +161,16 @@ function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectSt
 
 // ---- Google Cloud Storage -------------------------------------------------------------------------------------------
 
-function gcsStore(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectStore {
+function gcsStore(bucket: string, base: string, env: NodeJS.ProcessEnv, access?: MindStore['access']): ObjectStore {
   const endpoint = (env.GCS_API_ENDPOINT || 'https://storage.googleapis.com').replace(/\/$/, '');
   const objects = `${endpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o`;
   let held: { token: string; until: number } | undefined;
   const auth = async (): Promise<Record<string, string>> => {
+    if (access) {
+      const got = await access();
+      if (got.kind !== 'gcp') throw new Error('memory access is for another store');
+      return { Authorization: `Bearer ${got.token}` };
+    }
     if (env.GOOGLE_OAUTH_ACCESS_TOKEN) return { Authorization: `Bearer ${env.GOOGLE_OAUTH_ACCESS_TOKEN.trim()}` };
     if (!held || held.until < Date.now()) {
       const res = await request('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', () => ({ headers: { 'Metadata-Flavor': 'Google' } }), 'service account token', AbortSignal.timeout(10_000));
@@ -286,13 +297,53 @@ function folderStore(root: string): ObjectStore {
   };
 }
 
+// ---- the factory itself (a container that has no folder of its own mounted) -------------------------------------------
+
+/**
+ * SK4, RT9: where memory is a folder, the control plane reads and writes this run's part of it. The run token decides which
+ * folder that is, so no key names another agent's, and it stops working when the run ends.
+ */
+function factoryStore(env: NodeJS.ProcessEnv): ObjectStore {
+  const base = `${env.FACTORY_URL?.replace(/\/$/, '')}/api/v1/runs/${env.FACTORY_RUN_ID}/memory-objects`;
+  const auth = { Authorization: `Bearer ${env.FACTORY_RUN_TOKEN}` };
+  const at = (key: string) => `${base}/${encodeURIComponent(key)}`;
+  return {
+    async list(prefix, signal) {
+      const res = await request(`${base}?prefix=${encodeURIComponent(prefix)}`, () => ({ headers: auth }), 'memory list', signal);
+      if (!res.ok) await refuse(res, 'memory list');
+      return new Map(Object.entries(((await res.json()) as { objects: Record<string, string> }).objects));
+    },
+    async get(key, signal) {
+      const res = await request(at(key), () => ({ headers: auth }), 'memory read', signal);
+      if (!res.ok) await refuse(res, 'memory read');
+      return { body: Buffer.from(await res.arrayBuffer()), version: res.headers.get('x-object-version') ?? '' };
+    },
+    async put(key, body, o = {}) {
+      const cond: Record<string, string> = o.ifVersion === undefined ? {} : o.ifVersion === null ? { 'if-none-match': '*' } : { 'if-match': o.ifVersion };
+      const res = await request(at(key), () => ({ method: 'PUT', headers: { ...auth, ...cond, 'Content-Type': 'application/octet-stream' }, body: body as unknown as BodyInit }), 'memory write', o.signal);
+      if (res.status === 412) throw new VersionConflictError(key);
+      if (!res.ok) await refuse(res, 'memory write');
+      return (await res.json()) as { version: string; tag: string };
+    },
+    async delete(key, signal) {
+      const res = await request(at(key), () => ({ method: 'DELETE', headers: auth }), 'memory delete', signal);
+      if (!res.ok && res.status !== 404) await refuse(res, 'memory delete');
+    },
+    tagOf: (body) => md5(body),
+  };
+}
+
+/** `MEMORY_STORE_URI` of a run whose memory is reached through the factory. */
+export const FACTORY_STORE_URI = 'factory://memory';
+
 /** The store that holds one mind. Keys are relative to the mind's prefix. */
 export function openObjects(store: MindStore, prefix: string, env: NodeJS.ProcessEnv = process.env): ObjectStore {
+  if (store.uri === FACTORY_STORE_URI) return factoryStore(env);
   const m = /^(s3|gs|gcs):\/\/([^/]+)\/?(.*)$/.exec(store.uri ?? '');
   if (!m) {
     if (store.uri) throw new Error(`unknown mind store: ${store.uri}`);
     return folderStore(join(store.root, prefix));
   }
   const base = `${[m[3].replace(/\/+$/, ''), prefix].filter(Boolean).join('/')}/`;
-  return m[1] === 's3' ? s3Store(m[2], base, env) : gcsStore(m[2], base, env);
+  return m[1] === 's3' ? s3Store(m[2], base, env, store.access) : gcsStore(m[2], base, env, store.access);
 }

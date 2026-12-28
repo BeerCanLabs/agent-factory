@@ -143,6 +143,40 @@ describe('shim process', () => {
     assert.deepEqual(result.body, { status: 'succeeded', output: { echo: 'hello-from-test' } });
   });
 
+  it('RT9 a job’s memory is opened with access the factory limited to it, never with the container’s own identity', async () => {
+    const s3 = await fakeStore('s3');
+    let answer: { status: number; body: unknown } = { status: 200, body: { prefix: '.teams/cody/a', access: { kind: 'aws', accessKeyId: 'AK', secretAccessKey: 'sk', sessionToken: 'st', expiresAt: new Date(Date.now() + 3_600_000).toISOString() } } };
+    const asked: string[] = [];
+    const results: any[] = [];
+    const f = http.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => (b += c));
+      req.on('end', () => {
+        if (req.url?.endsWith('/memory-access')) {
+          asked.push(String(req.headers.authorization));
+          return void res.writeHead(answer.status).end(JSON.stringify(answer.body));
+        }
+        if (req.url?.endsWith('/result')) results.push(JSON.parse(b));
+        res.writeHead(200).end('{}');
+      });
+    });
+    await new Promise<void>((r) => f.listen(0, '127.0.0.1', r));
+    const env = { AWS_ENDPOINT_URL_S3: s3.env.AWS_ENDPOINT_URL_S3!, AWS_REGION: 'us-west-2', AWS_ACCESS_KEY_ID: 'OWN', AWS_SECRET_ACCESS_KEY: 'own', MEMORY_STORE_URI: 's3://bucket', MEMORY_STORE_DIR: '', MEMORY_PREFIX: '.teams/cody/a', FACTORY_MEMORY_ACCESS: 'run', FACTORY_MIND_PULL_BACKOFF_SECONDS: '0.01', FACTORY_URL: `http://127.0.0.1:${(f.address() as { port: number }).port}` };
+    const work = `import { writeFileSync } from 'node:fs'; writeFileSync(process.env.MEMORY_DIR + '/new.md', 'x');`;
+    const good = await run(work, env);
+    assert.equal(good.out.status, 0, good.out.stderr);
+    assert.deepEqual(asked, ['Bearer run-token-9'], 'asked once, with the run token');
+    assert.ok([...s3.objects.keys()].length > 0 && [...s3.objects.keys()].every((k) => k.startsWith('.teams/cody/a/')), [...s3.objects.keys()].join());
+    answer = { status: 403, body: {} };
+    s3.objects.clear();
+    const refused = await run(work, env);
+    assert.equal(refused.out.status, 1);
+    assert.deepEqual(results.at(-1), { status: 'failed', error: 'mind_unavailable' });
+    assert.equal(s3.objects.size, 0);
+    f.close();
+    await s3.close();
+  });
+
   it('RT6 a stalled last save is bounded, heartbeats continue, and the result still lands (#339)', async () => {
     calls.length = 0;
     const s3 = await fakeStore('s3');
