@@ -62,6 +62,12 @@ describe('L4 an agent image is published once and named by digest (AWS)', () => 
     };
     const base = { image: `${RUNTIME}:abc1234`, commit: C };
     assert.equal(await buildSkillsImage('ada', base, skills, { ...first, pollMs: 0 }), `${ECR}@${digest('3')}`);
+    // RT10: the same skills on the runtime with a workspace are another image, never found under the first one's tag.
+    const asked: string[] = [];
+    const other = cloud({}, {});
+    other.ecr.send = async (q: any) => { asked.push(q.input.imageIds[0].imageTag); return { imageDetails: [{ imageDigest: digest('6') }] }; };
+    await buildSkillsImage('ada', { ...base, workspace: true }, skills, { ...other, pollMs: 0 });
+    assert.ok(asked.length && asked.every((t) => t.endsWith('-workspace')), String(asked));
   });
 
   it('L4 a build that published nothing, and a registry that cannot be read, are failures', async () => {

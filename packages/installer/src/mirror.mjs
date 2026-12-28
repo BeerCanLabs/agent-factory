@@ -22,6 +22,7 @@ export const MIRRORED = {
   gatekeeper_ingress_image: 'factory-gatekeeper-ingress',
   console_image: 'factory-console',
   shared_runtime_image: 'factory-agent-runtime',
+  workspace_image: 'factory-agent-runtime', // RT10: the runtime with a workspace, beside it in the same repository
   otel_collector_image: 'factory-otel-collector',
 };
 
@@ -131,7 +132,7 @@ export function ensureRepos(rec, names, runImpl = run) {
 const repoAddr = (name) => `aws_ecr_repository.repo["${name.replace(/^factory-/, '')}"]`;
 
 /** Platform repositories (all are in the landing zone's aws_ecr_repository.repo) that exist in AWS but not yet in its Terraform state: ones this installer just created, and hand-made ones in older deployments. */
-export function unmanagedRepos(rec, { tf, dir, tfEnv, names = Object.values(MIRRORED), runImpl = run }) {
+export function unmanagedRepos(rec, { tf, dir, tfEnv, names = [...new Set(Object.values(MIRRORED))], runImpl = run }) {
   const state = runImpl(tf, ['state', 'list'], { cwd: dir, env: tfEnv, allowFail: true }).out || '';
   const inState = new Set(state.split('\n').map((l) => l.trim()).filter(Boolean));
   return existingRepos(rec, names, runImpl).filter((n) => !inState.has(repoAddr(n)));

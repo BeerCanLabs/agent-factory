@@ -1,0 +1,28 @@
+{
+  "id": "github-actions",
+  "name": "GitHub and CI jobs",
+  "description": "Start an approved GitHub Actions job and read its result, log and output files. Also adds the GitHub systems an agent with a workspace uses. The agent never holds the GitHub token.",
+  "status": "ready",
+  "skill": "skill",
+  "systems": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "kind": "http",
+      "upstream": "https://api.github.com",
+      "credential": { "secret": "{agent}_GITHUB_TOKEN", "header": "authorization", "format": "Bearer {}" }
+    },
+    {
+      "id": "github-git",
+      "name": "GitHub code",
+      "kind": "http",
+      "upstream": "https://github.com",
+      "credential": { "secret": "{agent}_GITHUB_TOKEN", "header": "authorization", "format": "x-access-token:{}", "encoding": "basic" }
+    }
+  ],
+  "setup": [
+    "Store the agent's GitHub token on its Credentials page, or set up its GitHub App. To start jobs it needs Actions: Read and write on the repositories you choose; to push work from a workspace, Contents and Pull requests: Read and write.",
+    "Adopt the github-actions skill on the chosen agent and grant it the github route. Adding this package does neither.",
+    "Approve the jobs it may start in the agent's policy, as ciJobs: the repository, the workflow file and the branch or tag. With none approved it can start none."
+  ]
+}

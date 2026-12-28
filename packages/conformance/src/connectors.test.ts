@@ -24,10 +24,10 @@ describe('optional connector packages (GAP-389)', () => {
     assert.doesNotMatch(gcpVars, /api\.tavily\.com/);
   });
 
-  it('the connector catalog ships Gmail, Hotmail, Discord, Buzz and Tavily search, and not Slack', () => {
+  it('the connector catalog ships Gmail, Hotmail, Discord, Buzz, GitHub Actions and Tavily search, and not Slack', () => {
     const root = join(repoRoot, 'connectors');
     const ids = readdirSync(root).filter((name) => existsSync(join(root, name, 'connector.json'))).sort();
-    assert.deepEqual(ids, ['buzz', 'discord', 'gmail', 'hotmail', 'tavily-search']);
+    assert.deepEqual(ids, ['buzz', 'discord', 'github-actions', 'gmail', 'hotmail', 'tavily-search']);
     for (const id of ids) {
       const pkg = JSON.parse(readFileSync(join(root, id, 'connector.json'), 'utf8')) as { systems: unknown[] };
       assert.ok(Array.isArray(pkg.systems) && pkg.systems.length > 0, `${id} bundles system definitions`);
@@ -57,6 +57,7 @@ describe('optional connector packages (GAP-389)', () => {
     assert.equal(existsSync(join(root, 'gmail', 'skill', 'calendar_api.py')), true);
     assert.match(read('connectors/README.md'), /Slack is not a package/);
     assert.match(read('connectors/README.md'), /tavily-search/);
+    assert.match(read('connectors/README.md'), /github-actions/);
     assert.match(read('connectors/README.md'), /google-calendar/);
     assert.match(read('connectors/README.md'), /Systems & Egress/);
     assert.match(read('connectors/README.md'), /registers that skill/);

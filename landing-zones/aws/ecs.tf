@@ -221,6 +221,10 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_RUNTIME_IMAGE", value = var.shared_runtime_image },
         { name = "FACTORY_RUNTIME_COMMIT", value = var.shared_runtime_commit },
         { name = "FACTORY_RUNTIME_REPO", value = var.shared_runtime_repo },
+        # RT10: the image and size of an agent's container when an admin gives it a workspace.
+        { name = "FACTORY_WORKSPACE_IMAGE", value = var.workspace_image },
+        { name = "FACTORY_WORKSPACE_CPU", value = tostring(var.workspace_cpu) },
+        { name = "FACTORY_WORKSPACE_MEMORY_MIB", value = tostring(var.workspace_memory_mib) },
       ])
       secrets = concat([
         { name = "FACTORY_TOKEN", valueFrom = local.secret["FACTORY_TOKEN"] },

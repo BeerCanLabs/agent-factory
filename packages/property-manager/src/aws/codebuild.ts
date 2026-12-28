@@ -9,6 +9,7 @@ import {
   type BuildProgress,
   type BuildSkill,
   type SourceRef,
+  type RuntimeBase,
 } from '../runtime.js';
 import { ecrTagDigest, type EcrSend } from './image-digest.js';
 import { s3Handoff, type BuildHandoff } from './handoff.js';
@@ -204,7 +205,7 @@ async function runBuild(
  */
 export async function buildSkillsImage(
   agentId: string,
-  base: { image: string; commit: string },
+  base: RuntimeBase,
   skills: readonly BuildSkill[],
   opts: { client?: Pick<CodeBuildClient, 'send'>; ecr?: EcrSend; pollMs?: number; projectName?: string; packageStoreUri?: string; onBuild?: (build: BuildProgress) => void } = {},
 ): Promise<string> {
@@ -216,7 +217,7 @@ export async function buildSkillsImage(
     throw new AdmissionRefusedError('build_failed', `${skills.length} skills do not fit the build's environment (${skillsValue.length} > ${MAX_SKILLS_ENV_CHARS} characters)`);
   }
   const client = opts.client ?? new CodeBuildClient({ region: process.env.AWS_REGION || 'us-east-1' });
-  const tag = imageTagFor(agentId, base.commit, skills);
+  const tag = `${imageTagFor(agentId, base.commit, skills)}${base.workspace ? '-workspace' : ''}`;
   const packageStoreUri = opts.packageStoreUri ?? process.env.FACTORY_SKILL_PACKAGES_URI;
   const env: Record<string, string> = {
     AGENT_ID: agentId,

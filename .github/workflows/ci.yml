@@ -84,6 +84,7 @@ jobs:
       - run: (cd agents/staff/agent-builder && python3 -m unittest discover -s tests)
       - run: (cd agents/staff/personal-trainer && python3 -m unittest discover -s tests)
       - run: (cd runtimes/agent-runtime && python3 -m unittest discover -s tests)
+      - run: (cd connectors/github-actions/skill && python3 -m unittest discover -s tests)
 
   test:
     # The required check: it passes only when every part and every check passed.

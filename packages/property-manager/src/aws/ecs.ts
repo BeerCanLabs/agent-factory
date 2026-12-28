@@ -8,6 +8,7 @@ import { CloudWatchLogsClient, GetLogEventsCommand } from "@aws-sdk/client-cloud
 import { SecretsManagerClient, DescribeSecretCommand } from "@aws-sdk/client-secrets-manager";
 import { RunLogsUnavailableError, type RunLogPage } from "../runtime.js";
 import { agentContainerSecrets } from "./gatekeeper-held.js";
+import { workspaceSize } from "../workspace-size.js";
 import { pinnedEcrImage, type EcrSend } from "./image-digest.js";
 
 /** Container name in the agent task definition. The awslogs stream is `agent-<agentId>/<this>/<taskId>`. */
@@ -85,13 +86,14 @@ export async function registerAgentTaskDefinition(
   execRoleArn: string,
   memoryPrefix: string = agentId,
   launchEnv: Record<string, string> = {},
-  deps: { client?: Pick<ECSClient, 'send'>; ecr?: EcrSend } = {},
+  deps: { client?: Pick<ECSClient, 'send'>; ecr?: EcrSend; workspace?: boolean } = {},
 ) {
   // Landing-zone settings (never hard-coded here): where minds live and where logs go.
   const mindBucket = process.env.FACTORY_MIND_BUCKET;
   const logGroup = process.env.FACTORY_LOG_GROUP;
   if (!mindBucket || !logGroup) throw new Error('FACTORY_MIND_BUCKET and FACTORY_LOG_GROUP must be set to register agent compute');
-  const size = agentTaskSize();
+  const room = deps.workspace ? workspaceSize() : undefined; // RT10
+  const size = room ? { tmpMiB: room.tmpMiB, memory: String(room.memoryMiB) } : agentTaskSize();
   // L4: the task definition names the image by digest, so what a wake runs is what was registered.
   const image = await pinnedEcrImage(imageUri, { ecr: deps.ecr });
   // S1: gatekeeper-held secrets (e.g. NOTION_API_KEY) are injected at egress by the gatekeeper-egress, never into the container.
@@ -114,7 +116,7 @@ export async function registerAgentTaskDefinition(
     family: `agent-${agentId}`,
     networkMode: "awsvpc",
     requiresCompatibilities: ["FARGATE"],
-    cpu: "256", // default minimal cpu
+    cpu: room ? String(room.cpuUnits) : "256", // default minimal cpu
     memory: size.memory,
     taskRoleArn,
     executionRoleArn: execRoleArn,

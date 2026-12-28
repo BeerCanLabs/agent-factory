@@ -8,12 +8,12 @@ if (!out) { console.error('usage: manifest.mjs <version> <module-url> <module.ta
 const imgs = JSON.parse(readFileSync(images, 'utf8'));
 // BR4, RT1: every platform image by digest. The shared runtime is named by its commit tag, with its digest beside it.
 const PUBLIC = /^public\.ecr\.aws\/[a-z0-9-]+\//;
-for (const k of ['control_plane_image', 'gatekeeper_egress_image', 'gatekeeper_ingress_image', 'console_image']) {
+for (const k of ['control_plane_image', 'gatekeeper_egress_image', 'gatekeeper_ingress_image', 'console_image', 'workspace_image']) {
   if (!PUBLIC.test(imgs[k]) || !/@sha256:[0-9a-f]{64}$/.test(imgs[k])) throw new Error(`${k} is not a public image pinned by digest`);
 }
 if (!PUBLIC.test(imgs.shared_runtime_image) || !/:[0-9a-f]{7,40}$/.test(imgs.shared_runtime_image)) throw new Error('shared_runtime_image is not a public image with its commit tag');
 if (!/^sha256:[0-9a-f]{64}$/.test(imgs.shared_runtime_digest)) throw new Error('shared_runtime_digest is not a digest');
-const known = new Set(['control_plane_image', 'gatekeeper_egress_image', 'gatekeeper_ingress_image', 'console_image', 'shared_runtime_image', 'shared_runtime_digest', 'shared_runtime_commit', 'shared_runtime_repo']);
+const known = new Set(['control_plane_image', 'gatekeeper_egress_image', 'gatekeeper_ingress_image', 'console_image', 'workspace_image', 'shared_runtime_image', 'shared_runtime_digest', 'shared_runtime_commit', 'shared_runtime_repo']);
 for (const k of Object.keys(imgs)) if (!known.has(k)) throw new Error(`${k} is not a release image`);
 writeFileSync(out, JSON.stringify({ schema: 1, version, module_url: moduleUrl, module_sha256: createHash('sha256').update(readFileSync(tgz)).digest('hex'), module_path: 'landing-zones/aws', config_schema: 1, images: imgs }, null, 2) + '\n');
 console.log(`manifest ${version}`);

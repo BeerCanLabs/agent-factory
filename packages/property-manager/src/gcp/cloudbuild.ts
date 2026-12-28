@@ -15,6 +15,7 @@ import {
   type BuildSkill,
   type RunLogLine,
   type SourceRef,
+  type RuntimeBase,
 } from '../runtime.js';
 import { EXIT_MESSAGES } from '../aws/codebuild.js';
 import { arTagDigest, type GcpRegistryClient } from './image-digest.js';
@@ -525,7 +526,7 @@ export async function buildAgentImage(agentId: string, source: SourceRef, opts: 
  */
 export async function buildSkillsImage(
   agentId: string,
-  base: { image: string; commit: string },
+  base: RuntimeBase,
   skills: readonly BuildSkill[],
   opts: BuildOpts & { packageStoreUri?: string } = {},
 ): Promise<string> {
@@ -537,7 +538,7 @@ export async function buildSkillsImage(
   }
   if (!/^[0-9a-f]{40}$/.test(base.commit)) throw new AdmissionRefusedError('build_failed', 'the runtime commit is not a full SHA');
   const skillsValue = skillsValueOf(skills);
-  const tag = imageTagFor(agentId, base.commit, skills);
+  const tag = `${imageTagFor(agentId, base.commit, skills)}${base.workspace ? '-workspace' : ''}`;
   return publishedOnce(arRepo, tag, opts.registry, async () => {
     const client = opts.client ?? new CloudBuildClient();
     const accounts = stageAccounts();

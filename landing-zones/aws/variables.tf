@@ -435,6 +435,36 @@ variable "shared_runtime_image" {
   }
 }
 
+variable "workspace_image" {
+  description = "RT10: the shared runtime with a workspace (runtimes/workspace), in this deployment's factory-agent-runtime registry, by digest or by a tag. An agent an admin gives a workspace runs it. Empty: no agent can be given one."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.workspace_image == "" ? true : can(regex("/factory-agent-runtime(@sha256:[0-9a-f]{64}|:[A-Za-z0-9_.-]+)$", var.workspace_image))
+    error_message = "workspace_image must be <registry>/factory-agent-runtime@sha256:<digest>, or with a :<tag>."
+  }
+}
+
+variable "workspace_cpu" {
+  description = "RT10: the processor of a container with a workspace: 1024 is one, 2048 two, 4096 four."
+  type        = number
+  default     = 1024
+  validation {
+    condition     = contains([1024, 2048, 4096], var.workspace_cpu)
+    error_message = "workspace_cpu is 1024, 2048 or 4096."
+  }
+}
+
+variable "workspace_memory_mib" {
+  description = "RT10: the memory of a container with a workspace, in MiB, a multiple of 1024. Half of it may hold the copied repositories and what a build makes. 2048 to 4096 with workspace_cpu 1024, 4096 to 8192 with 2048, 8192 to 16384 with 4096."
+  type        = number
+  default     = 4096
+  validation {
+    condition     = var.workspace_memory_mib % 1024 == 0 && var.workspace_memory_mib >= 2 * var.workspace_cpu && var.workspace_memory_mib <= 4 * var.workspace_cpu
+    error_message = "workspace_memory_mib is a multiple of 1024 from 2 to 4 times workspace_cpu."
+  }
+}
+
 variable "shared_runtime_commit" {
   description = "The full agent-factory commit shared_runtime_image was built from. Required when shared_runtime_image is set."
   type        = string

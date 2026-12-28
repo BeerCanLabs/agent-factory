@@ -214,6 +214,8 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     // E7-S8: the agents this agent may hand a conversation to on its own policy; the runtime offers `handoff_conversation` only when non-empty.
     ...(handoffAgents.length ? { handoffAgents } : {}),
     ...(delegatedOps.length ? { delegatedOps } : {}),
+    // RT10: what the workspace beside the runtime may copy and download. The gatekeeper-egress checks both again.
+    ...(agent.deployedWorkspace && state.policies.has(run.agentId) && state.policies.get(run.agentId).workspace ? { workspace: state.policies.get(run.agentId).workspace } : {}),
     ...(channels.length ? { channels } : {}),
     owners,
     ...(Object.keys(principalAliases).length ? { principalAliases } : {}),

@@ -1,3 +1,4 @@
+import { jobNameOf } from './cloudrun.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSkillsImage, readAgentBuild, type GcpBuild } from './cloudbuild.js';
@@ -161,5 +162,15 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
     } finally {
       process.env = saved;
     }
+  });
+});
+
+describe('the Cloud Run job of a helper', () => {
+  it('has a name Google Cloud takes, for every id, and an agent keeps the name it has', () => {
+    assert.equal(jobNameOf('donna'), 'factory-agent-donna');
+    assert.equal(jobNameOf('-ready-pool'), 'factory-agent--ready-pool');
+    const ids = ['__helper_juror', '__helper_juror-1', '__helper_juror_1', 'a'.repeat(80), 'a_b', 'a-b'];
+    for (const id of ids) assert.match(jobNameOf(id), /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/, id);
+    assert.equal(new Set(ids.map(jobNameOf)).size, ids.length, 'no two share one');
   });
 });

@@ -108,6 +108,7 @@ export function validate(cfg) {
     if (!/^sha256:[0-9a-f]{64}$/.test(rt.digest ?? '')) errs.push('release.shared_runtime.digest (shared_runtime_digest) is missing: the release does not say which runtime image it was signed with');
     if (!/^[0-9a-f]{40}$/.test(rt.commit ?? '')) errs.push('release.shared_runtime.commit (shared_runtime_commit) must be the full commit the runtime was built from');
   }
+  if (cfg.release?.workspace && !/@sha256:[0-9a-f]{64}$/.test(cfg.release.workspace)) errs.push('release.workspace (workspace_image) must be pinned by digest');
   (function walk(o, path) {
     for (const [k, v] of Object.entries(o ?? {})) {
       if (v && typeof v === 'object') walk(v, `${path}${k}.`);
@@ -150,6 +151,9 @@ export function mirrorPlan(cfg) {
   });
   const rt = cfg.release?.shared_runtime;
   if (rt) out.push({ name: RUNTIME_REPOSITORY, source: `${rt.image.replace(/:[^:/]+$/, '')}@${rt.digest}`, digest: rt.digest });
+  // RT10: the runtime with a workspace, beside it in the same repository.
+  const ws = cfg.release?.workspace;
+  if (ws) out.push({ name: RUNTIME_REPOSITORY, source: ws, digest: ws.slice(ws.indexOf('@') + 1) });
   return out;
 }
 
@@ -175,6 +179,7 @@ export function toTfvars(cfg) {
     acknowledge_no_egress: cfg.acknowledge_no_egress === true,
     agent_identity_project_id: identityProject(cfg),
     shared_runtime_image: rt ? `${registry(cfg)}/${RUNTIME_REPOSITORY}@${rt.digest}` : '',
+    workspace_image: cfg.release?.workspace ? `${registry(cfg)}/${RUNTIME_REPOSITORY}${cfg.release.workspace.slice(cfg.release.workspace.indexOf('@'))}` : '',
     shared_runtime_commit: rt?.commit ?? '',
     shared_runtime_repo: rt?.repo ?? '',
     lock_ledger_retention: g.lock_ledger_retention === true,

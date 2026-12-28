@@ -1,3 +1,4 @@
+import { jobNameOf } from './gcp/cloudrun.js';
 import { GoogleAuth } from 'google-auth-library';
 import type { Runtime, TaskStatus } from './runtime.js';
 
@@ -150,7 +151,7 @@ export function cloudRunRuntime(opts: {
       const jobName =
         mapped ??
         (deployed || agent.provider === 'cloud' || agent.provider === 'gcp'
-          ? `factory-agent-${agent.computeId ?? agent.id}`
+          ? jobNameOf(agent.computeId ?? agent.id)
           : undefined);
       if (!jobName) throw new Error(`no Cloud Run Job mapped for ${agent.id}`);
 
