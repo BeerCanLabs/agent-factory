@@ -24,7 +24,7 @@
     "test": "tsx --test src/index.test.ts src/mind.test.ts src/shim.test.ts src/gatekeeper-egress-env.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.12",
     "tsx": "^4.19.0",
     "typescript": "^5.5.0"
   }
