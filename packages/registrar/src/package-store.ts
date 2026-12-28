@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { writeFileAtomic } from '@beercanlabs/factory-ledger';
 
 const execFileAsync = promisify(execFile);
 
@@ -214,16 +215,7 @@ export class LocalSkillPackageStore implements SkillPackageStore {
       reason,
       quarantinedAt: new Date().toISOString(),
     };
-    const tempMarker = join(this.quarantineDir, `.tmp-${sha256}-${randomBytes(8).toString('hex')}`);
-    try {
-      writeFileSync(tempMarker, JSON.stringify(data, null, 2), 'utf8');
-      renameSync(tempMarker, marker);
-    } catch (err) {
-      if (existsSync(tempMarker)) {
-        try { unlinkSync(tempMarker); } catch {}
-      }
-      throw err;
-    }
+    writeFileAtomic(marker, JSON.stringify(data, null, 2));
   }
 
   async isQuarantined(sha256: string): Promise<boolean> {

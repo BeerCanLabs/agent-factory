@@ -3,7 +3,7 @@ import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
 import { PendingTable, clientAddress, type AuthResult } from '@beercanlabs/factory-auth';
-import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { MemoryDocBackend, isDamagedDocument, publicKeyView, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
 import { applyGroupRoles, groupsFromClaim } from './idp-group-mappings.js';
@@ -82,7 +82,11 @@ export class SessionStore {
     opts?: { now?: () => number },
   ): Promise<SessionStore> {
     const store = new SessionStore(opts?.now ?? Date.now, backend);
-    await store.reload();
+    // R2: damaged beyond its previous copy, it starts with nobody signed in, and signing in is refused until it is repaired.
+    await store.reload().catch((err) => {
+      if (!isDamagedDocument(err)) throw err;
+      console.error(`[state] sessions cannot be read (${(err as Error).message}); nobody is signed in and no one can sign in until it is repaired`);
+    });
     return store;
   }
 

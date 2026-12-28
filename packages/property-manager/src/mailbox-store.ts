@@ -4,8 +4,8 @@
  * disk, readable by its user alone, replaced atomically.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { StateDir } from '@beercanlabs/factory-ledger';
 
 export type StoredMessage = {
   id: string;
@@ -23,41 +23,44 @@ export type MailboxStore = {
   load(): StoredMailbox[];
   save(box: StoredMailbox): void;
   remove(agentId: string): void;
+  /** R2: throws when the agent's stored messages cannot be read, so a new one is refused rather than accepted and lost. */
+  assertWritable?(agentId: string): void;
 };
 
 export class FileMailboxStore implements MailboxStore {
-  constructor(private readonly dir: string) {
+  private readonly dir: StateDir<StoredMailbox>;
+
+  constructor(dir: string) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    this.dir = new StateDir<StoredMailbox>(dir, {
+      mode: 0o600,
+      sync: false,
+      parse: (raw) => {
+        const box = raw as StoredMailbox | null;
+        if (typeof box?.agentId !== 'string' || !Array.isArray(box.messages)) throw new Error('not a mailbox');
+        return { ...box, seen: Array.isArray(box.seen) ? box.seen : [] };
+      },
+    });
   }
 
   /** An agent id is not a file name: it may hold any character. */
-  private path(agentId: string): string {
-    return join(this.dir, `${createHash('sha256').update(agentId).digest('hex').slice(0, 32)}.json`);
+  private name(agentId: string): string {
+    return createHash('sha256').update(agentId).digest('hex').slice(0, 32);
   }
 
   load(): StoredMailbox[] {
-    const out: StoredMailbox[] = [];
-    for (const name of readdirSync(this.dir).sort()) {
-      if (!name.endsWith('.json')) continue;
-      try {
-        const box = JSON.parse(readFileSync(join(this.dir, name), 'utf8')) as StoredMailbox;
-        if (typeof box.agentId === 'string' && Array.isArray(box.messages)) out.push({ ...box, seen: Array.isArray(box.seen) ? box.seen : [] });
-      } catch (err) {
-        // One unreadable file must not stop the factory from starting, nor be thrown away.
-        console.error(`[mailbox] ${name} could not be read and is left as it is: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-    return out;
+    return [...this.dir.load().values()];
+  }
+
+  assertWritable(agentId: string): void {
+    this.dir.assertWritable(this.name(agentId));
   }
 
   save(box: StoredMailbox): void {
-    const path = this.path(box.agentId);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(box), { mode: 0o600 });
-    renameSync(tmp, path);
+    this.dir.write(this.name(box.agentId), box);
   }
 
   remove(agentId: string): void {
-    rmSync(this.path(agentId), { force: true });
+    this.dir.remove(this.name(agentId));
   }
 }

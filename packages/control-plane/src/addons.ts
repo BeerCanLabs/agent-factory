@@ -4,8 +4,7 @@
  * add-on under the registry directory, so the factory brings every add-on back after a restart.
  */
 import type http from 'node:http';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import { addonNameIssue, addonOAuthClientId, validateAddon, type AddonRecord } from '@beercanlabs/factory-contract';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
@@ -16,25 +15,25 @@ export type { AddonRecord };
 
 const PROBE_TIMEOUT_MS = 3000;
 
-function dirOf(state: FactoryState): string | undefined {
-  return state.addonsDir;
-}
+/** The records on disk (R2). Kept per directory: it knows which records are damaged. */
+const dirs = new WeakMap<Map<string, AddonRecord>, StateDir<AddonRecord>>();
 
 /** The add-on records, read back from the registry directory on first use. */
 export function addonsOf(state: FactoryState): Map<string, AddonRecord> {
   if (state.addons) return state.addons;
   const map = new Map<string, AddonRecord>();
-  const dir = dirOf(state);
-  if (dir && existsSync(dir)) {
-    for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
-      try {
-        const r = JSON.parse(readFileSync(join(dir, f), 'utf8')) as AddonRecord;
-        const v = validateAddon(r.name, { image: r.image, port: r.port, healthPath: r.healthPath, settings: r.settings, egress: r.egress });
-        if (v.ok) map.set(r.name, r);
-        else console.warn(`[control-plane] skipped invalid add-on record ${f}`);
-      } catch (err) {
-        console.warn(`[control-plane] failed to read add-on record ${f}`, err);
-      }
+  if (state.addonsDir) {
+    const dir = new StateDir<AddonRecord>(state.addonsDir, {
+      parse: (raw) => {
+        if (!raw || typeof raw !== 'object' || typeof (raw as AddonRecord).name !== 'string') throw new Error('not an add-on record');
+        return raw as AddonRecord;
+      },
+    });
+    dirs.set(map, dir);
+    for (const [name, r] of dir.load()) {
+      const v = validateAddon(r.name, { image: r.image, port: r.port, healthPath: r.healthPath, settings: r.settings, egress: r.egress });
+      if (v.ok) map.set(r.name, r);
+      else console.warn(`[control-plane] skipped invalid add-on record ${name}`);
     }
   }
   state.addons = map;
@@ -42,15 +41,11 @@ export function addonsOf(state: FactoryState): Map<string, AddonRecord> {
 }
 
 function save(state: FactoryState, record: AddonRecord): void {
-  const dir = dirOf(state);
-  if (!dir) return;
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${record.name}.json`), JSON.stringify(record, null, 2), 'utf8');
+  dirs.get(addonsOf(state))?.write(record.name, record);
 }
 
 function forget(state: FactoryState, name: string): void {
-  const dir = dirOf(state);
-  if (dir) rmSync(join(dir, `${name}.json`), { force: true });
+  dirs.get(addonsOf(state))?.remove(name);
 }
 
 /** The one redirect of an add-on's own sign-in client: `/<name>/auth/callback` on the factory's public address. */
@@ -213,6 +208,7 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
     const principal = await requirePrivilege(req, res, state, 'addons.manage');
     if (!principal) return true;
     if (!host) return json(res, 501, { error: 'addons_not_supported', message: 'this factory has no add-on host' }), true;
+    dirs.get(addonsOf(state))?.assertWritable(name);
     const v = validateAddon(name, await readJson(req));
     if (!v.ok) return json(res, 400, { error: 'invalid_addon', errors: v.errors }), true;
     const current = addonsOf(state).get(name);

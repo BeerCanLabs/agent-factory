@@ -5,8 +5,7 @@
  * manifest, so swapping it needs no new skill version and no redeploy. Every agent that runs the skill inherits the
  * binding for calls made on the skill's behalf; the agent's own model stays an ops/owner setting.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 
 export type SkillModelBinding = {
   skillId: string;
@@ -41,20 +40,23 @@ function isValidBinding(v: unknown): v is SkillModelBinding {
 /** File-backed (or in-memory when `filePath` is absent) store of skill → model bindings. Writes are atomic renames. */
 export class SkillModelBindingStore {
   private readonly bindings = new Map<string, SkillModelBinding>();
+  private readonly file?: StateFile<Doc>;
 
   constructor(
-    private readonly filePath?: string,
+    filePath?: string,
     warn: Warn = (message, err) => console.warn(`[registrar] ${message}`, err),
   ) {
-    if (!filePath || !existsSync(filePath)) return;
-    try {
-      const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<Doc>;
-      for (const item of Array.isArray(raw?.bindings) ? raw.bindings : []) {
-        if (isValidBinding(item)) this.bindings.set(item.skillId, { ...item });
-        else warn(`skipping invalid skill model binding in ${filePath}`, item);
-      }
-    } catch (err) {
-      warn(`skipping unreadable skill model bindings file ${filePath}:`, err);
+    if (!filePath) return;
+    this.file = new StateFile<Doc>(filePath, {
+      report: (m) => warn(m, undefined),
+      parse: (raw) => {
+        if (!Array.isArray((raw as Partial<Doc> | null)?.bindings)) throw new Error('it has no list of bindings');
+        return raw as Doc;
+      },
+    });
+    for (const item of this.file.read()?.bindings ?? []) {
+      if (isValidBinding(item)) this.bindings.set(item.skillId, { ...item });
+      else warn(`skipping invalid skill model binding in ${filePath}`, item);
     }
   }
 
@@ -94,11 +96,6 @@ export class SkillModelBindingStore {
   }
 
   private persist(next: Map<string, SkillModelBinding>): void {
-    if (!this.filePath) return;
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    const doc: Doc = { bindings: [...next.values()].sort((a, b) => a.skillId.localeCompare(b.skillId)) };
-    writeFileSync(tmp, JSON.stringify(doc, null, 2), 'utf8');
-    renameSync(tmp, this.filePath);
+    this.file?.write({ bindings: [...next.values()].sort((a, b) => a.skillId.localeCompare(b.skillId)) });
   }
 }

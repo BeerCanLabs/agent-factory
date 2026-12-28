@@ -66,7 +66,7 @@ describe('AM7 an accepted message survives a restart', () => {
       return state;
     };
     const live = (state: PropertyManagerState) => state.runs.create({ agentId: 'a', state: 'WORKING', actor: 'x', trigger: 'conversation', taskHandle: 'h', input: { content: 'first' } });
-    const files = () => readdirSync(join(dir, 'mailboxes'));
+    const files = () => readdirSync(join(dir, 'mailboxes')).filter((f) => f.endsWith('.json'));
     const end = (state: PropertyManagerState) => {
       for (const t of state.idleTimers.values()) clearTimeout(t);
     };
@@ -167,6 +167,7 @@ describe('AM7 an accepted message survives a restart', () => {
     writeFileSync(join(w.dir, 'mailboxes', 'broken.json'), '{');
     assert.equal(w.files().length, 3);
     w.end(await w.boot());
+    for (const f of readdirSync(join(w.dir, 'mailboxes')).filter((n) => n.endsWith('.prev'))) assert.equal(statSync(join(w.dir, 'mailboxes', f)).mode & 0o077, 0);
     assert.equal(w.files().length, 2, 'the unknown agent\'s is removed, the unreadable one is left');
     w.done();
   });

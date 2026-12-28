@@ -21,7 +21,7 @@ export { historyGap, readLedgerHistory, NO_HISTORY, type EarlierSegment, type Hi
 export { openLedger, type OpenedLedger, type OpenLedgerOptions } from './open.js';
 export { archiveAndStartSegment, archivePath, finishArchive, readSegment, segmentGenesis, segmentWormUri, occupiedSegmentsFromKeys, nextRecoverySegment, genesisFromLedgerFile, writeRestoredSegment, recoverFailedLedger, sealSegment, type SegmentRecord } from './segment.js';
 export { dataDirFromEnv } from './data-dir.js';
-export { StateFile, StateFileDamagedError, stateFileNames, writeFileAtomic, type AtomicWriteOptions, type StateFileOptions } from './state-file.js';
+export { StateDir, StateFile, StateFileDamagedError, stateFileNames, writeFileAtomic, writeFileOnce, type AtomicWriteOptions, type StateFileOptions } from './state-file.js';
 import type { CheckpointRef, CheckpointSink } from './checkpoints.js';
 import { intactSegment, NO_HISTORY, Summary, writeDigest, type EarlierSegment, type LedgerHistory } from './history.js';
 

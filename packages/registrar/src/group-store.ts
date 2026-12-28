@@ -2,13 +2,14 @@
  * Factory user groups and membership store (DESIGN_AUTHORITY.md H6, A10, A17, A26).
  *
  * Groups allow factory admins to organize users, assign roles to groups, and assign skills to groups.
- * - Stored at `<dir>/<groupId>.json` with atomic writes.
+ * - Stored at `<dir>/<groupId>.json`, replaced whole with the previous copy kept. A damaged group with no previous copy
+ *   has no members and no roles, and cannot be created again over the damaged file (R2).
  * - In-memory cache for fast synchronous reads (GAP-056).
  * - Enforces group ID, member ID, and role restrictions (A17: non-admin, no skills.decide or skills.transfer).
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import {
   validateGroupId,
   validateMemberId,
@@ -21,7 +22,18 @@ import {
 export class GroupStore {
   private readonly groups = new Map<string, Group>();
 
-  constructor(private readonly dir: string) {}
+  private readonly dir: StateDir<Group>;
+
+  constructor(dir: string) {
+    this.dir = new StateDir<Group>(dir, {
+      parse: (raw, name) => {
+        const g = raw as Group | null;
+        if (typeof g?.id !== 'string' || typeof g.name !== 'string') throw new Error('not a group');
+        if (g.id !== name) throw new Error('the group does not match its file name');
+        return g;
+      },
+    });
+  }
 
   /**
    * Opens the group store at `dir`, creating the directory if needed and loading existing records into memory.
@@ -30,39 +42,23 @@ export class GroupStore {
     const store = new GroupStore(dir);
     mkdirSync(dir, { recursive: true });
 
-    const entries = readdirSync(dir, { withFileTypes: true });
-    for (const ent of entries) {
-      if (!ent.isFile() || !ent.name.endsWith('.json') || ent.name.startsWith('.')) continue;
-      try {
-        const raw = JSON.parse(readFileSync(join(dir, ent.name), 'utf8')) as Group;
-        if (raw && typeof raw.id === 'string' && typeof raw.name === 'string') {
-          store.groups.set(raw.id, {
-            id: raw.id,
-            name: raw.name,
-            description: raw.description,
-            roles: Array.isArray(raw.roles) ? [...raw.roles].sort() : [],
-            members: Array.isArray(raw.members) ? [...raw.members].sort() : [],
-            createdAt: raw.createdAt || new Date().toISOString(),
-            updatedAt: raw.updatedAt || new Date().toISOString(),
-          });
-        }
-      } catch {
-        // Skip unparseable or corrupted files
-      }
+    for (const raw of store.dir.load().values()) {
+      store.groups.set(raw.id, {
+        id: raw.id,
+        name: raw.name,
+        description: raw.description,
+        roles: Array.isArray(raw.roles) ? [...raw.roles].sort() : [],
+        members: Array.isArray(raw.members) ? [...raw.members].sort() : [],
+        createdAt: raw.createdAt || new Date().toISOString(),
+        updatedAt: raw.updatedAt || new Date().toISOString(),
+      });
     }
 
     return store;
   }
 
-  private filePath(id: string): string {
-    return join(this.dir, `${id}.json`);
-  }
-
   private persist(group: Group): void {
-    const target = this.filePath(group.id);
-    const tmp = `${target}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-    writeFileSync(tmp, JSON.stringify(group, null, 2), 'utf8');
-    renameSync(tmp, target);
+    this.dir.write(group.id, group);
   }
 
   /** Retrieve a group by ID. */
@@ -179,10 +175,7 @@ export class GroupStore {
     const existing = this.groups.get(cleanId);
     if (!existing) return false;
 
-    const file = this.filePath(cleanId);
-    if (existsSync(file)) {
-      rmSync(file, { force: true });
-    }
+    this.dir.remove(cleanId);
     this.groups.delete(cleanId);
     return true;
   }

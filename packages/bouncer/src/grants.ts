@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import { ROLES, type Principal, type Role } from '@beercanlabs/factory-auth';
 import {
   DuplicatePrincipalEmailError,
@@ -7,6 +8,7 @@ import {
   PRINCIPAL_ID,
   PrincipalStore,
   PrincipalStoreUnavailableError,
+  isDamagedDocument,
   SERVICE_PRINCIPAL_ID,
   SLUG_BODY,
   isValidUserPrincipalId,
@@ -116,7 +118,7 @@ export class GrantStoreUnavailableError extends Error {
   readonly status = 503;
   readonly code = 'grant_store_unavailable';
   constructor(cause?: unknown) {
-    super(`grant store unavailable: ${cause instanceof Error ? cause.message : String(cause ?? 'unhealthy')}`);
+    super(`grant store unavailable: ${cause instanceof Error ? cause.message : String(cause ?? 'unhealthy')}`, { cause });
     this.name = 'GrantStoreUnavailableError';
   }
 }
@@ -805,12 +807,17 @@ export class GrantStore {
     this.agentKindLookup = fn;
   }
 
+  /** `startDamaged`: see `PrincipalStore.open`. */
   static async open(
     backend: VersionedDocBackend<GrantsDoc> = new MemoryDocBackend(),
-    opts?: GrantStoreOptions,
+    opts?: GrantStoreOptions & { startDamaged?: boolean },
   ): Promise<GrantStore> {
     const store = new GrantStore(backend, opts);
-    await store.reload();
+    try {
+      await store.reload();
+    } catch (err) {
+      if (!opts?.startDamaged || !isDamagedDocument(err)) throw err;
+    }
     return store;
   }
 
@@ -2572,6 +2579,8 @@ export class GrantStore {
         data,
       });
     } catch (err) {
+      // R2: a refused change leaves what is served as it was.
+      if (err instanceof StateFileDamagedError) throw err;
       this.byId = new Map();
       const unavailable = err instanceof GrantStoreUnavailableError ? err : new GrantStoreUnavailableError(err);
       this.unhealthy = unavailable;

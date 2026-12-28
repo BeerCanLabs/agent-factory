@@ -12,7 +12,7 @@ import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import { checkStanding, isZeroPrice, ZERO_BUDGET_LIMITS, type BudgetLimits, type SpendTracker } from '@beercanlabs/factory-budget';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import type { FactoryMetrics } from '@beercanlabs/factory-inspector';
-import type { LedgerStore } from '@beercanlabs/factory-ledger';
+import { StateFileDamagedError, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { SYSTEM_SERVICE_IDS, isHouseStaffId, registryOf, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkCallbackUrl, deliverCallback, type CallbackPolicy } from './callbacks.js';
@@ -214,7 +214,14 @@ function keepMailbox(state: PropertyManagerState, agentId: string): void {
   const messages = [...(queue?.handed ?? []), ...(queue?.messages ?? [])];
   const seen = [...(deliveredMessages.get(state)?.get(agentId) ?? [])].slice(-SEEN_STORED);
   if (!messages.length && !seen.length) store.remove(agentId);
-  else store.save({ agentId, messages, seen });
+  else {
+    try {
+      store.save({ agentId, messages, seen });
+    } catch (err) {
+      // R2: a new message was refused before this (deliverToMailbox); reading and ending a run go on from memory.
+      if (!(err instanceof StateFileDamagedError)) throw err;
+    }
+  }
 }
 
 function mailboxOf(state: PropertyManagerState, agentId: string): MailboxQueue {
@@ -283,6 +290,7 @@ export async function restoreMailboxes(state: PropertyManagerState): Promise<voi
 }
 
 export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown) {
+  state.mailboxStore?.assertWritable?.(agentId);
   if (alreadyAccepted(state, agentId, payload)) return;
   const queue = mailboxOf(state, agentId);
   const msg: MailboxMessage = {

@@ -72,6 +72,7 @@ export {
   SERVICE_PRINCIPAL_ID,
   deriveSlugFromEmail,
   docBackendFromUri,
+  isDamagedDocument,
   isValidUserPrincipalId,
   normalizeDomain,
   normalizeEmail,

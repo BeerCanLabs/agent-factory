@@ -10,7 +10,8 @@ import { randomBytes } from 'node:crypto';
 import { createRun, type Run } from '@beercanlabs/factory-property-manager';
 import { SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkStanding } from '@beercanlabs/factory-budget';
-import { noteHelperRun } from './helper-wakes.js';
+import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
+import { helperWakesOf, noteHelperRun } from './helper-wakes.js';
 import {
   approvedModels,
   catalogEntryOf,
@@ -71,6 +72,7 @@ export async function handleSubagents(state: FactoryState, req: http.IncomingMes
     try {
       storeOf(state).save(record);
     } catch (err) {
+      if (err instanceof StateFileDamagedError) throw err;
       console.warn(`[control-plane] failed to persist helper ${record.id}:`, err);
       json(res, 500, { error: 'subagent_not_stored' });
       return true;
@@ -124,6 +126,7 @@ export async function handleSubagents(state: FactoryState, req: http.IncomingMes
     try {
       storeOf(state).save(record);
     } catch (err) {
+      if (err instanceof StateFileDamagedError) throw err;
       console.warn(`[control-plane] failed to persist helper ${record.id} models:`, err);
       json(res, 500, { error: 'subagent_not_stored' });
       return true;
@@ -197,6 +200,7 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
   if (!pin?.image) return { status: 503, body: { error: 'shared_runtime_not_configured' } };
 
   // One compute per helper definition and runtime image, with no secrets and no mind-bucket access, made on first use.
+  helperWakesOf(state).assertWritable();
   const computeId = `__helper_${helperId}`; // `__` never starts an agent id, so no agent shares this compute
   const dp = state.deployProvider;
   if (dp) {

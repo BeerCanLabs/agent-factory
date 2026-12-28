@@ -6,8 +6,9 @@
  * The control plane's side (the registry held per control plane, approval and the ledger rows, the checks it starts, and
  * the routes) is in `packages/control-plane/src/skills.ts`.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import { parse as parseYaml } from 'yaml';
 import { SKILL_ID, type SkillDataCategory, type SkillDataClass, type SkillManifest, type SkillRequires, type SkillVisibility } from '@beercanlabs/factory-contract';
 import { cleanFailure } from './skill-checks.js';
@@ -192,6 +193,7 @@ export function compareSemver(a: string, b: string): number {
 /** The registry: every version of every skill, in memory, written through to one JSON file per version. */
 export class SkillRegistry {
   private readonly skills = new Map<string, Map<string, SkillVersionRecord>>();
+  private readonly folders = new Map<string, StateDir<SkillVersionRecord>>();
 
   constructor(
     private readonly dir?: string,
@@ -200,23 +202,29 @@ export class SkillRegistry {
     if (!dir || !existsSync(dir)) return;
     for (const id of readdirSync(dir)) {
       if (!SKILL_ID.test(id)) continue;
-      let files: string[];
       try {
-        files = readdirSync(join(dir, id));
+        for (const rec of this.folder(id).load().values()) this.put(rec);
       } catch {
-        continue;
-      }
-      for (const file of files) {
-        if (!file.endsWith('.json')) continue;
-        try {
-          const rec = JSON.parse(readFileSync(join(dir, id, file), 'utf8')) as SkillVersionRecord;
-          if (rec.id !== id || `${rec.version}.json` !== file) throw new Error('record does not match its file name');
-          this.put(rec);
-        } catch (err) {
-          this.warn(`skipping unreadable skill record ${join(dir, id, file)}:`, err);
-        }
+        // Not a directory.
       }
     }
+  }
+
+  /** One skill's versions. It is kept, because it knows which of them are damaged (R2). */
+  private folder(id: string): StateDir<SkillVersionRecord> {
+    let folder = this.folders.get(id);
+    if (!folder) {
+      folder = new StateDir<SkillVersionRecord>(join(this.dir!, id), {
+        report: (m) => this.warn(m, undefined),
+        parse: (raw, version) => {
+          const rec = raw as SkillVersionRecord | null;
+          if (rec?.id !== id || rec.version !== version) throw new Error('the record does not match its file name');
+          return rec;
+        },
+      });
+      this.folders.set(id, folder);
+    }
+    return folder;
   }
 
   private put(rec: SkillVersionRecord): void {
@@ -227,14 +235,7 @@ export class SkillRegistry {
 
   /** Persists first, then serves: a record the volume does not hold is never reported as registered. */
   save(rec: SkillVersionRecord): void {
-    if (this.dir) {
-      const folder = join(this.dir, rec.id);
-      mkdirSync(folder, { recursive: true });
-      const path = join(folder, `${rec.version}.json`);
-      const tmp = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(rec, null, 2), 'utf8');
-      renameSync(tmp, path);
-    }
+    if (this.dir) this.folder(rec.id).write(rec.version, rec);
     this.put(rec);
   }
 
@@ -253,8 +254,10 @@ export class SkillRegistry {
       return validate ? { saved: false, reason: `version: ${rec.id}@${rec.version} is already registered; versions are immutable, register a new version` } : false;
     }
     if (this.dir) {
-      const folder = join(this.dir, rec.id);
-      const path = join(folder, `${rec.version}.json`);
+      const folder = this.folder(rec.id);
+      // R2: a version that cannot be read at all may be what says who owns the skill and who may see it.
+      for (const v of folder.damaged()) if (!this.skills.get(rec.id)?.has(v)) folder.assertWritable(v);
+      const path = join(folder.dir, `${rec.version}.json`);
       if (existsSync(path)) {
         return validate ? { saved: false, reason: `version: ${rec.id}@${rec.version} is already registered; versions are immutable, register a new version` } : false;
       }

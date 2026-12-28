@@ -4,7 +4,7 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Checkpointer, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SEAL_ROWS, SharedLease, StateFile, checkpointSinkFromEnv, dataDirFromEnv, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, openLedger, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment, type SegmentRecord } from '@beercanlabs/factory-ledger';
+import { Checkpointer, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SEAL_ROWS, SharedLease, StateFile, StateFileDamagedError, checkpointSinkFromEnv, dataDirFromEnv, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, openLedger, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment, type SegmentRecord } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -43,7 +43,7 @@ import { RevocationSet, type RevocationDoc } from './revocation-set.js';
 import { LegacyCredentialUse } from './legacy-credential-use.js';
 import { bootstrapAdmin, breakGlassSecretWriter, drainRecoveryOutbox, type RecoveryOutboxDoc } from './recover.js';
 import { SpendAccountStore, settleOnEnd } from './spend-accounts.js';
-import { ApiKeyStore, ApprovalStore, docBackendFromUri, type ApiKeysDoc, GrantStore, PrincipalStore, SpeakAsGrantStore, type GrantsDoc, type PrincipalsDoc, type SpeakAsDoc } from '@beercanlabs/factory-bouncer';
+import { ApiKeyStore, ApprovalStore, docBackendFromUri, isDamagedDocument, type ApiKeysDoc, GrantStore, PrincipalStore, SpeakAsGrantStore, type GrantsDoc, type PrincipalsDoc, type SpeakAsDoc } from '@beercanlabs/factory-bouncer';
 import { FleetStateStore, auditFleetStateLoad } from './fleet-state.js';
 import { ScheduleStore, createTimekeeper, type FireRequest } from '@beercanlabs/factory-timekeeper';
 import { IdentityLinkStore } from './identity-links.js';
@@ -358,10 +358,12 @@ const GROUPS_DIR = process.env.FACTORY_GROUPS_DIR || join(DATA_DIR, 'groups');
 const groups = await GroupStore.open(GROUPS_DIR);
 const principals = await PrincipalStore.open(
   docBackendFromUri<PrincipalsDoc>(process.env.FACTORY_PRINCIPALS_STORE_URI, join(DATA_DIR, 'auth', 'principals'), awsCli),
+  { startDamaged: true },
 );
 const grants = await GrantStore.open(
   docBackendFromUri<GrantsDoc>(process.env.FACTORY_GRANTS_STORE_URI, join(DATA_DIR, 'auth', 'grants'), awsCli),
   {
+    startDamaged: true,
     principals,
     knownGroups: (groupId) => Boolean(groups.getGroup(groupId)),
   },
@@ -389,7 +391,13 @@ const mcpOAuthStore = await McpOAuthStore.open(
   docBackendFromUri<McpOAuthDoc>(process.env.FACTORY_MCP_OAUTH_STORE_URI, join(DATA_DIR, 'auth', 'mcp-oauth'), awsCli),
 );
 const factoryOrigin = process.env.FACTORY_FACTORY_ORIGIN?.trim();
-if (factoryOrigin) await mcpOAuthStore.ensureFirstPartyHeads(factoryOrigin);
+if (factoryOrigin) {
+  await mcpOAuthStore.ensureFirstPartyHeads(factoryOrigin).catch((err) => {
+    // R2: a damaged sign-in store is reported and refuses changes; it does not stop the factory.
+    if (!(err instanceof StateFileDamagedError) && !isDamagedDocument(err)) throw err;
+    console.error(`[control-plane] first-party sign-in clients were not refreshed: ${(err as Error).message}`);
+  });
+}
 const sessions = await SessionStore.open(
   docBackendFromUri<SessionsDoc>(process.env.FACTORY_SESSIONS_STORE_URI, join(DATA_DIR, 'auth', 'sessions'), awsCli),
 );
@@ -822,7 +830,7 @@ if (accountantRoleArn) {
   }
 }
 const treasury = createTreasury({ cloud: cloudSource, compute: computeSource, budgetsPath });
-if (!treasury.budgets.current()) {
+if (!treasury.budgets.current() && treasury.budgets.damaged === undefined) {
   treasury.budgets.set({ totalMonthUsd: 300 }, SYSTEM.policy);
 }
 state.treasury = treasury;

@@ -21,7 +21,7 @@
  *   suite whose check count changed, or a new commit-status context still wakes it. A repo absent from the agent's
  *   `SDLC_FLEET_CONFIG` starts nothing.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { join } from 'node:path';
 
 /** The skill whose agents receive mapped conductor events. */
@@ -333,6 +333,16 @@ function splitCheckKey(key: string): { slot: string; state: string } | undefined
   return { slot: `${base}|${channel}`, state };
 }
 
+/** One agent's log on disk. A delivery that cannot be written down is refused, so the sender can send it again (R2). */
+const logFile = (dir: string, agentId: string) =>
+  new StateFile<Record<string, unknown>>(join(dir, `${agentId}.json`), {
+    sync: false,
+    parse: (raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not a delivery log');
+      return raw as Record<string, unknown>;
+    },
+  });
+
 /**
  * Latest check state already woken, per agent. One slot per check-suite app on a commit, and one per status context.
  * A delivery is skipped only when it matches that slot's latest state. On disk beside the registry when there is one
@@ -342,35 +352,32 @@ function splitCheckKey(key: string): { slot: string; state: string } | undefined
  */
 export class CheckStateLog {
   private readonly agents = new Map<string, Map<string, SeenState>>();
-  constructor(private readonly dir?: string) {
-    if (dir) mkdirSync(dir, { recursive: true });
-  }
+  private readonly files = new Map<string, StateFile<Record<string, unknown>>>();
+  constructor(private readonly dir?: string) {}
 
   private load(agentId: string): Map<string, SeenState> {
     let m = this.agents.get(agentId);
     if (m) return m;
     m = new Map();
     if (this.dir) {
-      try {
-        const saved = JSON.parse(readFileSync(join(this.dir, `${agentId}.json`), 'utf8')) as Record<string, { state?: unknown; runId?: unknown; at?: unknown }>;
-        const put = (slot: string, row: SeenState) => {
-          const existing = m.get(slot);
-          if (!existing || existing.at <= row.at) m.set(slot, row);
-        };
-        for (const [k, v] of Object.entries(saved)) {
-          if (typeof v?.at !== 'number') continue;
-          const runId = typeof v.runId === 'string' ? v.runId : undefined;
-          const recorded = typeof v.state === 'string' ? splitCheckKey(`${k.slice(0, k.indexOf('|'))}|${v.state}`) : undefined;
-          if (recorded && recorded.slot === k) {
-            put(k, { state: recorded.state, at: v.at, ...(runId ? { runId } : {}) });
-            continue;
-          }
-          // First deploy stored one row per historical state (`repo@sha|full state`). Keep the newest per slot.
-          const old = STATE_KEY.test(k) ? splitCheckKey(k) : undefined;
-          if (old) put(old.slot, { state: old.state, at: v.at, ...(runId ? { runId } : {}) });
+      const file = logFile(this.dir, agentId);
+      this.files.set(agentId, file);
+      const saved = (file.read() ?? {}) as Record<string, { state?: unknown; runId?: unknown; at?: unknown }>;
+      const put = (slot: string, row: SeenState) => {
+        const existing = m.get(slot);
+        if (!existing || existing.at <= row.at) m.set(slot, row);
+      };
+      for (const [k, v] of Object.entries(saved)) {
+        if (typeof v?.at !== 'number') continue;
+        const runId = typeof v.runId === 'string' ? v.runId : undefined;
+        const recorded = typeof v.state === 'string' ? splitCheckKey(`${k.slice(0, k.indexOf('|'))}|${v.state}`) : undefined;
+        if (recorded && recorded.slot === k) {
+          put(k, { state: recorded.state, at: v.at, ...(runId ? { runId } : {}) });
+          continue;
         }
-      } catch {
-        /* none yet, or unreadable: start empty */
+        // First deploy stored one row per historical state (`repo@sha|full state`). Keep the newest per slot.
+        const old = STATE_KEY.test(k) ? splitCheckKey(k) : undefined;
+        if (old) put(old.slot, { state: old.state, at: v.at, ...(runId ? { runId } : {}) });
       }
     }
     this.agents.set(agentId, m);
@@ -381,11 +388,7 @@ export class CheckStateLog {
     const cutoff = Date.now() - STATE_KEEP_MS;
     for (const [k, v] of m) if (v.at < cutoff) m.delete(k);
     while (m.size > STATE_KEEP_MAX) m.delete(m.keys().next().value as string);
-    if (!this.dir) return;
-    const path = join(this.dir, `${agentId}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(Object.fromEntries(m)));
-    renameSync(tmp, path);
+    this.files.get(agentId)?.write(Object.fromEntries(m));
   }
 
   /**
@@ -398,6 +401,7 @@ export class CheckStateLog {
     const m = this.load(agentId);
     const prior = m.get(parts.slot);
     if (prior && prior.state === parts.state && (prior.runId || now - prior.at < CHECK_STATE_CLAIM_MS)) return prior;
+    this.files.get(agentId)?.assertWritable();
     m.set(parts.slot, { state: parts.state, at: now });
     this.save(agentId, m);
     return undefined;
@@ -439,24 +443,20 @@ const KEEP_MAX = 5000;
  */
 export class DeliveryLog {
   private readonly agents = new Map<string, Map<string, Seen>>();
+  private readonly files = new Map<string, StateFile<Record<string, unknown>>>();
   constructor(
     private readonly dir?: string,
     private readonly now: () => number = Date.now,
-  ) {
-    if (dir) mkdirSync(dir, { recursive: true });
-  }
+  ) {}
 
   private load(agentId: string): Map<string, Seen> {
     let m = this.agents.get(agentId);
     if (m) return m;
     m = new Map();
     if (this.dir) {
-      try {
-        const saved = JSON.parse(readFileSync(join(this.dir, `${agentId}.json`), 'utf8')) as Record<string, Seen>;
-        for (const [k, v] of Object.entries(saved)) if (DELIVERY_ID.test(k) && typeof v?.at === 'number') m.set(k, v);
-      } catch {
-        /* none yet, or unreadable: start empty */
-      }
+      const file = logFile(this.dir, agentId);
+      this.files.set(agentId, file);
+      for (const [k, v] of Object.entries((file.read() ?? {}) as Record<string, Seen>)) if (DELIVERY_ID.test(k) && typeof v?.at === 'number') m.set(k, v);
     }
     this.agents.set(agentId, m);
     return m;
@@ -465,11 +465,7 @@ export class DeliveryLog {
   private save(agentId: string, m: Map<string, Seen>) {
     for (const [k, v] of m) if (this.passed(v)) m.delete(k);
     while (m.size > KEEP_MAX) m.delete(m.keys().next().value as string);
-    if (!this.dir) return;
-    const path = join(this.dir, `${agentId}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(Object.fromEntries(m)));
-    renameSync(tmp, path);
+    this.files.get(agentId)?.write(Object.fromEntries(m));
   }
 
   private passed(v: Seen): boolean {
@@ -481,6 +477,7 @@ export class DeliveryLog {
     const m = this.load(agentId);
     const prior = m.get(delivery);
     if (prior && !this.passed(prior)) return prior;
+    this.files.get(agentId)?.assertWritable();
     m.delete(delivery);
     m.set(delivery, { at: this.now(), ...(keepMs !== undefined ? { keepMs } : {}) });
     this.save(agentId, m);

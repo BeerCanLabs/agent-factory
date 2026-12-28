@@ -12,8 +12,7 @@
  * through the Accountant's `CloudCostSource`, never by an agent.
  */
 import type http from 'node:http';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import {
   attributeCompute,
   beerCanLabsFallback,
@@ -53,13 +52,21 @@ type BudgetFile = { history: BudgetVersion[]; alerted: Record<string, string[]> 
 /** Factory budgets, versioned, written through to one JSON file. In memory when no path is given (tests). */
 export class FactoryBudgetStore {
   private data: BudgetFile = { history: [], alerted: {} };
-  constructor(private readonly path?: string) {
+  private readonly file?: StateFile<BudgetFile>;
+  constructor(path?: string) {
     if (!path) return;
-    try {
-      this.data = JSON.parse(readFileSync(path, 'utf8')) as BudgetFile;
-    } catch {
-      // No budgets set yet.
-    }
+    this.file = new StateFile<BudgetFile>(path, {
+      parse: (raw) => {
+        const d = raw as BudgetFile | null;
+        if (!Array.isArray(d?.history)) throw new Error('it has no budget history');
+        return { ...d, alerted: d.alerted ?? {} };
+      },
+    });
+    this.data = this.file.read() ?? this.data;
+  }
+  /** R2: why changes are refused, when the file on disk cannot be read. */
+  get damaged(): string | undefined {
+    return this.file?.damaged;
   }
   current(): BudgetVersion | undefined {
     return this.data.history[this.data.history.length - 1];
@@ -68,6 +75,7 @@ export class FactoryBudgetStore {
     return [...this.data.history];
   }
   set(budgets: FactoryBudgets, setBy: string, at = new Date().toISOString()): BudgetVersion {
+    this.file?.assertWritable();
     const v: BudgetVersion = { version: (this.current()?.version ?? 0) + 1, budgets, setBy, setAt: at };
     this.data.history.push(v);
     this.save();
@@ -79,14 +87,11 @@ export class FactoryBudgetStore {
   markAlerted(month: string, keys: string[]) {
     if (!keys.length) return;
     this.data.alerted[month] = [...new Set([...(this.data.alerted[month] ?? []), ...keys])];
-    this.save();
+    // A damaged file is not written, but the same alert is still raised only once while this process runs.
+    if (this.damaged === undefined) this.save();
   }
   private save() {
-    if (!this.path) return;
-    mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-    renameSync(tmp, this.path);
+    this.file?.write(this.data);
   }
 }
 
