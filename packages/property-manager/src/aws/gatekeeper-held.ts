@@ -1,3 +1,5 @@
+import { WEBHOOK_SIGNING_PREFIX } from '@beercanlabs/factory-contract';
+
 /**
  * S1: secrets the gatekeeper-egress holds (`FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS`, set by the landing zone from
  * `provider_secret_names`) are injected by the gatekeeper-egress at egress. They are never put in an agent task
@@ -52,9 +54,12 @@ export function isUnderRuntimePrefix(secretNameOrArn: string, prefix: string | u
   return full.startsWith(relative);
 }
 
-/** Held means never injected into an agent: a name on the held list, or any secret under the reserved runtime prefix. */
+/**
+ * Held means never injected into an agent: a name on the held list, any secret under the reserved runtime prefix, or the
+ * signing secret of a configured webhook trigger, which only the control plane uses (GAP-555).
+ */
 export function isHeldSecret(secretNameOrArn: string, held: ReadonlySet<string>, prefix: string | undefined): boolean {
-  return held.has(secretName(secretNameOrArn)) || isUnderRuntimePrefix(secretNameOrArn, prefix);
+  return held.has(secretName(secretNameOrArn)) || secretName(secretNameOrArn).startsWith(WEBHOOK_SIGNING_PREFIX) || isUnderRuntimePrefix(secretNameOrArn, prefix);
 }
 
 /** The secrets that may be delivered to an agent container: every declared secret except gatekeeper-held ones. */

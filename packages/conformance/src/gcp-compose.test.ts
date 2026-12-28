@@ -118,6 +118,12 @@ describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-4
     }
     for (const id of ['FACTORY_TOKEN', 'GATEKEEPER_INGRESS_TOKEN']) assert.ok(!allows(grant, ...secret(PREFIX + id)), `does not grant ${id}`);
   });
+  it('S1 it checks webhook signing secrets itself and gives no agent access to one (GAP-555)', () => {
+    const id = `${PREFIX}WEBHOOK_SIGNING_NOVA_CI_HOOK_0123456789ABCDEF`;
+    assert.ok(allows(resource('google_project_iam_member', 'cp_secret_write'), ...secret(id)), 'writes it');
+    assert.ok(allows(resource('google_project_iam_member', 'cp_secret_read'), ...version(id)), 'reads it');
+    assert.ok(!allows(resource('google_project_iam_member', 'cp_secret_grant'), ...secret(id)), 'does not grant it');
+  });
   it('only the read role can read a value, and only the grant role can change access', () => {
     const perms = (name: string) => resource('google_project_iam_custom_role', name).match(/permissions\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
     for (const role of ['secret_create', 'secret_write', 'secret_grant']) {

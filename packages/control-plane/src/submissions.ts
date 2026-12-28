@@ -6,6 +6,7 @@ import { authorize, type Privilege } from '@beercanlabs/factory-bouncer';
 import { ZERO_BUDGET_LIMITS } from '@beercanlabs/factory-budget';
 import type { Principal } from '@beercanlabs/factory-auth';
 import type { SkillVersionRecord } from '@beercanlabs/factory-registrar';
+import { asksForTriggers } from './webhook-triggers.js';
 import { effectiveGrantsForActor, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { createFromConfiguration } from './agent-creation.js';
 import { admitSkillVersion, skillRegistry } from './skills.js';
@@ -293,7 +294,9 @@ export async function handleSubmissions(state: FactoryState, req: http.IncomingM
     let admitted: Record<string, unknown>;
     if (sub.kind === 'agent') {
       // The agent is created as the submitter's (D27): ownership resolves to them, never to the approver.
-      const created = await createFromConfiguration(state, { actor: sub.submitter, roles: [] }, { ...(sub.content as Record<string, unknown>), id: sub.content.id, reason: `admitted submission ${sub.id}` });
+      const addsTriggers = asksForTriggers((sub.content as Record<string, unknown>).triggers);
+      if (addsTriggers && !(await requirePrivilege(req, res, state, 'policy.set'))) return true;
+      const created = await createFromConfiguration(state, { actor: sub.submitter, roles: [] }, { ...(sub.content as Record<string, unknown>), id: sub.content.id, reason: `admitted submission ${sub.id}` }, { mayAddTriggers: addsTriggers });
       if (created.status !== 201 && created.status !== 200) {
         json(res, created.status, created.body);
         return true;

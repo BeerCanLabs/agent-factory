@@ -3,8 +3,9 @@
  * an optional `agent` section of the versioned configuration record (SK3).
  *
  *   GET /api/v1/agents/:id/settings   the section and whether the factory holds one (admin, or the agent's owner)
- *   PUT /api/v1/agents/:id/settings   `{ soul?, roles?, memory?, timezone?, facts? }`: each key present replaces that part, `null` removes it
+ *   PUT /api/v1/agents/:id/settings   `{ soul?, roles?, memory?, timezone?, facts?, runtime?, triggers? }`: each key present replaces that part, `null` removes it
  *                                     (admin, or the agent's owner; a new configuration version, ledgered).
+ *                                     `triggers` (GAP-555) needs `policy.set` as well to add or change one, only for an agent created from a configuration.
  *                                     `name` may be sent too: it renames the agent as PUT .../name does.
  *   PUT /api/v1/agents/:id/name       `{ name }`: the agent's display name, for a config or a repository agent (#65)
  *                                     (admin, or the agent's owner: agents.settings.set; ledgered AGENT_RENAMED)
@@ -23,6 +24,7 @@ import { SYSTEM_SERVICE_IDS, registryOf } from '@beercanlabs/factory-registrar';
 import { agentKindOf, effectiveGrantsForActor, requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { changeReason, configOf, explicitOwnerOf, ledgerVersion, ownersOf } from './config-store.js';
 import { skillRegistry } from './skills.js';
+import { TRIGGERS_FROM_REPOSITORY, addsTrigger } from './webhook-triggers.js';
 
 /** The section the factory holds for the agent, if any. */
 export function settingsOf(state: FactoryState, agentId: string): AgentSettings | undefined {
@@ -182,6 +184,10 @@ export async function handleAgentSettings(state: FactoryState, req: http.Incomin
     const current = state.configs.current(agentId);
     const next = applySettingsChange(current?.agent, body);
     if (!next.ok) return json(res, 400, { error: 'invalid_settings', message: next.error }), true;
+    if (addsTrigger(current?.agent, next.settings)) {
+      if (agent.createdFrom !== 'configuration') return json(res, 422, TRIGGERS_FROM_REPOSITORY), true;
+      if (!(await requirePrivilege(req, res, state, 'policy.set'))) return true;
+    }
     let renamed = false;
     if (next.settings.roles) {
       // A role may name only a skill the agent declares or has adopted, so those stay the ceiling (CF2).

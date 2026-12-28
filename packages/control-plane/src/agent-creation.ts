@@ -67,6 +67,7 @@ import { ownerContactsFor, principalAliasesFor } from './owner-contacts.js';
 import { ownMindPrefix, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildSkill, type Run } from '@beercanlabs/factory-property-manager';
 import { runActivationSmoke } from './smoke.js';
 import { adoptContextForAgent, agentAuthorityActors, skillRegistry, activeDefaultSkills } from './skills.js';
+import { TRIGGERS_NEED_ADMIN, asksForTriggers } from './webhook-triggers.js';
 
 export { loadSharedRuntime, saveSharedRuntime, type SharedRuntimePin };
 
@@ -686,6 +687,8 @@ export type NewConfiguredAgent = {
   memory?: unknown;
   /** #961: narrowing-only runtime settings (background tasks, excluded runtime tools). */
   runtime?: unknown;
+  /** GAP-555: a webhook trigger, `[{ type: 'webhook', secretRef }]`. */
+  triggers?: unknown;
   skills?: unknown;
   includeDefaultSkills?: unknown;
   excludeDefaultSkills?: unknown;
@@ -706,7 +709,8 @@ export async function createFromConfiguration(
   state: FactoryState,
   principal: { actor: string; roles?: readonly Role[]; onBehalfOf?: string },
   spec: NewConfiguredAgent,
-  opts: { admitHouseStaff?: boolean } = {},
+  /** `mayAddTriggers`: the caller checked that the person may let something outside the factory start an agent (`policy.set`). */
+  opts: { admitHouseStaff?: boolean; mayAddTriggers?: boolean } = {},
 ): Promise<Created> {
   const pin = state.sharedRuntime;
   if (!state.configs || !pin || !FULL_SHA.test(pin.commit) || !pin.image) return { status: 503, body: { error: 'shared_runtime_not_configured', message: 'this factory has no pinned shared runtime (FACTORY_RUNTIME_IMAGE, FACTORY_RUNTIME_COMMIT)' } };
@@ -734,9 +738,10 @@ export async function createFromConfiguration(
   const name = typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim().slice(0, 120) : id;
   const role = typeof spec.role === 'string' && spec.role.trim() ? spec.role.trim().slice(0, 120) : 'Agent';
 
-  const given: Record<string, unknown> = { soul: spec.soul, roles: spec.roles, memory: spec.memory, runtime: spec.runtime };
+  const given: Record<string, unknown> = { soul: spec.soul, roles: spec.roles, memory: spec.memory, runtime: spec.runtime, triggers: spec.triggers };
   const settings = applySettingsChange(undefined, Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)));
   if (!settings.ok) return { status: 400, body: { error: 'invalid_settings', message: settings.error } };
+  if (settings.settings.triggers && !opts.mayAddTriggers) return { status: 403, body: { ...TRIGGERS_NEED_ADMIN } };
   if (!settings.settings.memory?.archetype) return { status: 422, body: { error: 'archetype_required', message: 'memory.archetype is required: purpose-built, personal-assistant or team-member (AM1)' } };
 
   const authorityActors =
@@ -988,6 +993,8 @@ export async function handleAgentCreation(state: FactoryState, req: http.Incomin
   const principal = await requirePrivilege(req, res, state, 'agents.create');
   if (!principal) return true;
   const body = (await readJson(req)) as Record<string, unknown>;
+  const addsTriggers = asksForTriggers(body.triggers);
+  if (addsTriggers && !(await requirePrivilege(req, res, state, 'policy.set'))) return true;
   const out = await createFromConfiguration(state, principal, {
     id: body.id,
     name: body.name,
@@ -1005,7 +1012,8 @@ export async function handleAgentCreation(state: FactoryState, req: http.Incomin
     skills: body.skills,
     includeDefaultSkills: body.includeDefaultSkills,
     excludeDefaultSkills: body.excludeDefaultSkills,
-  });
+    triggers: body.triggers,
+  }, { mayAddTriggers: addsTriggers });
   json(res, out.status, out.body);
   return true;
 }

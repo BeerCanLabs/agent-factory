@@ -118,6 +118,7 @@ import { handleGitHubAppLink } from './github-app-link.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
+import { configuredWebhookSecret } from './webhook-triggers.js';
 import { handleAgentMemory } from './agent-memory.js';
 import { handleAgentBundle } from './agent-bundle.js';
 import { decidePendingAction, listPendingActions } from './delegated-actions.js';
@@ -4714,7 +4715,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // An agent with neither an app secret nor a cartridge trigger is refused; the legacy shared-secret header only ever
     // checks the cartridge trigger's secret.
     const githubEventHeader = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined;
-    const hasTrigger = Boolean(trigger?.type === 'webhook' && trigger.secretRef);
+    // GAP-555: an agent created from a configuration names its trigger there; its secret is the factory's own copy.
+    const configured = agent ? configuredWebhookSecret(state, agent) : undefined;
+    const hasTrigger = Boolean(configured || (trigger?.type === 'webhook' && trigger.secretRef));
     // Multi-owner apps: the agent's original app and each owner app may deliver here; each one's secret is tried.
     const appCandidates = agent && hmacSignature && githubEventHeader ? [undefined, ...ownerApps(state, agent.id).map((o) => o.owner)] : [];
     const appSecrets = (await Promise.all(appCandidates.map(async (owner) => ({ owner, secret: await readSecretCached(state, githubAppSecretNames(agent!.id, owner).webhookSecret) }))))
@@ -4727,7 +4730,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
 
     let secret: string | undefined;
-    if (trigger?.type === 'webhook' && trigger.secretRef) {
+    if (configured) {
+      secret = await readSecretCached(state, configured);
+    } else if (trigger?.type === 'webhook' && trigger.secretRef) {
       const bound = await bindSecrets([trigger.secretRef], state.providers);
       secret = bound.ok ? bound.env[trigger.secretRef] : undefined;
     }

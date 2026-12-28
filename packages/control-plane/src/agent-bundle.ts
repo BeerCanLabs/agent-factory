@@ -15,6 +15,7 @@ import { payloadHash } from '@beercanlabs/factory-ledger';
 import { buildBundle, canAdopt, parseBundle } from '@beercanlabs/factory-registrar';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { createFromConfiguration, discardCreated } from './agent-creation.js';
+import { asksForTriggers } from './webhook-triggers.js';
 import { adoptionStore, requestAdoptionFor, skillRegistry } from './skills.js';
 
 const BUNDLE = /^\/api\/v1\/agents\/([^/]+)\/bundle$/;
@@ -45,6 +46,8 @@ export async function handleAgentBundle(state: FactoryState, req: http.IncomingM
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: bundle.agent.id, type: 'action', action: 'AGENT_IMPORT_REFUSED:bundle_not_importable', actor: principal.actor });
     return json(res, 422, { error: 'bundle_not_importable', message: 'this bundle records an agent that runs from a repository; its soul and roles are in that repository, and importing it would register a new agent from a repository (CF6)' }), true;
   }
+  const addsTriggers = asksForTriggers(bundle.settings.triggers);
+  if (addsTriggers && !(await requirePrivilege(req, res, state, 'policy.set'))) return true;
   const hasWrapper = body.bundle !== undefined && body.bundle !== null;
   const created = await createFromConfiguration(state, principal, {
     id: bundle.agent.id,
@@ -59,11 +62,13 @@ export async function handleAgentBundle(state: FactoryState, req: http.IncomingM
     roles: bundle.settings.roles,
     memory: bundle.settings.memory,
     runtime: bundle.settings.runtime,
+    // The name of the signing secret only; its value is supplied again here (the bundle holds none).
+    triggers: bundle.settings.triggers,
     // A role may name only a skill this very agent can be given (approved, not retired, public or its own): anything else would be a ceiling that is not there (CF2).
     rolesMayNameSkills: new Set(bundle.skills.filter((s) => canAdopt(skillRegistry(state), bundle.agent.id, s.id, s.version).ok).map((s) => s.id)),
     reason: 'imported from a bundle',
     includeDefaultSkills: false,
-  });
+  }, { mayAddTriggers: addsTriggers });
   if (created.status !== 201) return json(res, created.status, created.body), true;
   const id = bundle.agent.id;
   const skills: Array<{ id: string; version: string; state: string; error?: string }> = [];

@@ -278,6 +278,63 @@ Authorization: Bearer <owner-or-admin-token>
 4. **Turns 2..N — Adopted Skill Verification (`smoke: "skill"`):** Executes each adopted skill's declared `smoke:` block with `context: { smoke: true, dryRun: boolean }` and verifies tool dispatch and egress route audit rows.
 5. **Pass or Automatic Rollback:** Passing activates the image (`SLEEPING`, `AGENT_DEPLOYED`). Failing rejects the candidate image, restores the prior working image if one existed, and records `AGENT_SMOKE_FAILED` with container diagnostics.
 
+### Step 6 (Optional): Let Another System Start the Agent (`triggers`, `CF1`, `S1`, `K5`)
+
+A webhook trigger lets a system such as a CI job start the agent with a signed call. The field has the shape a cartridge uses:
+
+```json
+"triggers": [{ "type": "webhook", "secretRef": "CI_HOOK" }]
+```
+
+- `type` is `webhook`, and an agent has at most one. (Add a schedule or a chat channel in its own place, not here.)
+- `secretRef` is a name you choose for the signing secret: capitals, digits and `_`, at most 64. It is never the secret.
+- `path` is optional and only a note. The address is always `POST /api/v1/hooks/<agent id>`.
+
+**1. Add the trigger.** Send it in `POST /api/v1/agents`, a bundle, a configuration import, or later:
+
+```http
+PUT /api/v1/agents/research-assistant/settings
+Authorization: Bearer <admin-token>
+Content-Type: application/json
+
+{ "triggers": [{ "type": "webhook", "secretRef": "CI_HOOK" }] }
+```
+
+Adding or changing a trigger needs `policy.set`, because it widens who can start the agent. The agent's owner can remove it.
+
+**2. Set the signing secret.** Make one with `openssl rand -hex 32`. The agent's credentials page in the console now asks for it. With the API, `GET /api/v1/keymaster/agents/research-assistant/credentials` lists it, and you send the value to that entry's `action.path`:
+
+```http
+POST <action.path>
+Authorization: Bearer <owner-or-admin-token>
+Content-Type: application/json
+
+{ "value": "<the signing secret>" }
+```
+
+The value is write-only. The factory checks calls with it and never gives it to the agent, shows it again, or exports it. Until it is set, every call is refused. Send a new value to rotate it; the old one stops working. Each agent has its own secret, so one secret starts one agent.
+
+**3. Sign each call.** `X-Factory-Signature` is `sha256=` and the hex HMAC-SHA256 of the exact body, keyed with the secret. For GitHub Actions, store the same value as the repository secret `AGENT_HOOK_SECRET`:
+
+```yaml
+- name: Start the agent
+  env:
+    HOOK_SECRET: ${{ secrets.AGENT_HOOK_SECRET }}
+    HOOK_URL: https://<your factory>/api/v1/hooks/research-assistant
+  run: |
+    body=$(jq -nc --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+      '{repo: $repo, sha: $sha, run: $run}')
+    sig=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$HOOK_SECRET" | sed 's/^.* //')
+    curl --fail-with-body -sS "$HOOK_URL" \
+      -H 'Content-Type: application/json' -H "X-Factory-Signature: sha256=$sig" --data-raw "$body"
+```
+
+The body becomes the run's input, up to 256 KB. A started run answers `202` with its `runId`. A missing or wrong signature is `401`. The same body sent again within 10 minutes starts nothing and answers `200` with `"duplicate": true`, so put something in the body that differs for each job, as `run` does above.
+
+**Removing it.** Send `{ "triggers": [] }`. Calls are refused at once. The stored secret stays in the secret manager, so adding the same `secretRef` again uses it until you set a new one.
+
+An export or a bundle carries the trigger and not the secret. An agent copied under a new id needs a secret of its own. A repository agent keeps its triggers in `cartridge.yaml` and is refused here (`422 triggers_from_repository`).
+
 ---
 
 ## 3. Step-by-Step Guide: Building a Repository-Based Cartridge

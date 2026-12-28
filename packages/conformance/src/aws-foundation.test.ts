@@ -145,3 +145,16 @@ describe('AWS foundation: every install tier', () => {
     assert.doesNotMatch(block(ecs, 'aws_ecs_task_definition', 'gatekeeper_egress'), /SIGNING_KEY/);
   });
 });
+
+describe('S1 K5 the signing secret of a configured webhook stays with the control plane (GAP-555)', () => {
+  it('the role that starts agents is denied every signing secret', () => {
+    const role = block(all, 'aws_iam_role_policy', 'agent_execution_secrets');
+    assert.match(role, /Sid = "NeverReadWebhookSigning", Effect = "Deny", Action = \["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"\], Resource = "\$\{local\.secret_arn\}\/WEBHOOK_SIGNING_\*"/);
+  });
+  it('the name is reserved, held back from containers, and used only where deliveries are checked and secrets are set', () => {
+    assert.match(read('packages/contract/src/schema.ts'), /export const secretName = z[\s\S]{0,200}WEBHOOK_SIGNING_PREFIX/);
+    assert.match(read('packages/property-manager/src/aws/gatekeeper-held.ts'), /export function isHeldSecret[\s\S]{0,250}startsWith\(WEBHOOK_SIGNING_PREFIX\)/);
+    const users = files('packages/control-plane/src', (f) => f.endsWith('.ts') && !f.includes('.test.')).filter((f) => /configuredWebhookSecret|webhookSecretName|webhookCredentials/.test(read(f)));
+    assert.deepEqual(users.map((f) => f.split('/').pop()).sort(), ['app.ts', 'credentials.ts', 'webhook-triggers.ts']);
+  });
+});

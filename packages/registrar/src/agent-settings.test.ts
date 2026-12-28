@@ -3,7 +3,7 @@
 // prototype key.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySettingsChange, changedParts, parseFacts, parseMemory, parseRoles, parseSoul, MAX_FACT_CHARS, MAX_FACTS, MAX_SOUL_CHARS } from './agent-settings.js';
+import { applySettingsChange, changedParts, parseFacts, parseMemory, parseRoles, parseSoul, parseTriggers, MAX_FACT_CHARS, MAX_FACTS, MAX_SOUL_CHARS } from './agent-settings.js';
 import { configHash, type ConfigContent } from './config-store.js';
 
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -151,5 +151,28 @@ describe('CF1 a change replaces what it names, null removes it, and anything els
     assert.equal('facts' in b.settings, false, 'an empty list removes them');
     const c = applySettingsChange(a.settings, { facts: null });
     assert.ok(c.ok && !('facts' in c.settings));
+  });
+});
+
+describe('CF1 a webhook trigger names its signing secret and never holds it (GAP-555)', () => {
+  it('accepts one webhook in the shape a cartridge uses, and an empty list or null removes it', () => {
+    const triggers = [{ type: 'webhook', secretRef: 'CI_HOOK', path: '/hooks/ci' }];
+    const a = applySettingsChange({ soul: 'x' }, { triggers });
+    assert.ok(a.ok);
+    assert.deepEqual(a.settings, { soul: 'x', triggers });
+    for (const none of [null, []]) {
+      const b = applySettingsChange(a.settings, { triggers: none });
+      assert.ok(b.ok);
+      assert.deepEqual(b.settings, { soul: 'x' });
+    }
+  });
+
+  it('refuses another kind, a second one, a value in place of a name, and anything it does not know', () => {
+    const ok = { type: 'webhook', secretRef: 'CI_HOOK' };
+    for (const bad of [
+      'webhook', {}, [ok, ok], [null], [{ type: 'webhook' }], [{ type: 'cron', schedule: '0 8 * * *' }], [{ type: 'discord', secretRef: 'BOT' }],
+      [{ ...ok, secretRef: 'a-secret-value' }], [{ ...ok, secretRef: 'A'.repeat(65) }], [{ ...ok, secretRef: 'WEBHOOK_SIGNING_NOVA' }],
+      [{ ...ok, secret: 'value' }], [{ ...ok, path: 'hooks' }], [{ ...ok, path: '/a?b=c' }],
+    ]) assert.equal(parseTriggers(bad).ok, false, JSON.stringify(bad).slice(0, 80));
   });
 });

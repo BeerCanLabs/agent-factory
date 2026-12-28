@@ -71,6 +71,8 @@ resource "aws_iam_role_policy" "agent_execution_secrets" {
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
         Resource = concat(local.platform_secret_arns, local.provider_secret_arns, local.keymaster_grant_arns, local.keymaster_app_arns, [local.setup_code_arn, local.runtime_secret_arns])
       },
+      # GAP-555: the control plane alone checks webhook signatures, so no agent is ever given a signing secret (S1).
+      { Sid = "NeverReadWebhookSigning", Effect = "Deny", Action = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"], Resource = "${local.secret_arn}/WEBHOOK_SIGNING_*" },
     ]
   })
 }

@@ -125,6 +125,8 @@ triggers:
   - type: discord
     secretRef: DISCORD_BOT_TOKEN
 
+# (An agent created from a configuration takes the same webhook entry: CREATING_AGENTS.md, Step 6.)
+
 # What access does the agent need? (Names only!)
 secrets:
   requires:

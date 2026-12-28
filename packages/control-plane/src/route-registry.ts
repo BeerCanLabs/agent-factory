@@ -65,7 +65,7 @@ export const ROUTE_EXCEPTIONS = {
   'webhook-hooks': {
     id: 'webhook-hooks',
     protection: 'webhook-hmac',
-    rationale: 'Generic agent webhook endpoint verified fail-closed via HMAC signature against the agent cartridge secret, or for a config-only agent its own GitHub App webhook secret (D18, D22, S15, GAP-258)',
+    rationale: 'Generic agent webhook endpoint verified fail-closed via HMAC signature against the agent cartridge secret, or for a config-only agent the signing secret of its configured trigger or its own GitHub App webhook secret (D18, D22, S15, GAP-258, GAP-555)',
   },
   'authz-check': {
     id: 'authz-check',
@@ -759,6 +759,13 @@ const DecisionHoldRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
 });
 
 // Reusable Request Body Schemas
+// GAP-555: a webhook that starts an agent created from a configuration. It names the signing secret, never holds it.
+const webhookTriggersSchema: JsonSchemaObject = jsonSchema.array(jsonSchema.object({
+  type: jsonSchema.string({ description: 'Always webhook', enum: ['webhook'] }),
+  secretRef: jsonSchema.string({ description: 'A name for the signing secret (capitals, digits, _), never its value. Supply the value on the agent\'s credentials page' }),
+  path: jsonSchema.string({ description: 'Optional note, as in a cartridge manifest; deliveries go to /api/v1/hooks/<agent id>' }),
+}, { required: ['type', 'secretRef'] }), { description: 'At most one webhook that may start this agent. Adding or changing it needs policy.set. An empty list or null removes it' });
+
 const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Agent slug ID (1 to 128 letters, digits, dot, dash or underscore)' }),
   name: jsonSchema.string({ description: 'Human-readable agent name (defaults to id)' }),
@@ -778,6 +785,7 @@ const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   }), { description: 'Initial adopted skills' }),
   includeDefaultSkills: jsonSchema.boolean({ description: 'Whether to adopt platform default skills' }),
   excludeDefaultSkills: jsonSchema.array(jsonSchema.string(), { description: 'Default skill IDs to exclude' }),
+  triggers: webhookTriggersSchema,
 }, { required: ['id'] });
 
 const ScheduleCreateBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1135,6 +1143,7 @@ const AgentSettingsBodySchema: JsonSchemaObject = jsonSchema.object({
     fact: jsonSchema.string({ description: 'The fact itself (at most 2000 characters)' }),
     source: jsonSchema.string({ description: 'Where it came from, e.g. "Dale, 22 Nov 2026"' }),
   }, { required: ['subject', 'fact'] }), { description: 'Standing facts the owner sets (#552): kept in configuration, shown in every turn\'s prompt, never a secret. null or [] removes them.' }),
+  triggers: webhookTriggersSchema,
 });
 
 const AgentRenameBodySchema: JsonSchemaObject = jsonSchema.object({

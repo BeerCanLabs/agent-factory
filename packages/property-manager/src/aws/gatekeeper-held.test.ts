@@ -24,6 +24,12 @@ describe('S1 gatekeeper-held secrets never reach an agent container', () => {
     assert.deepEqual(agentContainerSecrets(['NOTION_API_KEY'], {}), ['NOTION_API_KEY']);
   });
 
+  it('never delivers the signing secret of a configured webhook, whoever declares it (GAP-555)', () => {
+    const name = 'WEBHOOK_SIGNING_NOVA_CI_HOOK_0123456789ABCDEF';
+    const declared = [name, `factory/prod/${name}`, `arn:aws:secretsmanager:us-east-1:000000000000:secret:factory/prod/${name}-AbC123`, 'MY_WEBHOOK_SIGNING_KEY'];
+    assert.deepEqual(agentContainerSecrets(declared, {}), ['MY_WEBHOOK_SIGNING_KEY']);
+  });
+
   it('parses secret names', () => {
     assert.equal(secretName('arn:aws:secretsmanager:us-east-1:000000000000:secret:factory/prod/NOTION_API_KEY-AbC123'), 'NOTION_API_KEY');
     assert.equal(secretName('factory/prod/X'), 'X');
