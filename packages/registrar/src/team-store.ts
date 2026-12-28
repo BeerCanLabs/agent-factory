@@ -1,12 +1,13 @@
 /**
- * The factory's teams (DESIGN_AUTHORITY.md §6.18 RT9), one file per team, each write atomic, all read at start.
+ * The factory's teams (DESIGN_AUTHORITY.md §6.18 RT9), one file per team, all read at start.
  *
  * A team's id names its memory folder. A deleted team's id is therefore never given to another team: its file stays,
- * marked deleted, and so does its memory. A file that cannot be read keeps its id taken, and the team can do nothing.
+ * marked deleted, and so does its memory. A file that cannot be read keeps its id taken; its previous copy is used, and
+ * with none the team can do nothing (R2).
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { isTeamId, teamFields, type Team, type TeamInput } from '@beercanlabs/factory-contract';
+import { StateDir } from '@beercanlabs/factory-ledger';
 
 type StoredTeam = Team & { deletedAt?: string };
 
@@ -18,20 +19,19 @@ export class TeamStoreError extends Error {
 }
 
 export class TeamStore {
-  private readonly teams = new Map<string, StoredTeam>();
+  private readonly teams: Map<string, StoredTeam>;
+  private readonly files: StateDir<StoredTeam>;
 
-  constructor(private readonly dir: string) {
+  constructor(dir: string) {
     mkdirSync(dir, { recursive: true });
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith('.json')) continue;
-      try {
-        const raw = JSON.parse(readFileSync(join(dir, name), 'utf8')) as StoredTeam;
-        if (!isTeamId(raw.id) || `${raw.id}.json` !== name) throw new Error('not a team');
-        this.teams.set(raw.id, { ...raw, ...teamFields({ name: raw.name, members: raw.members, channels: raw.channels }) });
-      } catch (err) {
-        console.error(`[teams] ${name} could not be read and is left as it is: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+    this.files = new StateDir<StoredTeam>(dir, {
+      parse: (value, name) => {
+        const raw = value as StoredTeam | null;
+        if (!raw || !isTeamId(raw.id) || raw.id !== name) throw new Error('not a team');
+        return { ...raw, ...teamFields({ name: raw.name, members: raw.members, channels: raw.channels }) };
+      },
+    });
+    this.teams = this.files.load();
   }
 
   private live(id: string): StoredTeam | undefined {
@@ -62,7 +62,7 @@ export class TeamStore {
     if (!isTeamId(input.id)) throw new TeamStoreError('invalid_team', 'id must be lowercase letters, digits and hyphens, at most 63 characters');
     const id = input.id;
     if (this.has(id)) throw new TeamStoreError('team_exists', `there is already a team ${id}`);
-    if (this.teams.has(id) || existsSync(this.path(id))) throw new TeamStoreError('team_id_used', `${id} was the id of an earlier team, whose memory is kept; choose another id`);
+    if (this.teams.has(id) || this.files.isDamaged(id)) throw new TeamStoreError('team_id_used', `${id} was the id of an earlier team, whose memory is kept; choose another id`);
     const now = new Date().toISOString();
     return this.save({ id, ...this.checked(id, input), createdAt: now, updatedAt: now });
   }
@@ -94,14 +94,8 @@ export class TeamStore {
     return fields;
   }
 
-  private path(id: string): string {
-    return join(this.dir, `${id}.json`);
-  }
-
   private save(team: StoredTeam): Team {
-    const tmp = `${this.path(team.id)}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(team, null, 2));
-    renameSync(tmp, this.path(team.id));
+    this.files.write(team.id, team);
     this.teams.set(team.id, team);
     return structuredClone(team);
   }

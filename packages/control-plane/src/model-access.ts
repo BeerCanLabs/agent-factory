@@ -1,9 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type http from 'node:http';
 import { GLOBAL_POLICY_ID, applyModelsRemoval, modelsByWorkWithout, type AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { authorize, type Approval, type ChangeRequest } from '@beercanlabs/factory-bouncer';
 import type { Role } from '@beercanlabs/factory-auth';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { registryOf } from '@beercanlabs/factory-registrar';
 import { defaultModelOf, effectiveGrantsForActor, json, readJson, requirePrivilege, syncModelCatalogFromStore, type FactoryState } from './app.js';
 import { clearSkillBindingsForModel } from './skill-models.js';
@@ -48,11 +47,20 @@ export class ModelAccessStore {
   private grants: ModelAccessGrant[] = [];
   private notices: ModelReplacedNotice[] = [];
 
-  constructor(private readonly filePath?: string) {
-    if (!filePath || !existsSync(filePath)) return;
-    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<Persisted>;
-    this.grants = Array.isArray(raw.grants) ? raw.grants : [];
-    this.notices = Array.isArray(raw.notices) ? raw.notices : [];
+  private readonly file?: StateFile<Partial<Persisted>>;
+
+  /** R2: a damaged file with no previous copy means no agent has access to a restricted model. */
+  constructor(filePath?: string) {
+    if (!filePath) return;
+    this.file = new StateFile<Partial<Persisted>>(filePath, {
+      parse: (raw) => {
+        if (!raw || typeof raw !== 'object' || !Array.isArray((raw as Partial<Persisted>).grants)) throw new Error('it has no list of grants');
+        return raw as Partial<Persisted>;
+      },
+    });
+    const raw = this.file.read();
+    this.grants = raw?.grants ?? [];
+    this.notices = Array.isArray(raw?.notices) ? raw.notices : [];
   }
 
   has(agentId: string, model: string): boolean {
@@ -71,6 +79,7 @@ export class ModelAccessStore {
 
   /** Records an approval; a second approval for the same agent and model replaces the first. */
   grant(g: ModelAccessGrant): ModelAccessGrant {
+    this.file?.assertWritable();
     this.grants = this.grants.filter((x) => !(x.agentId === g.agentId && x.model === g.model));
     this.grants.push({ ...g });
     this.save();
@@ -81,6 +90,7 @@ export class ModelAccessStore {
   revoke(agentId: string, model: string): ModelAccessGrant | undefined {
     const g = this.get(agentId, model);
     if (!g) return undefined;
+    this.file?.assertWritable();
     this.grants = this.grants.filter((x) => !(x.agentId === agentId && x.model === model));
     this.save();
     return g;
@@ -90,6 +100,7 @@ export class ModelAccessStore {
   purgeAgent(agentId: string): ModelAccessGrant[] {
     const gone = this.list({ agentId });
     if (!gone.length && !this.notices.some((n) => n.agentId === agentId)) return gone;
+    this.file?.assertWritable();
     this.grants = this.grants.filter((g) => g.agentId !== agentId);
     this.notices = this.notices.filter((n) => n.agentId !== agentId);
     this.save();
@@ -97,6 +108,7 @@ export class ModelAccessStore {
   }
 
   notice(n: ModelReplacedNotice): void {
+    this.file?.assertWritable();
     this.notices.push({ ...n });
     // The latest few per agent are enough for the warning; older ones go.
     const mine = this.notices.filter((x) => x.agentId === n.agentId);
@@ -114,17 +126,13 @@ export class ModelAccessStore {
   /** The owner has set the agent's models since: the warnings have done their job. */
   clearNotices(agentId: string): void {
     if (!this.notices.some((n) => n.agentId === agentId)) return;
+    this.file?.assertWritable();
     this.notices = this.notices.filter((n) => n.agentId !== agentId);
     this.save();
   }
 
   private save(): void {
-    if (!this.filePath) return;
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    const body: Persisted = { version: 1, grants: this.grants, notices: this.notices };
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(body, null, 2));
-    renameSync(tmp, this.filePath);
+    this.file?.write({ version: 1, grants: this.grants, notices: this.notices });
   }
 }
 

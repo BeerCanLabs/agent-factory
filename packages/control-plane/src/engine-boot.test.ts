@@ -106,6 +106,52 @@ describe('R1 the state directory of a running control plane', () => {
   });
 });
 
+describe('R2 a start over damaged state files', () => {
+  it('R2 the factory starts, keeps every damaged file, reports each one and refuses changes to it; the ledger still verifies', async () => {
+    const root = tempDir();
+    try {
+      const a = await boot(root, { FACTORY_DATA_DIR: join(root, 'data') });
+      assert.equal(await a.listening, true, a.log());
+      assert.equal((await a.send('PUT', '/api/v1/agents/echo-agent/policy', { hosts: ['example.com'] })).status, 200);
+      await a.stop();
+      const data = join(root, 'data');
+      const written = (readdirSync(data, { recursive: true }) as string[]).filter((f) => f.endsWith('.json'));
+      // And the files a longer life writes, for every store the start opens.
+      const named = [
+        'channels/channels.json', 'console-dms.json', 'fleet-state.json', 'models/access.json', 'models/catalog.json', 'budgets.json', 'schedules.json', 'tour-seen.json',
+        'privacy-settings.json', 'spend-accounts.json', 'helper-wakes.json', 'registry/subagents/scout.json', 'approvals/x.json', 'identity-links/slack_U1.json',
+        'groups/team.json', 'addons/cache.json', 'mailboxes/x.json', 'systems/x.json', 'runs/r1.json',
+        ...['principals', 'grants', 'keys', 'speak-as', 'idp-config', 'setup', 'mcp-oauth', 'sessions', 'revocations'].flatMap((d) => [`auth/${d}/1.json`, `auth/${d}/current.json`]),
+      ];
+      const files = [...new Set([...written, ...named])].map((f) => join(data, f));
+      for (const f of files) (mkdirSync(join(f, '..'), { recursive: true }), rmSync(`${f}.prev`, { force: true }), writeFileSync(f, '{ damaged'));
+
+      // Who may do what cannot be read, so nobody may do anything: started, and closed.
+      const shut = await boot(root, { FACTORY_DATA_DIR: data });
+      assert.equal(await shut.listening, true, shut.log());
+      const refused = await shut.get('/api/v1/agents');
+      assert.ok([401, 403, 503].includes(refused.status), `${refused.status} ${JSON.stringify(refused.body)}`);
+      await shut.stop();
+      for (const f of files) assert.equal(readFileSync(f, 'utf8'), '{ damaged', `${f} is kept`);
+
+      // With the access files repaired, every other damaged record refuses only its own changes.
+      rmSync(join(data, 'auth'), { recursive: true });
+      const b = await boot(root, { FACTORY_DATA_DIR: data });
+      assert.equal(await b.listening, true, b.log());
+      for (const f of files.filter((x) => !x.startsWith(join(data, 'auth')))) assert.equal(readFileSync(f, 'utf8'), '{ damaged', `${f} is kept`);
+      assert.match(b.log(), /policies\/echo-agent\.json cannot be read/);
+      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
+      const put = await b.send('PUT', '/api/v1/agents/echo-agent/policy', { hosts: ['example.com'] });
+      assert.equal(put.status, 503, JSON.stringify(put.body));
+      assert.equal(put.body.error, 'state_file_damaged');
+      assert.equal(b.log().includes('{ damaged'), false, 'the log names the file, never its content');
+      await b.stop();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('LG3 limits survive a ledger recovery at start', () => {
   const llm = (l: FileLedger, usd: number) => l.append({ timestamp: new Date().toISOString(), agentId: 'echo-agent', type: 'llm', model: 'm', costUsd: usd });
   const budget = (dir: string) => (mkdirSync(join(dir, 'policies'), { recursive: true }), writeFileSync(join(dir, 'policies', 'echo-agent.json'), JSON.stringify({ budgetUsd: { perDay: 10, perMonth: 10 } })));

@@ -1,4 +1,5 @@
 import { isValidUserPrincipalId } from './principals.js';
+import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from './principals.js';
 
 /** A household member this client may open conversations as. */
@@ -534,6 +535,8 @@ export class SpeakAsGrantStore {
         data,
       });
     } catch (err) {
+      // R2: a refused change leaves what is served as it was.
+      if (err instanceof StateFileDamagedError) throw err;
       this.unhealthy = err;
       throw err;
     }

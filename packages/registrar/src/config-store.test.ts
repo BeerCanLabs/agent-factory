@@ -1,5 +1,5 @@
 // TSK-052 (§6.14 SK3, §6.13 R1): the deployment configuration store's backends and versioning.
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -163,7 +163,7 @@ describe('S3 configuration store with an injected reader (GAP-288)', () => {
     assert.ok(peak > 1, 'reads overlap');
   });
 
-  it('refuses a record whose body names another agent or version, and retries a failed list', async () => {
+  it('R2 a record whose body names another agent or version is reported and refuses changes to that agent, and a failed list is retried', async () => {
     let lists = 0;
     const flaky = new S3ConfigBackend('s3://factory-config/config', undefined, { retryDelayMs: 0 }, {
       listKeys: async () => {
@@ -178,7 +178,14 @@ describe('S3 configuration store with an injected reader (GAP-288)', () => {
       listKeys: async () => ['config/ada/1.json'],
       getText: async () => JSON.stringify(rec('bob', 1)),
     });
-    await assert.rejects(wrong.loadAll(), /names bob version 1/);
+    const errors = mock.method(console, 'error', () => {});
+    try {
+      assert.deepEqual(await wrong.loadAll(), []);
+      assert.match(String(errors.mock.calls[0].arguments[0]), /names bob version 1/);
+    } finally {
+      errors.mock.restore();
+    }
+    await assert.rejects(wrong.write(rec('ada', 2)), /changes are refused/);
   });
 
   it('a start reads from S3 only the versions whose ETag is new or changed, and keeps the cache in step with the listing', async () => {

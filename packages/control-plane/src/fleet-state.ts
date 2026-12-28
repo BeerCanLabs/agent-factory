@@ -20,8 +20,7 @@
  * by reading GitHub. The admin write is the trigger (and start-up finishes a cut-short fan-out): no timer.
  */
 import type http from 'node:http';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { randomUUID } from 'node:crypto';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 import { createRun, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
@@ -144,17 +143,20 @@ export function auditFleetStateLoad(state: FactoryState): void {
   state.ledger.append({ timestamp: now(), agentId: 'factory', type: 'action', action: 'FLEET_OPS_STATE_INVALID', actor: 'system:fleet-state-load', mcpName: `fleet-ops:invalid:${issue}->rolled-back` });
 }
 
-/** One small JSON document, written whole and renamed into place. In memory when no file is given. */
+/** One small JSON document (R2: a damaged one with no previous copy reads as not set, so paused). In memory when no file is given. */
 export class FleetStateStore {
   private current: FleetState | undefined;
-  constructor(private readonly file?: string) {
-    if (!file) return;
-    try {
-      const raw = JSON.parse(readFileSync(file, 'utf8')) as FleetState;
-      if (raw && typeof raw.status === 'string') this.current = normalized(raw);
-    } catch {
-      this.current = undefined;
-    }
+  private readonly file?: StateFile<FleetState>;
+  constructor(path?: string) {
+    if (!path) return;
+    this.file = new StateFile<FleetState>(path, {
+      parse: (raw) => {
+        if (typeof (raw as FleetState | null)?.status !== 'string') throw new Error('it has no status');
+        return raw as FleetState;
+      },
+    });
+    const raw = this.file.read();
+    if (raw) this.current = normalized(raw);
     if (this.current) cleanText(this.current);
     this.opsIssue = this.current ? checkedOps(this.current) : undefined;
   }
@@ -167,13 +169,8 @@ export class FleetStateStore {
   }
 
   set(next: FleetState): FleetState {
+    this.file?.write(next);
     this.current = structuredClone(next);
-    if (this.file) {
-      mkdirSync(dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.tmp`;
-      writeFileSync(tmp, JSON.stringify(this.current), 'utf8');
-      renameSync(tmp, this.file);
-    }
     return this.get();
   }
 }

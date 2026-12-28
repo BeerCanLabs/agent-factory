@@ -23,6 +23,7 @@ import {
   clientAddress,
 } from '@beercanlabs/factory-auth';
 import { consentCovers, mapOAuthScopeToKeyScopes, normalizeRequestedScopes, scopeViews } from './oauth-scopes.js';
+import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { actorIsAdmin, effectiveGrantsForActor, identify, json, readBody, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import { principalAuthMethod, requestAuthMethod, type AuthMethod } from './auth-method.js';
@@ -379,6 +380,8 @@ export class McpOAuthStore {
           return result;
         } catch (err) {
           last = err;
+          // R2: a refused change leaves what is served as it was.
+          if (err instanceof StateFileDamagedError) await this.reloadUnlocked();
           if (!isSnapshotConflict(err)) throw err;
         }
       }

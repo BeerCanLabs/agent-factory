@@ -24,6 +24,7 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
   /** Calls the provider has received, and what its answers wait for. */
   let received = 0;
   let answer: Promise<void> = Promise.resolve();
+  let fail = false;
   let child: ChildProcess;
   let port = 0;
   let dir = '';
@@ -56,6 +57,8 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
         received++;
         await answer;
         r.setHeader('content-type', 'application/json');
+        r.setHeader('x-factory-not-sent', '1'); // a provider's word on this is never passed on
+        if (fail) r.statusCode = 503;
         r.end(JSON.stringify({ model: 'm1', usage: { input_tokens: 10, output_tokens: 1 } }));
       });
     });
@@ -87,7 +90,7 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
     const token = await tokens.mint({ runId: `r${i % 4}`, agentId: 'a' });
     const t = Date.now();
     const r = await fetch(`http://127.0.0.1:${port}/anthropic/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-factory-run-token': token }, body: JSON.stringify({ model: 'm1', max_tokens: 5, messages: [] }) });
-    return { status: r.status, text: await r.text(), retryAfter: r.headers.get('retry-after'), ms: Date.now() - t };
+    return { status: r.status, text: await r.text(), retryAfter: r.headers.get('retry-after'), notSent: r.headers.get('x-factory-not-sent'), ms: Date.now() - t };
   };
   const llm = () => [...stored.values()].filter((r) => r.type === 'llm');
 
@@ -108,7 +111,8 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
     assert.deepEqual((await Promise.all(running)).map((r) => r.status), Array(20).fill(200), 'running calls finish');
     await sleep(100);
     const refused = await call();
-    assert.deepEqual([refused.status, refused.retryAfter], [503, '2'], 'new calls are refused');
+    assert.deepEqual([refused.status, refused.retryAfter, refused.notSent], [503, '2', '1'], 'new calls are refused, and say nothing was sent');
+    assert.equal(received, 20, 'and nothing was (RT3)');
     assert.equal(llm().length, 0);
     cp = controlPlane();
     await listen(cp, cpPort);
@@ -122,7 +126,17 @@ describe('E3 the running gatekeeper-egress through a control-plane outage', { co
     hang = true;
     const r = await call();
     assert.deepEqual([r.status, r.retryAfter, JSON.parse(r.text).error], [503, '2', 'control_plane_unavailable']);
+    assert.equal(r.notSent, '1');
     assert.ok(r.ms < 3500, `${r.ms} ms`);
     hang = false;
+  });
+
+  it('RT3 a call that reached the provider never says that nothing was sent, whatever the provider answers', async () => {
+    await sleep(1100);
+    assert.deepEqual([(await call()).status, (await call()).notSent], [200, null]);
+    fail = true;
+    const r = await call();
+    assert.deepEqual([r.status, r.notSent], [503, null]);
+    fail = false;
   });
 });

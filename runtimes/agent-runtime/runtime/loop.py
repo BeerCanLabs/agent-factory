@@ -28,12 +28,15 @@ from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases,
 from runtime.skills import DATA_CATEGORIES, Tool, load_skills, log_tool_error, protected_group_refusal, run_tool, tool_offered_in_group
 from runtime.handoff import HANDBACK_TOOL_NAME, handoff_agents_of, handoff_note, handoff_tools, handed_to_us
 from runtime.wake import wake_agents_of, wake_tools
+from runtime.helpers import helper_tools, helpers_of
 from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
 MAX_ROUNDS = 6
 # The OpenAI finish_reason the gatekeeper-egress reports when the model provider's safety filter blocked the answer.
 CONTENT_FILTER = "content_filter"
-MAX_USER_CHARS = 20000
+# The one limit on a turn's text, and the number the factory refuses above (`MAX_TURN_CHARS` in the control plane's
+# turn-limits.ts). A turn is delivered whole or refused with this limit; it is never cut.
+MAX_USER_CHARS = 200000
 # Helper/subagent run results store the model text under output.reply (sdlc-reviewer _reply_text).
 MAX_HELPER_REPLY_CHARS = 20000
 HELPER_REPLY_TRUNCATION = "\n… [truncated]"
@@ -182,23 +185,37 @@ def _has_words(payload: dict) -> bool:
     return any(isinstance(payload.get(k), str) and payload.get(k).strip() for k in ("message", "content", "raw_input"))
 
 
+class MessageTooLong(Exception):
+    """The turn's text is over MAX_USER_CHARS. The words are for the person or the run that sent it."""
+
+    def __init__(self, length: int):
+        super().__init__(f"message_too_long: the message is {length} characters; the limit is {MAX_USER_CHARS}")
+        self.reply = f"That message is too long for me: it is {length:,} characters and I can read at most {MAX_USER_CHARS:,}. Please send it in smaller parts."
+
+
+def whole(text: str) -> str:
+    if len(text) > MAX_USER_CHARS:
+        raise MessageTooLong(len(text))
+    return text
+
+
 def text_of(payload: dict) -> str:
     """The user text for this turn.
 
     A spawn_subagent run carries the parent's task in `prompt`. That field is the user
     message, and this never falls back to `wake` when a prompt is present. Ordinary
-    turns still use message / content / raw_input, then `wake`.
+    turns still use message / content / raw_input, then `wake`. Raises MessageTooLong over the limit.
     """
     if is_helper_payload(payload):
         prompt = payload.get("prompt")
         if isinstance(prompt, str) and prompt.strip():
-            return prompt[:MAX_USER_CHARS]
+            return whole(prompt)
         for key in ("message", "content", "raw_input"):
             val = payload.get(key)
             if isinstance(val, str) and val.strip():
-                return val[:MAX_USER_CHARS]
+                return whole(val)
         return ""
-    return str(payload.get("message") or payload.get("content") or payload.get("raw_input") or "wake")[:MAX_USER_CHARS]
+    return whole(str(payload.get("message") or payload.get("content") or payload.get("raw_input") or "wake"))
 
 
 def helper_system_soul(soul: str, payload: dict) -> str:
@@ -826,7 +843,12 @@ def run_background_task(factory: Factory, soul: str, mind: Mind, tools: dict[str
 def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payload: dict, max_rounds: int | None = None) -> str:
     who = who_of(payload)
     _adopt_aliases_for(factory, mind, who)
-    user_text = text_of(payload)
+    try:
+        user_text = text_of(payload)
+    except MessageTooLong as err:
+        if is_helper_payload(payload):
+            raise  # the run that started this helper reads the reason in the failed run
+        return err.reply
     owners = getattr(factory, "owners", None) or []
     memory_dir = getattr(factory, "memory_dir", None)
     gate = _group_privacy_gate(factory, mind, payload)
@@ -1025,7 +1047,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                         out = "error: arguments must be an object"
                     else:
                         q_raw = parsed.get("question")
-                        question = q_raw.strip()[:MAX_USER_CHARS] if isinstance(q_raw, str) and q_raw.strip() else user_text
+                        question = q_raw.strip() if isinstance(q_raw, str) and q_raw.strip() else user_text
                         out, entry = _handoff_protected_to_dm(factory, soul, mind, tools, payload, question, classifications)
                         turn_handoffs.append(entry)
                         if not isinstance(getattr(factory, "dm_handoffs", None), list):
@@ -1258,6 +1280,7 @@ def main(factory: Factory | None = None) -> int:
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
+    relayed += helper_tools(factory, helpers_of(config))
     relayed += handoff_tools(factory, handoff_agents_of(config))
     relayed += ops_tools(factory, delegated_ops_of(config))
     relayed += preferred_dm_tools(factory, mind.archetype)

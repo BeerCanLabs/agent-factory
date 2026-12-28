@@ -291,6 +291,12 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "gcs://${google_storage_bucket.state.name}/runs"
       }
       env {
+        # The bucket mounted at /data. A new instance reads the state files from it while the old one still serves, and after
+        # the handover reads again only what changed (LG1).
+        name  = "FACTORY_DATA_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}"
+      }
+      env {
         name  = "NODE_OPTIONS"
         value = "--max-old-space-size=${var.control_plane_max_old_space_mb}"
       }

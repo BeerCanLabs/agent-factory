@@ -8,9 +8,7 @@
  * Stored in the control-plane data directory (`privacy-settings.json`), never inside agent notebooks (§6.6 AM2, E9, S1, E3).
  */
 import http from 'node:http';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { payloadHash } from '@beercanlabs/factory-ledger';
+import { StateFile, payloadHash } from '@beercanlabs/factory-ledger';
 import {
   PRIVACY_DATA_CATEGORIES,
   explicitOwnerMatches,
@@ -72,24 +70,27 @@ function cloneSettings(s: AgentPrivacySettings | undefined): AgentPrivacySetting
   };
 }
 
-let tmpSeq = 0;
+type PrivacyDoc = { version: 1; agents: Record<string, unknown> };
 
 export class PrivacySettingsStore {
-  private readonly filePath?: string;
+  private readonly file?: StateFile<PrivacyDoc>;
   private readonly byAgent = new Map<string, AgentPrivacySettings>();
 
   constructor(filePath?: string) {
-    this.filePath = filePath;
-    if (this.filePath && existsSync(this.filePath)) {
-      this.load();
-    }
+    if (!filePath) return;
+    // R2: a damaged file with no previous copy means every source stays protected and nothing is shared.
+    this.file = new StateFile<PrivacyDoc>(filePath, {
+      parse: (raw) => {
+        const agents = (raw as PrivacyDoc | null)?.agents;
+        if (!agents || typeof agents !== 'object') throw new Error('it has no agents');
+        return raw as PrivacyDoc;
+      },
+    });
+    this.load(this.file.read()?.agents ?? {});
   }
 
-  private load(): void {
-    const raw = readFileSync(this.filePath!, 'utf8');
-    const parsed = JSON.parse(raw) as { agents?: Record<string, unknown> };
-    const entries = parsed?.agents && typeof parsed.agents === 'object' ? Object.entries(parsed.agents) : [];
-    for (const [agentId, val] of entries) {
+  private load(agents: Record<string, unknown>): void {
+    for (const [agentId, val] of Object.entries(agents)) {
       if (!val || typeof val !== 'object') continue;
       const obj = val as Record<string, unknown>;
       const unprotectedSources = Array.isArray(obj.unprotectedSources)
@@ -114,17 +115,22 @@ export class PrivacySettingsStore {
   }
 
   private save(): void {
-    if (!this.filePath) return;
-    mkdirSync(dirname(this.filePath), { recursive: true });
+    if (!this.file) return;
     const agents: Record<string, AgentPrivacySettings> = Object.create(null);
     for (const [id, val] of [...this.byAgent.entries()].sort(([a], [b]) => a.localeCompare(b))) {
       if (val.unprotectedSources.length || val.privilegedSharing.length) {
         agents[id] = val;
       }
     }
-    const tmp = `${this.filePath}.${process.pid}.${++tmpSeq}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, agents }, null, 2));
-    renameSync(tmp, this.filePath);
+    this.file.write({ version: 1, agents });
+  }
+
+  /** Holds and stores an agent's settings; throws, changing nothing, while the file is damaged. */
+  private keep(agentId: string, next: AgentPrivacySettings): void {
+    this.file?.assertWritable();
+    if (next.unprotectedSources.length || next.privilegedSharing.length) this.byAgent.set(agentId, next);
+    else this.byAgent.delete(agentId);
+    this.save();
   }
 
   get(agentId: string): AgentPrivacySettings {
@@ -132,15 +138,14 @@ export class PrivacySettingsStore {
   }
 
   purgeAgent(agentId: string): void {
-    if (this.byAgent.delete(agentId)) this.save();
+    if (this.byAgent.has(agentId)) this.keep(agentId, emptyPrivacySettings());
   }
 
   unprotectSource(agentId: string, source: string): boolean {
     const cur = this.get(agentId);
     if (cur.unprotectedSources.includes(source)) return false;
     cur.unprotectedSources = [...cur.unprotectedSources, source].sort();
-    this.byAgent.set(agentId, cur);
-    this.save();
+    this.keep(agentId, cur);
     return true;
   }
 
@@ -149,9 +154,7 @@ export class PrivacySettingsStore {
     const next = cur.unprotectedSources.filter((s) => s !== source);
     if (next.length === cur.unprotectedSources.length) return false;
     cur.unprotectedSources = next;
-    if (cur.unprotectedSources.length || cur.privilegedSharing.length) this.byAgent.set(agentId, cur);
-    else this.byAgent.delete(agentId);
-    this.save();
+    this.keep(agentId, cur);
     return true;
   }
 
@@ -166,8 +169,7 @@ export class PrivacySettingsStore {
       cur.privilegedSharing.push({ role, categories: [...new Set(categories)].sort() });
       cur.privilegedSharing.sort((a, b) => a.role.localeCompare(b.role));
     }
-    this.byAgent.set(agentId, cur);
-    this.save();
+    this.keep(agentId, cur);
     return true;
   }
 
@@ -184,9 +186,7 @@ export class PrivacySettingsStore {
       if (kept.length === 0) cur.privilegedSharing.splice(idx, 1);
       else cur.privilegedSharing[idx]!.categories = kept;
     }
-    if (cur.unprotectedSources.length || cur.privilegedSharing.length) this.byAgent.set(agentId, cur);
-    else this.byAgent.delete(agentId);
-    this.save();
+    this.keep(agentId, cur);
     return true;
   }
 }

@@ -65,6 +65,7 @@ import { clearCartridgeReleaseMetadata } from './updates.js';
 import { applyConfig, buildSkillsFor, runDeploy } from './apply.js';
 import { changeReason, configOf, ledgerVersion, ownersOf, parseOwners, recordConfig, removeConfig } from './config-store.js';
 import { ownerContactsFor, principalAliasesFor } from './owner-contacts.js';
+import { allowedSubagents } from './subagents.js';
 import { ownMindPrefix, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildSkill, type Run } from '@beercanlabs/factory-property-manager';
 import { runActivationSmoke } from './smoke.js';
 import { adoptContextForAgent, agentAuthorityActors, skillRegistry, activeDefaultSkills } from './skills.js';
@@ -171,6 +172,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
   const owners = ownerContactsFor(state, run.agentId);
   const principalAliases = principalAliasesFor(state, run.agentId, run);
   const wakeAgents = wakeAgentsOf(state, run.agentId);
+  const subagents = allowedSubagents(state, run.agentId).map((h) => h.id);
   const handoffAgents = handoffAgentsOf(state, run.agentId);
   const delegatedOps = delegatedOpsOf(state, run.agentId);
   const channels = channelsOf(state, run.agentId);
@@ -207,6 +209,8 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     // The agents this agent may wake on its own policy (never the global one): the runtime offers `wake_agent` only when
     // this is non-empty, and the wake route still refuses any other target.
     ...(wakeAgents.length ? { wakeAgents } : {}),
+    // The helpers this agent may start: the runtime offers `cancel_helper` only when this is non-empty.
+    ...(subagents.length ? { subagents } : {}),
     // E7-S8: the agents this agent may hand a conversation to on its own policy; the runtime offers `handoff_conversation` only when non-empty.
     ...(handoffAgents.length ? { handoffAgents } : {}),
     ...(delegatedOps.length ? { delegatedOps } : {}),

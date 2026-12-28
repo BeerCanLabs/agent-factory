@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { authorize, type Privilege } from '@beercanlabs/factory-bouncer';
 import { ZERO_BUDGET_LIMITS } from '@beercanlabs/factory-budget';
 import type { Principal } from '@beercanlabs/factory-auth';
@@ -51,32 +51,28 @@ const SECRET_PATTERNS: Array<[string, RegExp]> = [
   ['slack-token', /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/],
 ];
 
-type Store = { all: Map<string, Submission>; file?: string };
+type Store = { all: Map<string, Submission>; file?: StateFile<Submission[]> };
 const stores = new WeakMap<FactoryState, Store>();
 
 function store(state: FactoryState): Store {
   let s = stores.get(state);
   if (s) return s;
-  const file = state.registryDir ? join(dirname(state.registryDir), 'submissions', 'submissions.json') : undefined;
-  s = { all: new Map(), ...(file ? { file } : {}) };
-  if (file) {
-    try {
-      for (const sub of JSON.parse(readFileSync(file, 'utf8')) as Submission[]) s.all.set(sub.id, sub);
-    } catch {
-      // No file yet (or unreadable): start empty.
-    }
-  }
+  const file = state.registryDir
+    ? new StateFile<Submission[]>(join(dirname(state.registryDir), 'submissions', 'submissions.json'), {
+        parse: (raw) => {
+          if (!Array.isArray(raw)) throw new Error('not a list of submissions');
+          return raw as Submission[];
+        },
+      })
+    : undefined;
+  s = { all: new Map((file?.read() ?? []).map((sub) => [sub.id, sub])), ...(file ? { file } : {}) };
   stores.set(state, s);
   return s;
 }
 
 function save(state: FactoryState): void {
   const s = store(state);
-  if (!s.file) return;
-  mkdirSync(dirname(s.file), { recursive: true });
-  const tmp = `${s.file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify([...s.all.values()], null, 2));
-  renameSync(tmp, s.file);
+  s.file?.write([...s.all.values()]);
 }
 
 function ledger(state: FactoryState, sub: Submission, action: string, actor: string, route?: string): void {
@@ -174,6 +170,7 @@ export async function createSubmission(state: FactoryState, principal: Principal
   for (const f of stripped) delete raw[f];
   delete raw.actAs;
   delete raw.onBehalfOf;
+  store(state).file?.assertWritable();
   const content = kind === 'skill' ? { skillId: raw.skillId, version: raw.version } : raw;
   const sub: Submission = {
     id: `sub_${randomUUID()}`,
@@ -244,6 +241,7 @@ export async function handleSubmissions(state: FactoryState, req: http.IncomingM
   if (alloc && req.method === 'PUT') {
     const principal = await requirePrivilege(req, res, state, 'budget.allocate');
     if (!principal) return true;
+    store(state).file?.assertWritable();
     const sub = store(state).all.get(alloc[1]);
     if (!sub) {
       json(res, 404, { error: 'not_found' });
@@ -276,6 +274,7 @@ export async function handleSubmissions(state: FactoryState, req: http.IncomingM
   if (admitting && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'content.admit');
     if (!principal) return true;
+    store(state).file?.assertWritable();
     const sub = store(state).all.get(admitting[1]);
     if (!sub) {
       json(res, 404, { error: 'not_found' });

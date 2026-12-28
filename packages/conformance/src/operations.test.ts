@@ -382,6 +382,7 @@ describe('Operations Contract & Schema Conformance (GAP-249, CL11, TSK-336)', ()
       'handback_conversation',
       'check_agent_updates',
       'cancel_run',
+      'run_cancel_subagent_run',
       'admit_submission',
       'retire_agent',
       'reinstate_agent',

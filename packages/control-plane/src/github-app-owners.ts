@@ -10,8 +10,8 @@
  * Keys are minted, and webhooks verified, by the owner of the repo a call or delivery is for; an owner without its own
  * app keeps using the legacy app. Owner logins are compared case-insensitively and stored lower-case.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import type { FactoryState } from './app.js';
 
 /** A GitHub org or user login (GitHub logins never carry `_`, so `-` -> `_` in secret names cannot collide). */
@@ -21,20 +21,24 @@ export type AppRecord = { orgs: string[]; owners: Record<string, { type: OwnerTy
 
 // The record lives beside the registry, as the chosen-orgs file always has (not the Registrar's agent records).
 const appsDir = (s: FactoryState) => (s.registryDir ? join(s.registryDir, 'github-apps') : undefined);
-const recordPath = (s: FactoryState, agentId: string) => { const d = appsDir(s); return d ? join(d, `${agentId}.json`) : undefined; };
+const recordFile = (s: FactoryState, agentId: string, report?: (m: string) => void) => {
+  const d = appsDir(s);
+  if (!d) return undefined;
+  return new StateFile<Record<string, unknown>>(join(d, `${agentId}.json`), {
+    parse: (raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an app record');
+      return raw as Record<string, unknown>;
+    },
+    ...(report ? { report } : {}),
+  });
+};
+/** The record is read on every webhook and key request: the same damage is reported once. */
+const reported = new Set<string>();
 
 /** The agent's app record; empty lists when none was written. */
 export function readAppRecord(state: FactoryState, agentId: string): AppRecord {
-  const p = recordPath(state, agentId);
-  let v: Record<string, unknown> = {};
-  if (p) {
-    try {
-      const parsed = JSON.parse(readFileSync(p, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) v = parsed;
-    } catch {
-      /* no record yet */
-    }
-  }
+  // R2: a damaged record reads as its previous copy, and `writeAppRecord` refuses to replace it.
+  const v = recordFile(state, agentId, (m) => { if (!reported.has(m)) (reported.add(m), console.error(m)); })?.read() ?? {};
   const orgs = Array.isArray(v.orgs) ? v.orgs.filter((o): o is string => typeof o === 'string' && OWNER.test(o)) : [];
   const owners: AppRecord['owners'] = {};
   if (v.owners && typeof v.owners === 'object' && !Array.isArray(v.owners)) {
@@ -49,11 +53,10 @@ export function readAppRecord(state: FactoryState, agentId: string): AppRecord {
 
 /** Writes the record (read-modify-write by the caller). Returns false when the factory has no registry dir. */
 export function writeAppRecord(state: FactoryState, agentId: string, rec: AppRecord): boolean {
-  const d = appsDir(state);
-  if (!d) return false;
-  const p = join(d, `${agentId}.json`);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(p, JSON.stringify(rec, null, 2));
+  const file = recordFile(state, agentId, () => undefined);
+  if (!file) return false;
+  file.read();
+  file.write(rec);
   return true;
 }
 

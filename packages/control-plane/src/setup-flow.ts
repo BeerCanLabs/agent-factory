@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { clientAddress } from '@beercanlabs/factory-auth';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { MemoryDocBackend, isDamagedDocument, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, type FactoryState } from './app.js';
 import { validateIdpConfig, type IdpConfigDoc, type IdpKind, type IdpProvider } from './idp-config.js';
 import { writableProvider } from '@beercanlabs/factory-secrets-bind';
@@ -71,7 +71,13 @@ export class SetupStore {
 
   static async open(backend: VersionedDocBackend<SetupDoc> = new MemoryDocBackend()): Promise<SetupStore> {
     const s = new SetupStore(backend);
-    const snap = await backend.loadLatest();
+    // R2: damaged beyond its previous copy, it reads as finished: never as a factory nobody has claimed yet.
+    const snap = await backend.loadLatest().catch((err) => {
+      if (!isDamagedDocument(err)) throw err;
+      console.error(`[state] the setup record cannot be read (${(err as Error).message}); setup stays locked until it is repaired`);
+      s.doc = { phase: 'locked' };
+      return undefined;
+    });
     if (snap?.data && typeof snap.data === 'object' && ['unconfigured', 'claimed', 'verifying', 'locked'].includes(snap.data.phase)) {
       s.doc = structuredClone(snap.data);
       s.version = snap.version;

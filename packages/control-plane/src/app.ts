@@ -30,7 +30,7 @@ import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer, resol
 import { installOfferedUpdate } from './updates-install.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import { canonicalJson, LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { canonicalJson, LedgerFencedError, LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
 import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
@@ -128,7 +128,7 @@ import { decidePendingAction, listPendingActions } from './delegated-actions.js'
 import { handleAgentBuilder } from './agent-builder.js';
 import { handleSkillBuilder } from './skill-builder.js';
 import { handleSetupAction } from './setup-action.js';
-import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
+import { allowedSubagents, budgetHolder, cancelHelperRun, handleSubagents, ownHelperRun, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { handleAddons, type AddonRecord } from './addons.js';
 import { handleUndeclaredActions } from './undeclared-actions.js';
 import { actionGrantsForRun, approveNewSystems, declaredActions, hasActionGrants, handleActionGrants, pruneActionGrants } from './action-grants.js';
@@ -156,6 +156,7 @@ import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
+import { MAX_TURN_BODY, turnTooLong } from './turn-limits.js';
 import { activeHandoffFor, clearHoldsForHolder, handleConversationHandoff, operatorHandback, routeToHolder } from './conversation-handoff.js';
 import { consoleReaderAliases, consoleSendCause, consoleFeedCause, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
 import { handleRunDm } from './dm-surfaces.js';
@@ -219,6 +220,7 @@ import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetO
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
+import { wakeKeyOf, wakeOnce } from './wake-key.js';
 import { heldApprovalView, isAnotherPerson, listedRun, mayListRunError, openedRun, openRunContent, shownRun, type StoredRun } from './run-view.js';
 import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
@@ -304,6 +306,8 @@ export type FactoryState = {
    * #605: the private probe listener was configured at startup. Health reports this boolean and never the port.
    */
   privateHealthProbe?: boolean;
+  /** LG1: false once another instance is the writer; every request is then refused with 503. */
+  mayServe?: () => boolean;
   /** S12 / D-4: server-backed browser sessions. Durable when the process opened a document backend. */
   sessions?: SessionStore;
   /** Slice 3: revoked session ids, refresh-family ids, legacy anchor ids and access-token jtis. */
@@ -681,7 +685,7 @@ function readBodyBytes(req: http.IncomingMessage, limit = MAX_BODY): Promise<Buf
       chunks.push(c);
       received += c.length;
       if (received > limit) {
-        reject(Object.assign(new Error('payload too large'), { status: 413 }));
+        reject(Object.assign(new Error(`payload too large (the limit is ${limit} bytes)`), { status: 413 }));
         req.destroy();
       }
     });
@@ -694,8 +698,8 @@ export function readBody(req: http.IncomingMessage, limit = MAX_BODY): Promise<s
   return readBodyBytes(req, limit).then((b) => b.toString('utf8'));
 }
 
-export async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-  const raw = await readBody(req);
+export async function readJson(req: http.IncomingMessage, limit = MAX_BODY): Promise<Record<string, unknown>> {
+  const raw = await readBody(req, limit);
   if (!raw.trim()) return {};
   const parsed = JSON.parse(raw) as unknown;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('body must be a JSON object');
@@ -3260,6 +3264,13 @@ export async function handleRunMcp(state: FactoryState, payload: Record<string, 
         inputSchema: { type: 'object', properties: { subagent: { type: 'string' }, model: { type: 'string' }, prompt: { type: 'string' } }, required: ['subagent', 'model', 'prompt'] },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
+      {
+        name: 'cancel_subagent_run',
+        title: 'Cancel Subagent Run',
+        description: 'Stop a helper run this run started (or, in a helper-run-ended wake, a sibling of the helper that ended), so it stops spending. Returns its state; one that already ended is left as it ended. The factory still wakes this agent once for the ended helper.',
+        inputSchema: { type: 'object', properties: { helperRunId: { type: 'string' } }, required: ['helperRunId'] },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      },
     ];
     if (isOpsAgent(state, run.agentId)) {
       tools.push({
@@ -3341,8 +3352,9 @@ export async function handleRunMcp(state: FactoryState, payload: Record<string, 
         },
       }, state.secretValues);
     }
-    if (params.name === 'spawn_subagent') {
-      const out = await spawnSubagent(state, run, (params.arguments ?? {}) as Record<string, unknown>);
+    if (params.name === 'spawn_subagent' || params.name === 'cancel_subagent_run') {
+      const args = (params.arguments ?? {}) as Record<string, unknown>;
+      const out = params.name === 'spawn_subagent' ? await spawnSubagent(state, run, args) : await cancelHelperRun(state, run, typeof args.helperRunId === 'string' ? args.helperRunId : '');
       const body = { status: out.status, ...out.body };
       return redactMcpResponse({
         jsonrpc: '2.0',
@@ -4247,11 +4259,14 @@ export async function dispatchControlPlaneHttp(state: FactoryState, req: http.In
     json(res, 404, { error: 'not found' });
     return;
   }
+  const elsewhere = () => json(res, 503, { error: 'not_the_writer', message: 'another instance of the control plane is serving now; try again' });
+  if (state.mayServe && !state.mayServe()) return elsewhere();
   try {
     if (await forwardIngressHook(state.gatekeeperIngressUrl, req, res)) return;
     await route(state, req, res);
   } catch (err) {
     const status = (err as { status?: number }).status ?? 400;
+    if (err instanceof LedgerFencedError && !res.headersSent) return elsewhere();
     // R2: a change to a damaged state file is refused. The path stays in the log.
     if (err instanceof StateFileDamagedError && !res.headersSent) {
       console.error(`[control-plane] ${err.message}`);
@@ -4997,7 +5012,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (runSpawn && req.method === 'POST') {
     const run = await authenticateRun(req, res, state, runSpawn[1]);
     if (!run) return;
-    const body = await readJson(req);
+    const body = await readJson(req, MAX_TURN_BODY);
     const out = await spawnSubagent(state, run, body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {});
     json(res, out.status, out.body);
     return;
@@ -5010,16 +5025,21 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (runHelper && req.method === 'GET') {
     const run = await authenticateRun(req, res, state, runHelper[1]);
     if (!run) return;
-    const helper = state.runs.get(decodeURIComponent(runHelper[2]));
+    const helper = ownHelperRun(state, run, decodeURIComponent(runHelper[2]));
     // An unknown id and another run's helper look the same: no existence oracle.
-    const wake = run.trigger === 'helper-run-ended' ? (run.input as { event?: { parentRunId?: unknown } } | undefined)?.event : undefined;
-    const mine =
-      helper &&
-      helper.parentRunId &&
-      (helper.parentRunId === run.runId || (wake !== undefined && helper.parentAgentId === run.agentId && wake.parentRunId === helper.parentRunId));
-    if (!helper || !mine) return json(res, 403, { error: 'not_your_helper_run' });
+    if (!helper) return json(res, 403, { error: 'not_your_helper_run' });
     const { runId, agentId, state: runState, result, error, startedAt, updatedAt } = helper;
     json(res, 200, { runId, agentId, state: runState, ...(result !== undefined ? { result } : {}), ...(error ? { error } : {}), ...(startedAt ? { startedAt } : {}), updatedAt });
+    return;
+  }
+
+  // GAP-544: the same run stops a helper run it may read.
+  const runHelperCancel = path.match(/^\/api\/v1\/runs\/([^/]+)\/subagents\/runs\/([^/]+)\/cancel$/);
+  if (runHelperCancel && req.method === 'POST') {
+    const run = await authenticateRun(req, res, state, runHelperCancel[1]);
+    if (!run) return;
+    const out = await cancelHelperRun(state, run, decodeURIComponent(runHelperCancel[2]));
+    json(res, out.status, out.body);
     return;
   }
 
@@ -5037,7 +5057,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       state.ledger.append({ timestamp: new Date().toISOString(), agentId: target, type: 'action', action: 'RUN_WAKE_REFUSED', actor });
       return json(res, 403, { error: 'wake_not_allowed', message: `${run.agentId} may not wake ${target}` });
     }
-    const body = await readJson(req);
+    const body = await readJson(req, MAX_TURN_BODY);
+    const tooLong = turnTooLong(body.input);
+    if (tooLong) return json(res, 413, tooLong);
     const badModel = badRunModel(body.model);
     if (badModel) return json(res, 400, { error: badModel });
     // GAP-261: the plan this work is charged to, named by the waking run or inherited from it.
@@ -5249,7 +5271,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         return;
       }
       let resolved = false;
-      const waiter = (msg: MailboxMessage) => {
+      const waiter = (msg: MailboxMessage | null) => {
         if (resolved) return;
         resolved = true;
         clearTimeout(timer);
@@ -5373,7 +5395,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (runCreate && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'agents.wake', { agentId: runCreate[1] });
     if (!principal) return;
-    const body = await readJson(req);
+    const wakeKey = runCreate[2] === 'wake' ? idempotencyKeyOf(req) : undefined;
+    if (wakeKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
+    const body = await readJson(req, MAX_TURN_BODY);
+    const tooLong = turnTooLong(body.input);
+    if (tooLong) return json(res, 413, tooLong);
     if (body.callbackUrl !== undefined && typeof body.callbackUrl !== 'string') {
       json(res, 400, { error: 'callbackUrl must be a string' });
       return;
@@ -5490,7 +5516,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // Wake and ingress turns keep the caller inside the stored input. Other runs record it on the run
     // so GET /runs/:id/input can deliver it without changing the stored input shape.
     const embedCallerInInput = !isMcpCall && Boolean(caller && (requestedBy || runCreate[2] === 'wake'));
-    const out = await createRun(state, runCreate[1], {
+    const key = wakeKey ? wakeKeyOf(wakeKey, { actor: principal.actor, caller, requestedBy }, body) : undefined;
+    const start = () => createRun(state, runCreate[1], {
       actor: principal.actor,
       trigger: isMcpCall ? 'mcp' : (runCreate[2] === 'wake' ? 'manual' : 'api'),
       input,
@@ -5502,11 +5529,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // RT9: the first message of a conversation. The ones after it find this run by the same name.
       ...(from && isIngress ? { conversation: turnConversation(input, caller?.actor ?? principal.actor) } : {}),
       factoryTurn: true,
+      ...(key ? { wakeKey: key } : {}),
     });
-    if (caller) {
+    const out: { status: number; body: unknown; repeated?: boolean } = key ? await wakeOnce(state, runCreate[1], key, start) : await start();
+    if (caller && !out.repeated) {
       attachCallerToRunResult(state, out, caller);
     }
-    json(res, out.status, out.body);
+    json(res, out.status, out.status < 300 ? shownRun(out.body as Run) : out.body);
     return;
   }
 
@@ -5685,7 +5714,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 402, { error: 'budget_exceeded', window: refused });
       return;
     }
-    const rawBody = (await readJson(req)) as Record<string, unknown>;
+    const rawBody = (await readJson(req, MAX_TURN_BODY)) as Record<string, unknown>;
+    const tooLong = turnTooLong(rawBody.input !== undefined ? rawBody.input : rawBody);
+    if (tooLong) return json(res, 413, tooLong);
     const isIngress = authorize({ principal, privilege: 'runs.attest-requester' }).allowed;
     let requestedBy: { provider: string; id: string } | undefined;
     if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)) {
@@ -7411,7 +7442,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
 
     let payload: Record<string, unknown>;
     try {
-      const raw = await readBody(req);
+      const raw = await readBody(req, MAX_TURN_BODY);
       if (!raw.trim()) {
         json(res, 200, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty body' } });
         return;
