@@ -45,6 +45,8 @@ export type LedgerEvent = {
   /** E1.5 (#296): a helper run's parent run and agent, stamped by the control plane from the run record. */
   parentRunId?: string;
   parentAgentId?: string;
+  /** RT9: the team the run is for, stamped by the control plane from the run record. */
+  teamId?: string;
   /** Egress destination of a tunnelled or proxied connection (hostname only) — E3. */
   host?: string;
   port?: number;
@@ -176,6 +178,7 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'requestedModel',
   'parentRunId',
   'parentAgentId',
+  'teamId',
   'upstreamModel',
   'models',
   'replySha256',
@@ -442,6 +445,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.tightening === 'boolean') event.tightening = raw.tightening;
   if (ident(raw.parentRunId)) event.parentRunId = raw.parentRunId;
   if (ident(raw.parentAgentId)) event.parentAgentId = raw.parentAgentId;
+  if (ident(raw.teamId)) event.teamId = raw.teamId;
   // Only well-formed values: these fields must never become a channel for arbitrary text.
   if (typeof raw.host === 'string' && /^[a-z0-9.-]{1,253}$/i.test(raw.host)) event.host = raw.host.toLowerCase();
   if (typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536) event.port = raw.port;

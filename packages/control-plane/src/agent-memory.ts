@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openMind } from '@beercanlabs/factory-hydrate';
-import { activeRun, effectiveMindPrefix } from '@beercanlabs/factory-property-manager';
+import { effectiveMindPrefix, liveRuns } from '@beercanlabs/factory-property-manager';
 import { canReadSettings, settingsOf } from './agent-settings.js';
 import { findAgentRecord, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 
@@ -71,6 +71,9 @@ export async function handleAgentMemory(
   return false;
 }
 
+/** The live run that holds the agent's own notebook. RT9: a team's run holds that team's, not this one. */
+const holderOf = (state: FactoryState, agentId: string) => liveRuns(state, agentId).find((r) => !r.teamId);
+
 async function handleAppend(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -92,7 +95,7 @@ async function handleAppend(
     json(res, 400, { error: 'invalid_memory_turns', message: parsed.error });
     return;
   }
-  const live = activeRun(state, agentId);
+  const live = holderOf(state, agentId);
   if (live) {
     res.setHeader('Retry-After', '15');
     json(res, 409, {
@@ -112,7 +115,7 @@ async function handleAppend(
           const mind = await openMind(state.mind!.store, prefix, dest, { runId: 'memory-append', dropOnConflict: true });
           const written = appendTurns(join(dest, NOTEBOOK_FILE), parsed.value);
           // A run that began meanwhile has read the notebook as it was: saving now would set that run's own saves aside.
-          if (activeRun(state, agentId)) throw new NotebookBusyError();
+          if (holderOf(state, agentId)) throw new NotebookBusyError();
           if ((await mind.save()) !== 'conflict') return written;
           if (attempt >= APPEND_TRIES) throw new NotebookBusyError();
         } finally {
@@ -159,7 +162,7 @@ async function handleSummary(
   const turnsLimit = boundedInt(url.searchParams.get('turns'), 20, 1, MAX_TURNS_PER_SESSION);
   const settings = settingsOf(state, agentId);
   const seesSoul = canReadSettings(state, principal, agentId);
-  const live = activeRun(state, agentId);
+  const live = holderOf(state, agentId);
   const prefix = mindPrefixOf(state, agentId);
   try {
     const recentSessions = await withMindLock(state, prefix, async () => {

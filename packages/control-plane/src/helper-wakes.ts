@@ -160,6 +160,10 @@ export async function wakeParentOfHelper(state: FactoryState, helper: Run, recov
       const out = await createRun(state, parentAgentId, {
         actor: 'factory:helper-run-ended',
         trigger: HELPER_RUN_ENDED,
+        // RT9: the helper worked for its parent's team, and so does the run that hears about it.
+        ...(helper.teamId ? { teamId: helper.teamId } : {}),
+        // And in its parent's turn, not beside it, while the parent is still at work.
+        ...(state.runs.get(parentRunId)?.lane ? { lane: state.runs.get(parentRunId)!.lane } : {}),
         input: { event: { type: HELPER_RUN_ENDED, parentRunId, helperRunId: helper.runId, subagent, state: helper.state } },
       });
       if (out.status < 300) runId = (out.body as Run).runId;

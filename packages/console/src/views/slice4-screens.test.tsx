@@ -147,7 +147,7 @@ describe('decision 2: old links and menu ids open the new place', () => {
 
 describe('decision 2: People and Security tabs', () => {
   it('People has People, Roles and Chat accounts; Chat accounts is an admin tab', () => {
-    assert.deepEqual(peopleTabsFor(true).map((t) => t.label), ['People', 'Roles', 'Chat accounts']);
+    assert.deepEqual(peopleTabsFor(true).map((t) => t.label), ['People', 'Roles', 'Teams', 'Chat accounts']);
     assert.deepEqual(peopleTabsFor(false).map((t) => t.label), ['People', 'Roles']);
     const html = asRole(adminWhoami, <PeopleScreen isAdmin onSelectTab={noop} />);
     assert.match(html, /<h1[^>]*>People<\/h1>/);

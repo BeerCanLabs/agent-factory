@@ -125,6 +125,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
     role: 'Compute and state lifecycle management, wake-from-zero, warm-down, turn mailbox delivery (L1–L6), and container runtime state hydration (The Safe, §6.6)',
     hostedIn: ['packages/control-plane', 'packages/property-manager', 'packages/hydrate'],
     owns: [
+      'packages/control-plane/src/capacity.ts',
       'packages/control-plane/src/app.ts',
       'packages/control-plane/src/apply.ts',
       'packages/control-plane/src/ready-containers.ts',
@@ -262,6 +263,8 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/updates.ts',
       'packages/control-plane/src/updates-install.ts',
       'packages/control-plane/src/group-routes.ts',
+      'packages/control-plane/src/team-routes.ts',
+      'packages/control-plane/src/teams.ts',
       'packages/control-plane/src/skill-models.ts',
       'packages/control-plane/src/fleet-state.ts',
     ],

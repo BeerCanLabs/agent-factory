@@ -49,6 +49,9 @@ export type AgentCategory = 'user' | 'builtin';
 export interface AgentRecord {
   id: string;
   name: string;
+  /** RT9: the teams it works for, and its jobs by team. */
+  teams?: string[];
+  jobs?: Array<{ teamId: string | null; running: number; waiting: number }>;
   role?: string;
   kind?: 'personal' | 'team';
   accountableLead?: string;
@@ -217,7 +220,7 @@ export interface TriageIncident {
   timestamp: string;
   agentId: string;
   severity: 'CRITICAL' | 'ERROR' | 'WARNING';
-  category: 'OOM' | 'SECRET_MISSING' | 'TIMEOUT' | 'LLM_ERROR' | 'CRASH_LOOP';
+  category: 'OOM' | 'SECRET_MISSING' | 'TIMEOUT' | 'LLM_ERROR' | 'CRASH_LOOP' | 'CAPACITY';
   message: string;
   stackTrace?: string;
 }
@@ -285,8 +288,24 @@ export interface OutstandingCredentials {
 }
 
 /** An agent's policy: what the company grants it (E7). Set only by an admin, in the factory. */
+/** RT9: a team, as an admin keeps it. */
+export interface Team {
+  id: string;
+  name: string;
+  members: string[];
+  channels: string[];
+  agents: string[];
+}
+export interface TeamCapacity {
+  running: number;
+  waiting: number;
+  accountLimit?: number;
+  warnings: Array<{ kind: string; at: string; provider?: string; message: string }>;
+}
+
 export interface AgentPolicy {
   routes: string[];
+  teams?: string[];
   models?: string[];
   hosts?: string[];
   tools?: Record<string, unknown>;

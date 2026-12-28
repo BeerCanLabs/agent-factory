@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { boxKey } from './lanes.js';
 
 export type StoredMessage = {
   id: string;
@@ -17,12 +18,13 @@ export type StoredMessage = {
   tries?: number;
 };
 /** `seen`: ids of the latest messages accepted, so one the ingress sends again after a restart is still taken once. */
-export type StoredMailbox = { agentId: string; messages: StoredMessage[]; seen: string[] };
+export type StoredMailbox = { agentId: string; /** RT9: the lane and team, for an agent that runs jobs side by side. */ lane?: string; teamId?: string; messages: StoredMessage[]; seen: string[] };
 
 export type MailboxStore = {
   load(): StoredMailbox[];
   save(box: StoredMailbox): void;
-  remove(agentId: string): void;
+  /** `key`: the agent's id, or `boxKey` of one lane. */
+  remove(key: string): void;
 };
 
 export class FileMailboxStore implements MailboxStore {
@@ -31,8 +33,8 @@ export class FileMailboxStore implements MailboxStore {
   }
 
   /** An agent id is not a file name: it may hold any character. */
-  private path(agentId: string): string {
-    return join(this.dir, `${createHash('sha256').update(agentId).digest('hex').slice(0, 32)}.json`);
+  private path(key: string): string {
+    return join(this.dir, `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.json`);
   }
 
   load(): StoredMailbox[] {
@@ -51,13 +53,13 @@ export class FileMailboxStore implements MailboxStore {
   }
 
   save(box: StoredMailbox): void {
-    const path = this.path(box.agentId);
+    const path = this.path(boxKey(box));
     const tmp = `${path}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(box), { mode: 0o600 });
     renameSync(tmp, path);
   }
 
-  remove(agentId: string): void {
-    rmSync(this.path(agentId), { force: true });
+  remove(key: string): void {
+    rmSync(this.path(key), { force: true });
   }
 }

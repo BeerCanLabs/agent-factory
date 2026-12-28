@@ -214,6 +214,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "MEMORY_STORE_DIR", value = "/tmp/mind" },
         { name = "MEMORY_EPHEMERAL_DIR", value = "/tmp/ephemeral" },
         { name = "FACTORY_IDLE_MS", value = "3600000" },
+        # RT9: only for the warning an admin gets before the account runs out of room. 0: no warning ahead.
+        { name = "FACTORY_CLOUD_TASK_LIMIT", value = tostring(var.cloud_task_limit) },
         ], local.addon_control_plane_env, local.control_plane_outbound_proxy_env, var.shared_runtime_image == "" ? [] : [
         # RT1, CF6: the pinned shared runtime new agents run on. Unset, POST /api/v1/agents answers 503.
         { name = "FACTORY_RUNTIME_IMAGE", value = var.shared_runtime_image },

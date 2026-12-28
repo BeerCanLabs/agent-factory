@@ -718,6 +718,7 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   tools: jsonSchema.object({}, { description: 'Tool permission rules' }),
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
+  teams: jsonSchema.array(jsonSchema.string(), { description: 'Teams the agent serves. Its jobs for a team use only that team\'s memory and run at the same time' }),
   handoffAgents: jsonSchema.array(jsonSchema.string(), { description: 'Agent IDs this agent may hand a conversation to' }),
   delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
@@ -821,7 +822,29 @@ const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   triggers: webhookTriggersSchema,
 }, { required: ['id'] });
 
+/** RT9: beside `input`, never inside it. */
+const TEAM_ID_FIELD = jsonSchema.string({ description: 'The team this is for. The agent must serve it and the caller must be allowed to act for it; left out, the factory uses the caller\'s team when exactly one fits' });
+
+const TeamBodyFields = {
+  name: jsonSchema.string({ description: 'Team name (1-100 characters)' }),
+  members: jsonSchema.array(jsonSchema.string(), { description: 'Who may act for the team: user:<id>, service:<id>, agent:<id> or group:<id>. A service or agent must be listed by name' }),
+  channels: jsonSchema.array(jsonSchema.string(), { description: 'Chat channels that belong to the team: discord:<channel id> or buzz:<room id>' }),
+};
+const TeamCreateBodySchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id (1-63 lowercase letters, digits, hyphens). It names the team\'s memory and is never used again' }), ...TeamBodyFields }, { required: ['id', 'name'] });
+const TeamUpdateBodySchema: JsonSchemaObject = jsonSchema.object(TeamBodyFields);
+const TeamRecordSchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id' }), ...TeamBodyFields, agents: jsonSchema.array(jsonSchema.string(), { description: 'Agents that serve the team' }) });
+const TeamResponseSchema: JsonSchemaObject = jsonSchema.object({ team: TeamRecordSchema });
+const TeamsResponseSchema: JsonSchemaObject = jsonSchema.object({ teams: jsonSchema.array(TeamRecordSchema, { description: 'Teams, by id' }),
+  capacity: jsonSchema.object({
+    running: jsonSchema.number({ description: 'Jobs running now, of every agent' }),
+    waiting: jsonSchema.number({ description: 'Jobs waiting for an earlier one' }),
+    accountLimit: jsonSchema.number({ description: 'How many tasks the cloud account may run at once, when set' }),
+    warnings: jsonSchema.array(jsonSchema.object({ kind: jsonSchema.string(), at: jsonSchema.string(), provider: jsonSchema.string(), message: jsonSchema.string() }), { description: 'Warnings of the last day that a limit of the cloud account or a model provider is close' }),
+  }),
+});
+
 const ScheduleCreateBodySchema: JsonSchemaObject = jsonSchema.object({
+  teamId: TEAM_ID_FIELD,
   id: jsonSchema.string({ description: 'Optional schedule identifier (sched-<uuid>)' }),
   cron: jsonSchema.string({ description: 'Standard 5-field cron expression' }),
   prompt: jsonSchema.string({ description: 'Task prompt executed at scheduled times' }),
@@ -837,6 +860,7 @@ const ScheduleCreateBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['cron', 'prompt'] });
 
 const ScheduleUpdateBodySchema: JsonSchemaObject = jsonSchema.object({
+  teamId: TEAM_ID_FIELD,
   cron: jsonSchema.string({ description: 'Standard 5-field cron expression' }),
   prompt: jsonSchema.string({ description: 'Task prompt executed at scheduled times' }),
   name: jsonSchema.string({ description: 'Human-readable schedule name' }),
@@ -1071,6 +1095,7 @@ const ConversationTurnBodySchema: JsonSchemaObject = jsonSchema.object({
   input: jsonSchema.object({}, { description: 'Input payload or structured turn content' }),
   message: jsonSchema.string({ description: 'Text message from user to agent' }),
   prompt: jsonSchema.string({ description: 'Prompt or instructions for agent' }),
+  teamId: TEAM_ID_FIELD,
   waitSeconds: jsonSchema.number({ description: 'Optional seconds to wait/poll for reply (0..25)', minimum: 0, maximum: 25 }),
   speaker: jsonSchema.string({ description: "Enrolled person speaking: a user:<id> or an enrolled alias (e.g. 'dale')" }),
   asUser: jsonSchema.string({ description: 'Alias of speaker (same as speaker)' }),
@@ -1147,10 +1172,12 @@ const ConversationRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
   conversation: jsonSchema.string({ description: 'Conversation ID when querying turns' }),
   limit: jsonSchema.integer({ description: 'Max items to return (1-20)', minimum: 1, maximum: 20 }),
   subject: jsonSchema.string({ description: 'Principal actor filter' }),
+  teamId: TEAM_ID_FIELD,
 }, { required: ['op'] });
 
 const RunStartBodySchema: JsonSchemaObject = jsonSchema.object({
   input: jsonSchema.object({}, { description: 'Initial input payload for container run' }),
+  teamId: TEAM_ID_FIELD,
   model: jsonSchema.string({ description: 'AI model override for this run' }),
   callbackUrl: jsonSchema.string({ description: 'Webhook callback URL on run completion' }),
   requestedBy: jsonSchema.object({
@@ -1161,6 +1188,7 @@ const RunStartBodySchema: JsonSchemaObject = jsonSchema.object({
 
 const RunWakeBodySchema: JsonSchemaObject = jsonSchema.object({
   input: jsonSchema.object({}, { description: 'Input payload to deliver on agent wake' }),
+  teamId: TEAM_ID_FIELD,
   model: jsonSchema.string({ description: 'AI model override' }),
 });
 
@@ -1211,6 +1239,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   tools: jsonSchema.object({}, { description: 'Tool permission rules' }),
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
+  teams: jsonSchema.array(jsonSchema.string(), { description: 'Teams the agent serves. Its jobs for a team use only that team\'s memory and run at the same time' }),
   handoffAgents: jsonSchema.array(jsonSchema.string(), { description: 'Agent IDs this agent may hand a conversation to' }),
   delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
@@ -7055,6 +7084,73 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     description: "Remove group member by path",
     staff: "bouncer",
     mcpExposure: "internal",
+    privilege: "groups.manage",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_teams",
+    method: "GET",
+    pattern: "/api/v1/teams",
+    summary: "List teams",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "list_teams",
+    privilege: "groups.manage",
+    responseSchema: TeamsResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "create_team",
+    method: "POST",
+    pattern: "/api/v1/teams",
+    summary: "Create a team",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "create_team",
+    privilege: "groups.manage",
+    requestBodySchema: TeamCreateBodySchema,
+    responseSchema: TeamResponseSchema,
+    statusCodes: [201],
+  },
+  {
+    operationId: "get_team",
+    method: "GET",
+    pattern: "/api/v1/teams/:id",
+    summary: "Get a team",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "get_team",
+    privilege: "groups.manage",
+    responseSchema: TeamResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "update_team",
+    method: "PUT",
+    pattern: "/api/v1/teams/:id",
+    summary: "Change a team",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "update_team",
+    privilege: "groups.manage",
+    requestBodySchema: TeamUpdateBodySchema,
+    responseSchema: TeamResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "delete_team",
+    method: "DELETE",
+    pattern: "/api/v1/teams/:id",
+    summary: "Delete a team",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "delete_team",
     privilege: "groups.manage",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],

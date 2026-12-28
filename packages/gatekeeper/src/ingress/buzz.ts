@@ -21,7 +21,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import type { AgentActivity, Presence } from './index.js';
 import type { WakePath } from './wake.js';
-import { UnauthorizedCallerError, WakeRefusedError, unauthorizedCallerText, NotStartedError, notStartedText, wakeRefusedText, wakeRequester } from './wake.js';
+import { UnauthorizedCallerError, WakeRefusedError, unauthorizedCallerText, NotStartedError, notStartedText, TeamRefusedError, teamRefusedText, wakeRefusedText, wakeRequester } from './wake.js';
 import {
   TYPING_MIN_GAP_MS,
   applyActivityToStats,
@@ -1491,6 +1491,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       if (trackHumanStatus) {
         if (err instanceof WakeRefusedError) {
           await refuseBuzzTurn(ctx.agentId, ctx.groupId, threadTags, wakeRefusedText(agentLabel(ctx.agentId), err.window, err.kind));
+        } else if (err instanceof TeamRefusedError) {
+          await refuseBuzzTurn(ctx.agentId, ctx.groupId, threadTags, teamRefusedText(agentLabel(ctx.agentId), err.code));
         } else if (err instanceof NotStartedError) {
           await refuseBuzzTurn(ctx.agentId, ctx.groupId, threadTags, notStartedText(agentLabel(ctx.agentId)));
         } else if (err instanceof UnauthorizedCallerError) {

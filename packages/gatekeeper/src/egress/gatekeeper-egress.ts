@@ -2356,7 +2356,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       m?.requests.add(1, { route: route.id, outcome: e?.code ?? 'upstream_error', agent: ctx.run.agentId });
       console.error(`[gatekeeper-egress] images ${requestedName} via ${entry.provider}: ${e?.code ?? 'error'} ${e?.upstreamStatus ?? ''} ${message}`);
       countModelError(e?.upstreamStatus, e?.status);
-      ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: requestedName, provider: entry.provider, upstreamStatus: e?.upstreamStatus, requestId, endpoint: 'images/generations' });
+      ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: requestedName, provider: entry.provider, status: e?.upstreamStatus, upstreamStatus: e?.upstreamStatus, requestId, endpoint: 'images/generations' });
       return send(res, e?.status ?? 502, {
         error: e?.code ?? 'upstream_error',
         message: redactSecrets(message, secretValues),
@@ -2687,7 +2687,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           m?.requests.add(1, { route: route.id, outcome: e.code, agent: ctx.run.agentId });
           console.error(`[gatekeeper-egress] models ${candidate} via ${entry.provider}: ${e.code} ${e.upstreamStatus ?? ''} ${e.message}`);
           countModelError(e.upstreamStatus, e.status);
-          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, upstreamStatus: e.upstreamStatus, requestId });
+          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, status: e.upstreamStatus, upstreamStatus: e.upstreamStatus, requestId });
           failures.push({
             status: e.status,
             body: { error: e.code, message: redactSecrets(e.message, secretValues), ...(e.upstreamStatus ? { upstreamStatus: e.upstreamStatus } : {}) },

@@ -323,6 +323,12 @@ const ROUTES: RouteRow[] = [
   { method: 'DELETE', path: '/api/v1/groups/nope', privilege: 'groups.manage', role: 'admin' },
   { method: 'POST', path: '/api/v1/groups/nope/members', privilege: 'groups.manage', role: 'admin', body: {} },
   { method: 'DELETE', path: '/api/v1/groups/nope/members', privilege: 'groups.manage', role: 'admin', body: {} },
+  // RT9: teams
+  { method: 'GET', path: '/api/v1/teams', privilege: 'groups.manage', role: 'admin' },
+  { method: 'POST', path: '/api/v1/teams', privilege: 'groups.manage', role: 'admin', body: {} },
+  { method: 'GET', path: '/api/v1/teams/nope', privilege: 'groups.manage', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/teams/nope', privilege: 'groups.manage', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/teams/nope', privilege: 'groups.manage', role: 'admin' },
   // TSK-277 (Slice 3b): Skill ownership, transfer, group assignment, package inspection (A8, A9, A18, A21, A24)
   { method: 'POST', path: `/api/v1/skills/${SKILL}/transfer`, privilege: 'skills.transfer', role: 'admin', body: {} },
   { method: 'POST', path: `/api/v1/skills/${SKILL}/transfer/accept`, privilege: 'skills.register', role: 'admin', body: {} },
@@ -967,6 +973,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/api/v1/runs/nope/result', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/heartbeat', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/mailbox' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-access' },
       { method: 'POST', path: '/api/v1/runs/nope/training', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/reply', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/dm', body: {} },
