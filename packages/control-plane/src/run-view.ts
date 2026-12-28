@@ -25,7 +25,7 @@ export type StoredRun = Run & {
 
 /** A run as its own agent, its owner or its asker sees it: everything but the control plane's own fields. */
 export function shownRun(run: Run): Run {
-  const { resultKey: _key, sharedByPeople: _shared, ...shown } = run as StoredRun;
+  const { resultKey: _key, wakeKey: _wake, sharedByPeople: _shared, ...shown } = run as StoredRun;
   return shown;
 }
 

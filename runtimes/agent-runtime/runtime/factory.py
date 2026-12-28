@@ -30,27 +30,44 @@ RETRY_SECONDS = 300.0
 RETRY_FIRST_WAIT = 0.5
 RETRY_MAX_WAIT = 15.0
 _RESTARTING = frozenset({502, 503, 504})
+# RT3: set by the gatekeeper-egress on a refusal when nothing of the request was sent on.
+NOT_SENT_HEADER = "x-factory-not-sent"
+# What the gatekeeper-egress answers when a channel, or the factory behind it, was not there. Any other named refusal stands.
+_CHANNEL_AWAY = frozenset({
+    "upstream_unreachable", "upstream_timeout", "upstream_broken", "relay_unreachable", "relay_timeout", "buzz_exchange_error", "buzz_sign_failed",
+})
+# Discord remembers a nonce for "the past few minutes": a reply that may have arrived is not sent again after this.
+DISCORD_NONCE_SECONDS = 120.0
 
 
 class FactoryError(Exception):
-    """`status` is the factory's answer, or 0 when there was none (`lost`: the connection failed)."""
+    """`status` is the factory's answer, or 0 when there was none (`lost`: the connection failed). `not_sent`: the call went
+    nowhere, because the connection was refused or the gatekeeper-egress says so."""
 
-    def __init__(self, status: int, body: Any, lost: bool = False):
+    def __init__(self, status: int, body: Any, lost: bool = False, not_sent: bool = False):
         super().__init__(f"factory answered {status}: {body}")
         self.status = status
         self.body = body
         self.lost = lost
+        self.not_sent = not_sent
 
     @property
     def restarting(self) -> bool:
         """The factory was not there to answer, so asking again later may work."""
         return self.lost or self.status in _RESTARTING
 
+    @property
+    def channel_away(self) -> bool:
+        """A post to a channel got no answer, so sending the same one again under its key may work."""
+        named = self.body.get("error") if isinstance(self.body, dict) else None
+        return self.not_sent or self.lost or (self.status in _RESTARTING and (named is None or named in _CHANNEL_AWAY))
 
-def ride_through(call: Callable[[], Any], what: str) -> Any:
+
+def ride_through(call: Callable[[], Any], what: str, again: Callable[[FactoryError], bool] = lambda err: err.restarting) -> Any:
     """RT3: make a call that is safe to repeat, and repeat it while the factory is away, for `RETRY_SECONDS` at most.
 
-    Never for a call that could post or bill twice, unless it carries a key that prevents that.
+    `again` says which failures may be repeated. A call that could post or bill twice is repeated only when nothing was sent,
+    or when it carries a key that prevents that.
     """
     end = time.monotonic() + RETRY_SECONDS
     wait = RETRY_FIRST_WAIT
@@ -60,7 +77,7 @@ def ride_through(call: Callable[[], Any], what: str) -> Any:
             return call()
         except FactoryError as err:
             pause = wait * random.uniform(0.5, 1.0)
-            if not err.restarting or time.monotonic() + pause > end:
+            if not again(err) or time.monotonic() + pause > end:
                 raise
             if not said:
                 print(f"[runtime] the factory is not answering ({what}); trying again", file=sys.stderr)
@@ -119,9 +136,11 @@ class Factory:
                 parsed: Any = json.loads(raw)
             except ValueError:
                 parsed = raw
-            raise FactoryError(err.code, parsed) from None
+            raise FactoryError(err.code, parsed, not_sent=err.headers.get(NOT_SENT_HEADER) == "1") from None
         except (OSError, http.client.HTTPException) as err:  # refused, reset, timed out or cut short (URLError is an OSError)
-            raise FactoryError(0, f"no answer: {type(getattr(err, 'reason', None) or err).__name__}", lost=True) from None
+            cause = getattr(err, "reason", None) or err
+            # Refused before anything was written; every other failure may have come after the request arrived.
+            raise FactoryError(0, f"no answer: {type(cause).__name__}", lost=True, not_sent=isinstance(cause, ConnectionRefusedError)) from None
 
     def config(self) -> dict:
         """The agent's configuration as the factory holds it now (soul, memory settings, adopted skills)."""
@@ -143,7 +162,9 @@ class Factory:
         if not self._called_model:
             self._called_model = True
             self._stages["firstModelCall"] = datetime.now(timezone.utc).isoformat()
-        out = self._call("POST", f"{self.model_base}/chat/completions", body, work="background" if background else None)
+        # RT3: only a call that went nowhere is made again. One that was cut off may be billed, so it is reported instead.
+        work = "background" if background else None
+        out = ride_through(lambda: self._call("POST", f"{self.model_base}/chat/completions", body, work=work), "model call", lambda err: err.not_sent)
         choice = out["choices"][0]
         message = dict(choice["message"])
         # Why the model stopped (stop | length | tool_calls | content_filter). The loop never resends this message dict
@@ -164,7 +185,19 @@ class Factory:
             raise FactoryError(0, "DISCORD_BASE_URL is not set: no Discord reply")
         if not channel_id.isdigit() or len(channel_id) > 32:
             raise FactoryError(0, "channel id is not a Discord id")
-        self._call("POST", f"{self.discord_base}/channels/{channel_id}/messages", {"content": content[:1900]}, timeout=30)
+        # RT3: Discord posts one message per nonce, for as long as it remembers the nonce.
+        body = {"content": content[:1900], "nonce": uuid.uuid4().hex[:25], "enforce_nonce": True}
+        maybe_posted: float | None = None
+
+        def again(err: FactoryError) -> bool:
+            nonlocal maybe_posted
+            if not err.channel_away:
+                return False
+            if not err.not_sent and maybe_posted is None:
+                maybe_posted = time.monotonic()
+            return maybe_posted is None or time.monotonic() - maybe_posted < DISCORD_NONCE_SECONDS
+
+        ride_through(lambda: self._call("POST", f"{self.discord_base}/channels/{channel_id}/messages", body, timeout=30), "Discord reply", again)
 
     def reply_buzz(
         self,
@@ -188,7 +221,9 @@ class Factory:
             body["replyTo"] = reply_to
         if mentions:
             body["mentions"] = mentions[:32]
-        self._call("POST", f"{self.buzz_base}/publish", body, timeout=30)
+        # RT3: with its time fixed, the same post is the same event with the same id each time, which the relay keeps once.
+        body["createdAt"] = int(time.time())
+        ride_through(lambda: self._call("POST", f"{self.buzz_base}/publish", body, timeout=30), "Buzz reply", lambda err: err.channel_away)
 
     def wake(self, agent: str, message: str) -> dict:
         """Start another agent on the run-token wake route. The factory refuses a target outside this agent's `wakeAgents`."""
@@ -199,6 +234,13 @@ class Factory:
             {"input": {"message": message}},
             timeout=60,
         )
+        return out if isinstance(out, dict) else {}
+
+    def cancel_helper(self, helper_run_id: str) -> dict:
+        """Stop a helper run this run started. The factory refuses any other run, and repeating it changes nothing."""
+        quote = urllib.parse.quote
+        url = f"{self.url}/api/v1/runs/{quote(self.run_id, safe='')}/subagents/runs/{quote(helper_run_id, safe='')}/cancel"
+        out = ride_through(lambda: self._call("POST", url, {}, timeout=60), "cancelling a helper run")
         return out if isinstance(out, dict) else {}
 
     def handoff(self, to: str, summary: str) -> dict:

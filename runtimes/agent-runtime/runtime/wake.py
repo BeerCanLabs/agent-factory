@@ -18,7 +18,7 @@ from runtime.skills import Tool
 
 WAKE_TOOL_NAME = "wake_agent"
 AGENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-MAX_MESSAGE = 15000
+MAX_MESSAGE = 200000  # the factory's limit on any turn; a longer message is refused, never cut
 
 
 def wake_agents_of(config: dict) -> list[str]:
@@ -68,8 +68,11 @@ def wake_tools(factory: Factory, allowed: list[str]) -> list[Tool]:
         if not message:
             log.append({"agent": agent, "ok": False, "error": "empty"})
             return json.dumps({"ok": False, "error": "empty", "message": "the message is empty"})
+        if len(message) > MAX_MESSAGE:
+            log.append({"agent": agent, "ok": False, "error": "message_too_long"})
+            return json.dumps({"ok": False, "error": "message_too_long", "max": MAX_MESSAGE, "message": f"the message is {len(message)} characters; the limit is {MAX_MESSAGE}. Nothing was sent."})
         try:
-            run = factory.wake(agent, message[:MAX_MESSAGE])
+            run = factory.wake(agent, message)
         except FactoryError as err:
             body = err.body if isinstance(err.body, dict) else {}
             code = str(body.get("error") or f"wake_failed:{err.status}")[:80]

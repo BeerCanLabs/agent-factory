@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { actionGrantsIssue, addonGrantsIssue, agentTeamsIssue, evaluatePolicyEnvBudget, type ActionGrants, type AddonGrants } from '@beercanlabs/factory-contract';
 import { MODEL_WORK_KINDS, type ModelsByWork } from '@beercanlabs/factory-executive';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
 import { parseHostGrant } from '../egress/dial.js';
 export type ToolRule = { allow: string[] | '*'; requireApproval?: string[] };
@@ -105,6 +106,9 @@ export function validateEnv(v: unknown, opts?: { routes?: readonly string[]; add
 }
 
 const EMPTY: AgentPolicy = { routes: [] };
+
+/** R2: what a policy that cannot be read, and has no previous copy, stands for: nothing reachable and nothing to spend. */
+const UNREADABLE: AgentPolicy = { routes: [], models: [], hosts: [], tools: {}, budgetUsd: { perRun: 0, perDay: 0, perMonth: 0 } };
 
 /** The factory-wide default policy (`PUT /api/v1/policies/budget`). Not an agent; never archived. */
 export const GLOBAL_POLICY_ID = '__global__';
@@ -435,6 +439,7 @@ function withValidHosts(id: string, policy: AgentPolicy): AgentPolicy {
 export class PolicyStore {
   private readonly policies = new Map<string, AgentPolicy>();
   private readonly ephemeralIds = new Set<string>();
+  private readonly files?: StateDir<AgentPolicy>;
 
   constructor(
     private readonly dir?: string,
@@ -442,10 +447,20 @@ export class PolicyStore {
   ) {
     if (!dir) return;
     mkdirSync(dir, { recursive: true });
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith('.json')) continue;
-      this.policies.set(name.slice(0, -5), withValidHosts(name.slice(0, -5), JSON.parse(readFileSync(join(dir, name), 'utf8')) as AgentPolicy));
-    }
+    this.files = new StateDir<AgentPolicy>(dir, {
+      parse: (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not a policy');
+        return raw as AgentPolicy;
+      },
+    });
+    for (const [id, policy] of this.files.load()) this.policies.set(id, withValidHosts(id, policy));
+    // Never the fallback: that is what an agent with no policy gets, and this one had limits of its own.
+    for (const id of this.files.damaged()) if (!this.policies.has(id)) this.policies.set(id, structuredClone(UNREADABLE));
+  }
+
+  /** R2: true when the policy on disk cannot be read, so what is served is its previous copy or nothing at all. */
+  isDamaged(agentId: string): boolean {
+    return this.files?.isDamaged(agentId) ?? false;
   }
 
   get(agentId: string): AgentPolicy {
@@ -479,6 +494,8 @@ export class PolicyStore {
           try {
             mkdirSync(to, { recursive: true });
             moveFile(from, join(to, `${id}.json`));
+            // The previous copy goes with it: left behind, it would bring the policy back.
+            if (existsSync(`${from}.prev`)) moveFile(`${from}.prev`, join(to, `${id}.json.prev`));
           } catch (err) {
             console.error(`[control-plane] policy ${id} not archived: ${err instanceof Error ? err.message : String(err)}`);
             continue;
@@ -504,12 +521,8 @@ export class PolicyStore {
   }
 
   set(agentId: string, policy: AgentPolicy): void {
+    this.files?.write(agentId, policy);
     this.policies.set(agentId, policy);
     this.ephemeralIds.delete(agentId);
-    if (!this.dir) return;
-    const path = join(this.dir, `${agentId}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(policy, null, 2));
-    renameSync(tmp, path);
   }
 }

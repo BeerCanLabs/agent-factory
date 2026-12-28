@@ -133,8 +133,8 @@ describe('skill registry store', () => {
       const again = new SkillRegistry(dir, (message, err) => warnings.push([message, err]));
       assert.deepEqual(again.versions('discord-progress').map((r) => r.version), ['1.0.0']);
       assert.equal(warnings.length, 2);
-      assert.match(warnings[0][0], /^skipping unreadable skill record .*2\.0\.0\.json:$/);
-      assert.match(warnings[1][0], /3\.0\.0\.json:$/);
+      assert.match(warnings[0][0], /2\.0\.0\.json cannot be read/);
+      assert.match(warnings[1][0], /3\.0\.0\.json cannot be read/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -148,7 +148,7 @@ describe('skill registry store', () => {
       writeFileSync(join(dir, 'discord-progress', '2.0.0.json'), '{ not json');
       new SkillRegistry(dir);
       assert.equal(warn.mock.callCount(), 1);
-      assert.match(String(warn.mock.calls[0].arguments[0]), /^\[registrar\] skipping unreadable skill record /);
+      assert.match(String(warn.mock.calls[0].arguments[0]), /^\[registrar\] .*2\.0\.0\.json cannot be read/);
     } finally {
       warn.mock.restore();
       rmSync(dir, { recursive: true, force: true });

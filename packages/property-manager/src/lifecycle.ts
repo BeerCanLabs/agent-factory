@@ -12,7 +12,7 @@ import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import { checkStanding, isZeroPrice, workOf, ZERO_BUDGET_LIMITS, type BudgetLimits, type SpendTracker } from '@beercanlabs/factory-budget';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import type { FactoryMetrics } from '@beercanlabs/factory-inspector';
-import type { LedgerStore } from '@beercanlabs/factory-ledger';
+import { StateFileDamagedError, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { SYSTEM_SERVICE_IDS, isHouseStaffId, registryOf, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkCallbackUrl, deliverCallback, type CallbackPolicy } from './callbacks.js';
@@ -151,7 +151,8 @@ export type MailboxQueue = {
   /** RT9: the agent, lane and team it belongs to, when the agent runs jobs side by side. */
   of?: Box & { teamId?: string };
   messages: MailboxMessage[];
-  waiters: Array<(msg: MailboxMessage) => void>;
+  /** Runs waiting for a message; `null` tells one there is none yet. */
+  waiters: Array<(msg: MailboxMessage | null) => void>;
   /** AM7: handed to a run that has not asked for its next message yet, so not known to be handled. */
   handed?: MailboxMessage[];
 };
@@ -234,7 +235,14 @@ function keepMailbox(state: PropertyManagerState, box: Box): void {
   // The accepted ids are the agent's, whatever the lane, and are kept in its own file.
   const seen = box.lane ? [] : [...(deliveredMessages.get(state)?.get(box.agentId) ?? [])].slice(-SEEN_STORED);
   if (!messages.length && !seen.length) store.remove(boxKey(box));
-  else store.save({ agentId: box.agentId, ...(box.lane ? { lane: box.lane } : {}), ...(queue?.of?.teamId ? { teamId: queue.of.teamId } : {}), messages, seen });
+  else {
+    try {
+      store.save({ agentId: box.agentId, ...(box.lane ? { lane: box.lane } : {}), ...(queue?.of?.teamId ? { teamId: queue.of.teamId } : {}), messages, seen });
+    } catch (err) {
+      // R2: a new message was refused before this (deliverToMailbox); reading and ending a run go on from memory.
+      if (!(err instanceof StateFileDamagedError)) throw err;
+    }
+  }
 }
 
 function mailboxOf(state: PropertyManagerState, box: Box & { teamId?: string }): MailboxQueue {
@@ -309,6 +317,9 @@ export async function restoreMailboxes(state: PropertyManagerState): Promise<voi
 export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown, to?: Pick<Run, 'agentId' | 'lane' | 'teamId'>) {
   if (alreadyAccepted(state, agentId, payload)) return;
   const box = to?.lane ? to : { agentId };
+  // Both files are written: the lane's holds the message, the agent's own the accepted ids.
+  state.mailboxStore?.assertWritable?.(agentId);
+  if (box.lane) state.mailboxStore?.assertWritable?.(boxKey(box));
   const queue = mailboxOf(state, box);
   const msg: MailboxMessage = {
     id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -566,6 +577,8 @@ export type CreateRunOptions = {
   conversation?: string;
   /** RT9: the lane of the run this one follows (a decision on its question, a helper it started). */
   lane?: string;
+  /** RT3 (GAP-545): kept on the run, so a wake sent again with the same key finds it. */
+  wakeKey?: { id: string; requestSha256: string };
 };
 
 /** Whether the agent may spend now, before any run exists (so perRun does not apply). Undefined: it carries no budget of its own. */
@@ -775,6 +788,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     ...(opts.model ? { model: opts.model } : {}),
     ...(opts.teamId ? { teamId: opts.teamId } : {}),
     ...(lane ? { lane } : {}),
+    ...(opts.wakeKey ? { wakeKey: opts.wakeKey } : {}),
     ...parent,
   });
   record(state, run, 'RUN_QUEUED', opts.actor);
