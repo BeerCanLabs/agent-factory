@@ -22,6 +22,15 @@ describe('skill screens show a legacy cloudflare: principal as user:', () => {
     assert.match(html, /approved by user:y@example\.com/);
     assert.doesNotMatch(html, /cloudflare:/);
   });
+  it('RT8 the version row and the approval show which tools may run at the same time, and nothing when there are none', () => {
+    const skill = { id: 's', visibility: 'public', versions: [], adopters: [] } as unknown as SkillSummary;
+    const row = (parallelTools?: string[]) => {
+      const version = { version: '1.0.0', repo: 'https://example.com/org/repo', commit: 'abcdef1234567', path: '.', status: 'pending', tests: 'passed', registeredBy: 'user:r@example.com', registeredAt: '2026-01-01T00:00:00Z', manifest: { requires: { routes: [], connections: [], credentials: [], models: [] }, actions: [], parallelTools } } as unknown as SkillVersion;
+      return renderToStaticMarkup(<VersionRow skill={skill} version={version} isLatestApproved={false} canDecide following={false} onDecide={() => {}} onRerun={() => {}} />);
+    };
+    assert.match(row(['find_event', 'find_free']), /may run at the same time.*find_event, find_free/);
+    assert.doesNotMatch(row(), /at the same time/);
+  });
   it('the version row renders a retirer and an approver in canonical form', () => {
     const skill = { id: 's', visibility: 'public', versions: [], adopters: [] } as unknown as SkillSummary;
     const version = {

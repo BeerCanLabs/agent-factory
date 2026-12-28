@@ -13,7 +13,7 @@
 import { isHouseStaff } from './house-staff.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
-import { SEMVER, addonRoute, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
+import { SEMVER, addonRoute, SKILL_ID, effectiveSkillDataClass, parallelToolsOf, type AgentKind } from '@beercanlabs/factory-contract';
 import {
   GrantStoreError,
   GrantStoreUnavailableError,
@@ -179,11 +179,14 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     const dataClass = effectiveSkillDataClass(rec?.manifest, archetype);
     const dataCategory = rec?.manifest?.dataCategory;
     const connection = rec?.manifest?.requires?.connections?.[0]?.provider;
+    // RT8: the methods travel with the list, so the runtime checks again that the skill only reads.
+    const parallelTools = parallelToolsOf(rec?.manifest);
     return {
       ...s,
       dataClass,
       ...(dataCategory ? { dataCategory } : {}),
       ...(connection ? { connection } : {}),
+      ...(parallelTools.length ? { parallelTools, actionMethods: rec!.manifest.actions.map((a) => a.method) } : {}),
     };
   });
   json(res, 200, {

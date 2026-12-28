@@ -53,6 +53,8 @@ smoke:                              # Mandatory smoke test specification (TSK-28
     query: ping
   dryRun: true                      # Required true if action is mutating (POST/PUT/PATCH/DELETE) or has hold: true
 
+# parallelTools: [find_event]       # Optional: tool names that may run at the same time (read-only skills only, see below)
+
 source:                             # Optional provenance metadata (untrusted informational record)
   repo: https://github.com/BeerCanLabs/skills
   commit: 0123456789abcdef0123456789abcdef01234567
@@ -60,6 +62,18 @@ source:                             # Optional provenance metadata (untrusted in
 
 > [!NOTE]
 > Under `spec: 1`, the manifest **drops** `visibility` and `owner` (A22). Ownership is bound at upload time to the authenticated user, and visibility is determined by publishing status and group assignment.
+
+### Tools that may run at the same time (`parallelTools`, RT8)
+
+When a model asks for several lookups in one turn, the runtime runs them one after another. A skill that only reads can opt in to running them together: name the tools in `parallelTools`, by the `name` that `tools()` gives them.
+
+- Every action the skill declares must be `GET` or `HEAD`, and it must declare at least one. Otherwise the version is refused.
+- Every named tool must exist. The factory's checks load the skill and refuse a name that `tools()` does not return.
+- The person who approves the version sees the list, in the console and in the version record (`manifest.parallelTools`).
+- Results come back in the order the model asked. A tool that is not named still runs alone.
+- Each named handler runs in its own thread, so it must not change shared state.
+
+Without the field, nothing runs together.
 
 ---
 

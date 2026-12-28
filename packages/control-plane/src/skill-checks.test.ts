@@ -205,6 +205,21 @@ class T(unittest.TestCase):
     assert.match(dry('import os; os._exit(0)').failures[0], /^dry run: it ended without a result/);
   });
 
+  it('RT8 SK1 the checks refuse a parallelTools name the skill has no tool for, with or without a dry run', () => {
+    const files = skillFiles({ 'discord_progress/render.py': `${skillFiles({})['discord_progress/render.py']}\ndef tools():\n    return [{'name': 'say', 'handler': lambda a, c: 'ok'}]\n` });
+    const failures = (over: Record<string, unknown>) => {
+      const dir = writeSkill(join(work, 'skill'), files);
+      rmSync(join(work, 'test'), { recursive: true, force: true });
+      return run('TEST', ['--dir', dir, '--manifest-b64', manifestB64({ ...MANIFEST, ...over } as unknown as SkillManifest), '--work', join(work, 'test')]).failures;
+    };
+    const smoke = { action: 'say', input: {}, dryRun: true };
+    assert.deepEqual(failures({ parallelTools: ['say'] }), []);
+    assert.deepEqual(failures({ parallelTools: ['say'], smoke }), []);
+    const refused = ['dry run: parallelTools names a tool the skill does not have (gone)'];
+    assert.deepEqual(failures({ parallelTools: ['say', 'gone'] }), refused);
+    assert.deepEqual(failures({ parallelTools: ['gone'], smoke }), refused);
+  });
+
   it('the check runs on Python 3.11 or later', () => {
     const v = spawnSync('python3', ['-c', 'import sys; print(sys.version_info >= (3, 11))'], { encoding: 'utf8' });
     assert.equal(v.stdout.trim(), 'True', 'python3 3.11+ is required to run the skill checks');

@@ -405,6 +405,8 @@ export interface SkillManifest {
   owner?: string;
   requires: SkillRequires;
   actions?: SkillAction[];
+  /** RT8: read-only tools that may run at the same time. */
+  parallelTools?: string[];
 }
 
 export type SkillStatus = 'pending' | 'approved' | 'rejected';

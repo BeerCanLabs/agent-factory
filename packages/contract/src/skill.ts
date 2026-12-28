@@ -101,6 +101,8 @@ export const skillManifestSchema = z
     dataCategory: z.enum(SKILL_DATA_CATEGORIES).optional(),
     requires: skillRequiresSchema.default({}),
     actions: z.array(skillActionSchema).default([]),
+    /** RT8: tools (by the name `tools()` gives them) that may run beside one another. Absent or empty means none. */
+    parallelTools: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'parallelTools must list tool names')).max(64).optional(),
     smoke: skillSmokeSchema.optional(),
   })
   .strict();
@@ -123,6 +125,22 @@ export function effectiveSkillDataClass(
   if (manifest?.dataClass === 'protected') return 'protected';
   if (archetype === undefined || archetype === null) return 'protected';
   return canonicalArchetype(archetype) === 'personal-assistant' ? 'protected' : 'public';
+}
+
+/** The methods that only read (RT8). */
+const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
+
+/** RT8: why a skill may not use `parallelTools`: it declares no actions, or one that is not a read. Undefined means it may. */
+export function parallelToolsIssue(manifest: Pick<SkillManifest, 'actions'>): string | undefined {
+  const actions = manifest.actions ?? [];
+  if (!actions.length) return 'parallelTools needs declared actions, all of them reads (GET or HEAD); this skill declares none (RT8)';
+  const write = actions.find((a) => !READ_METHODS.has(a.method));
+  return write && `parallelTools is only for a skill whose every action is a read (GET or HEAD); action "${write.id}" is ${write.method} (RT8)`;
+}
+
+/** RT8: the tools of this skill that may run together. Empty unless the manifest names them and every action is a read. */
+export function parallelToolsOf(manifest?: Pick<SkillManifest, 'actions' | 'parallelTools'> | null): string[] {
+  return manifest?.parallelTools?.length && !parallelToolsIssue(manifest) ? [...manifest.parallelTools] : [];
 }
 
 export type SkillIssue = { path: string; message: string };
@@ -167,6 +185,7 @@ export type SkillDesignOptions = {
  *   and is refused: declaring it would ask for a platform key to be put in reach of the skill (S1, E5).
  * - A private skill names its owner agent and a public skill names none (SK1).
  * - An action goes through a route the skill declares, has a unique id, and a path that is a path, never a URL (E1, E11).
+ * - Only a skill whose every declared action is a read may name `parallelTools` (RT8).
  * - Names are declared once each.
  */
 export function skillDesignIssues(manifest: SkillManifest, opts: SkillDesignOptions = {}): SkillIssue[] {
@@ -227,6 +246,12 @@ export function skillDesignIssues(manifest: SkillManifest, opts: SkillDesignOpti
     }
   });
   dupes(manifest.actions.map((a) => a.id), 'actions');
+
+  if (manifest.parallelTools?.length) {
+    const refused = parallelToolsIssue(manifest);
+    if (refused) issues.push({ path: 'parallelTools', message: refused });
+    dupes(manifest.parallelTools, 'parallelTools');
+  }
 
   if (manifest.smoke) {
     const act = manifest.actions.find((a) => a.id === manifest.smoke!.action);
