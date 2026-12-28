@@ -24,6 +24,7 @@ describe('RT10 workspaces', { concurrency: false }, () => {
     assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`.slice(-3000));
   });
 
+  // TSK-729. The folder, the branch and the container are per run, so the same holds for two jobs of one team.
   it('RT10 two coding jobs of one agent on one repository, at once: no shared files, two branches, two pull requests, no key inside', async () => {
     const { Workspace } = await load('workspace.mjs');
     const { fakeGitHub } = await load('tests/fake-github.mjs');
