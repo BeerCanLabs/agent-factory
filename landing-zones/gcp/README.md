@@ -187,7 +187,7 @@ Equivalent to the AWS security boundary, GCP isolates agent cartridges from dire
 - **Add-on SAs**: one per add-on, created by the control plane in the agent identity project. Each may use its own folder (`addons/<name>/`) of the add-on bucket and holds no other grant. An add-on can reach the factory API and nothing else, and only the console and control plane may call it. Not proven on a live factory yet.
 - **Builder and skill-checker SAs**: read the `skill-packages/` folder of the config bucket, and nothing else that holds factory or agent data. If you set `FACTORY_SKILL_PACKAGES_URI` to a bucket of your own, grant both accounts `roles/storage.objectViewer` on it.
 - **gatekeeper-egress SA**: reads ONLY provider API-key secrets (Anthropic, OpenAI, etc.) and Discord bot tokens (`DISCORD_BOT_TOKEN`). Cannot read factory tokens. Holds `roles/aiplatform.user`, so **Set up Google Vertex AI** on first login lists and calls Gemini (and Claude on Vertex, once enabled in Model Garden) with no API key; see [docs/guides/cloud-model-providers.md](../../docs/guides/cloud-model-providers.md).
-- **gatekeeper-ingress SA**: reads ONLY the Discord bot token secret (conditional on `discord_secret_name`).
+- **gatekeeper-ingress SA**: reads ONLY Discord bot tokens: each agent's own (`*_DISCORD_BOT_TOKEN`) and the shared one when `discord_secret_name` is set.
 - **Agent SAs** (one per agent): reads/writes ONLY their own `<agentId>/` prefix in the mind bucket. Reads only their declared `requires` secrets.
 
 ## Registering a GCP Agent via API

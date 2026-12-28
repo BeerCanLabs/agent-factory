@@ -354,6 +354,18 @@ resource "google_secret_manager_secret_iam_member" "dm_runtime_secrets" {
   member    = "serviceAccount:${google_service_account.gatekeeper_ingress.email}"
 }
 
+# It listens to Discord as each agent, with that agent's own bot token, and reads no other secret of an agent.
+resource "google_project_iam_member" "dm_discord_bot_tokens" {
+  project = var.project_id
+  role    = "roles/secretmanager.secretAccessor"
+  member  = "serviceAccount:${google_service_account.gatekeeper_ingress.email}"
+  condition {
+    title       = "discord-bot-tokens-only"
+    description = "gatekeeper-ingress may read only prefixed Discord bot token secrets"
+    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}/versions/').endsWith('_DISCORD_BOT_TOKEN')"
+  }
+}
+
 resource "google_secret_manager_secret_iam_member" "dm_discord_token" {
   count     = var.discord_secret_name != "" ? 1 : 0
   secret_id = var.discord_secret_name
