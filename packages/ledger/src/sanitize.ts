@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { METHODS } from 'node:http';
 
 export const LEDGER_TYPES = ['llm', 'mcp', 'action', 'crash', 'budget.alert'] as const;
 
@@ -121,9 +122,10 @@ export type LedgerEvent = {
   /** R3: when a schedule that was caught up or missed came due, and how many times it did in the gap. */
   dueAt?: string;
   dueCount?: number;
-  /** E3, §6.20 AS6: a call's method and the shape of its path (`/api/products/{id}`), never a query or a value; and the id of the assertion it carried. */
+  /** A call's method and the shape of its path, never a query or a value. E11: on a write no adopted skill declares, the parts that are not declared words are `{}`. §6.20 AS6: on a call to an add-on, the granted pattern (`/api/products/{id}`). */
   method?: string;
   pathShape?: string;
+  /** §6.20 AS6: the id of the assertion the call carried. */
   assertionId?: string;
 };
 
@@ -140,6 +142,8 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'occurredAt',
   'carried',
   'dueAt',
+  'method',
+  'pathShape',
   'dueCount',
   'eventId',
   'occurredAt',
@@ -219,8 +223,6 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'connection',
   'scopes',
   'credential',
-  'method',
-  'pathShape',
   'assertionId',
 ]);
 
@@ -327,6 +329,15 @@ function sanitizeCarried(raw: unknown): CarriedTotals | undefined {
   return { day: c.day, month: c.day.slice(0, 7), verifiedRows: amount(c.verifiedRows), unverifiedRows: amount(c.unverifiedRows), agents };
 }
 
+const UNDECLARED_WRITE = new Set<unknown>(['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED']);
+
+/** The gatekeeper-egress decides which words a shape keeps. This only holds each part to the form of a word. */
+function sanitizePathShape(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.startsWith('/')) return undefined;
+  const parts = raw.split('/', 13).slice(1).filter(Boolean);
+  return `/${parts.map((p) => (/^[A-Za-z0-9._~$:()-]{1,64}$/.test(p) ? p : '{}')).join('/')}`;
+}
+
 function sanitizeGrantScope(raw: unknown): { kind: 'fleet' } | { kind: 'agent' | 'skill'; id: string } | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const s = raw as Record<string, unknown>;
@@ -395,6 +406,14 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
   if (typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(raw.dueAt)) event.dueAt = raw.dueAt;
   if (typeof raw.dueCount === 'number' && Number.isSafeInteger(raw.dueCount) && raw.dueCount > 0) event.dueCount = raw.dueCount;
+  if (UNDECLARED_WRITE.has(raw.action)) {
+    if (typeof raw.method === 'string' && METHODS.includes(raw.method)) event.method = raw.method;
+    const shape = sanitizePathShape(raw.pathShape);
+    if (shape) event.pathShape = shape;
+  } else if (typeof raw.route === 'string' && raw.route.startsWith('addon:')) {
+    if (typeof raw.method === 'string' && METHODS.includes(raw.method)) event.method = raw.method;
+    if (typeof raw.pathShape === 'string' && /^\/[A-Za-z0-9._~:$@*+(),=%/{}-]{0,512}$/.test(raw.pathShape)) event.pathShape = raw.pathShape;
+  }
   const carried = sanitizeCarried(raw.carried);
   if (carried) event.carried = carried;
   for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens', 'bytesSent', 'bytesReceived'] as const) {
@@ -424,8 +443,6 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536) event.port = raw.port;
   if (typeof raw.commit === 'string' && /^[0-9a-f]{40}$/.test(raw.commit)) event.commit = raw.commit;
   if (typeof raw.status === 'number' && Number.isInteger(raw.status) && raw.status >= 100 && raw.status < 600) event.status = raw.status;
-  if (typeof raw.method === 'string' && /^[A-Z]{1,16}$/.test(raw.method)) event.method = raw.method;
-  if (typeof raw.pathShape === 'string' && /^\/[A-Za-z0-9._~:$@*+(),=%/{}-]{0,512}$/.test(raw.pathShape)) event.pathShape = raw.pathShape;
   if (typeof raw.assertionId === 'string' && /^[0-9a-f-]{36}$/.test(raw.assertionId)) event.assertionId = raw.assertionId;
   if (typeof raw.provider === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.provider)) event.provider = raw.provider;
   if (typeof raw.connection === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.connection)) event.connection = raw.connection;
