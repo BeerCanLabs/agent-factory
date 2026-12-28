@@ -95,7 +95,7 @@ describe('RT7 an agent that is always warm', () => {
     assert.equal(w.waiting().length, 2);
     await finishRun(w.state, run.runId, 'DONE', { actor: 'test' });
     assert.ok(w.stopped.includes('h1'), 'one run each');
-    assert.deepEqual(w.actions(), ['READY_CONTAINER_STARTED', 'READY_CONTAINER_TAKEN', 'READY_CONTAINER_STARTED']);
+    assert.deepEqual(w.actions(), ['READY_CONTAINER_STARTED', 'READY_CONTAINER_READY', 'READY_CONTAINER_TAKEN', 'READY_CONTAINER_STARTED']);
   });
 
   it('RT7 the secret is kept as a hash, is good for one run and for one container', async () => {

@@ -219,7 +219,24 @@ export interface WarmSettings {
   warm: { supported: boolean; estMonthlyUsd: number; waiting: boolean; since?: string; retryAt?: string; secondsToFirstModelCall: { cold?: number; ready?: number } };
 }
 
+/** SK4: the ready pool as the factory reports it. */
+export interface ReadyPoolView {
+  enabled: boolean;
+  size: number;
+  maxSize: number;
+  supported: boolean;
+  waiting: number;
+  starting: number;
+  retryAt?: string;
+  secondsToReady?: number;
+  estMonthlyUsd: number;
+  estMonthlyUsdPerContainer: number;
+  secondsToFirstModelCall: { cold?: number; ready?: number };
+}
+
 export const factoryApi = {
+  getReadyPool: () => request<ReadyPoolView>('/ready-pool'),
+  setReadyPool: (change: { enabled?: boolean; size?: number }) => request<ReadyPoolView>('/ready-pool', { method: 'PUT', body: JSON.stringify(change) }),
   getWarmSettings: (id: string) => request<WarmSettings>(`/agents/${encodeURIComponent(id)}/settings`),
   setAlwaysWarm: (id: string, alwaysWarm: boolean) => request<WarmSettings>(`/agents/${encodeURIComponent(id)}/settings`, { method: 'PUT', body: JSON.stringify({ alwaysWarm }) }),
   // S9: people, grants and keys.

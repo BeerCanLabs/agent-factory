@@ -150,7 +150,7 @@ export function cloudRunRuntime(opts: {
       const jobName =
         mapped ??
         (deployed || agent.provider === 'cloud' || agent.provider === 'gcp'
-          ? `factory-agent-${agent.id}`
+          ? `factory-agent-${agent.computeId ?? agent.id}`
           : undefined);
       if (!jobName) throw new Error(`no Cloud Run Job mapped for ${agent.id}`);
 

@@ -64,7 +64,7 @@ import {
   type SkillSource,
   type GroupStore,
 } from '@beercanlabs/factory-registrar';
-import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, effectiveMindPrefix, scheduleTimeout, scopedMemoryAccess, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, READY_POOL_COMPUTE, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, effectiveMindPrefix, scheduleTimeout, scopedMemoryAccess, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
@@ -119,6 +119,7 @@ import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
 import { handleReadyContainers } from './ready-containers.js';
+import { handleReadyPool } from './ready-pool.js';
 import { handleAgentMemory } from './agent-memory.js';
 import { handleAgentBundle } from './agent-bundle.js';
 import { decidePendingAction, listPendingActions } from './delegated-actions.js';
@@ -345,6 +346,8 @@ export type FactoryState = {
   mindLocks?: Map<string, Promise<void>>;
   /** RT7: the containers that wait for work. */
   ready?: import('@beercanlabs/factory-property-manager').ReadyContainers;
+  /** SK4: the ready pool's setting. */
+  readyPool?: import('./ready-pool.js').ReadyPoolSettings;
   /** RT9: tests only; production makes access limited to one memory folder with `scopedMemoryAccess`. */
   memoryAccess?: typeof scopedMemoryAccess;
   /**
@@ -4398,6 +4401,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path.startsWith('/api/v1/keymaster/') && (await handleCredentials(state, req, res, path))) return;
   if (await handleAgentSettings(state, req, res, path)) return;
   if (await handleReadyContainers(state, req, res, path)) return;
+  if (await handleReadyPool(state, req, res, path)) return;
   if (await handleAgentMemory(state, req, res, path)) return;
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
@@ -5527,7 +5531,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const limit = runLogLimit(url.searchParams.get('limit'));
     const cursor = url.searchParams.get('cursor') || undefined;
     try {
-      const page = await reader.call(state.deployProvider!, run.agentId, run.taskHandle, { limit, ...(cursor ? { cursor } : {}) });
+      // SK4: a pool container writes its log under the pool's compute.
+      const page = await reader.call(state.deployProvider!, run.startedFrom === 'pool' ? READY_POOL_COMPUTE : run.agentId, run.taskHandle, { limit, ...(cursor ? { cursor } : {}) });
       const indexed = (page.lines ?? []).map((line, index) => ({
         index,
         ts: typeof line.ts === 'string' ? line.ts : '',

@@ -13,7 +13,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, ReadyContainers, type Run, type RunContext, type Runtime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { waitForWork } from '../../hydrate/src/wait-for-work.js';
+import { waitForWork } from '@beercanlabs/factory-hydrate';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { readyMonthlyUsd, startSeconds } from './ready-containers.js';
 import { loadSkills } from './skills.js';

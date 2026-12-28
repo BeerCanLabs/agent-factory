@@ -36,4 +36,4 @@ export type { CreateRunOptions, PropertyManagerPolicies, PropertyManagerState, S
 export { runtimeSecretPrefix, runtimeSecretName, isUnderRuntimePrefix, isHeldSecret } from './aws/gatekeeper-held.js';
 export { START_STAGES, noteStartStages, stageSeconds, startStages, type StartStage, type StartStages } from './start-timing.js';
 export { FileMailboxStore, type MailboxStore, type StoredMailbox, type StoredMessage } from './mailbox-store.js';
-export { ReadyContainers, type ReadyAnswer, type ReadyOptions } from './ready.js';
+export { READY_POOL_COMPUTE, ReadyContainers, type ReadyAnswer, type ReadyKind, type ReadyOptions, type ReadyPool } from './ready.js';

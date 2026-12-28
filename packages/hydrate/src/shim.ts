@@ -12,6 +12,7 @@ import type { MindStore, StorageAccess } from './index.js';
 import { Mind } from './mind.js';
 import { VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
 import { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';
+import { loadSkillPackages, parsePins } from './skill-packages.js';
 import { waitForWork } from './wait-for-work.js';
 
 export { gatekeeperEgressEnv };
@@ -104,6 +105,24 @@ export function runMemoryAccess(): () => Promise<StorageAccess> {
     })().finally(() => (asking = undefined));
     return asking;
   };
+}
+
+/** SK4: one approved package of this run's agent, from the factory. */
+async function skillPackage(id: string): Promise<Buffer> {
+  const url = `${process.env.FACTORY_URL?.replace(/\/$/, '')}/api/v1/runs/${process.env.FACTORY_RUN_ID}/skills/${id}/package`;
+  const got = await rideThrough(
+    async (): Promise<{ status?: number; body?: Buffer }> => {
+      try {
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${process.env.FACTORY_RUN_TOKEN}` }, signal: AbortSignal.timeout(60_000) });
+        return { status: res.status, body: res.ok ? Buffer.from(await res.arrayBuffer()) : undefined };
+      } catch {
+        return {};
+      }
+    },
+    (r) => restarting(r.status),
+  );
+  if (!got.body) throw new Error(`skill_unavailable: ${id} could not be fetched (${got.status ?? 'no answer'})`);
+  return got.body;
 }
 
 async function post(path: string, body: unknown, timeoutMs = 5000, key?: string): Promise<number | undefined> {
@@ -278,13 +297,28 @@ export async function main(argv: string[]): Promise<number> {
     if (!(await waitForWork())) return 0;
     stages = {}; // RT4: this container started before its run was asked for
   }
+  // SK4: a container that waited has no skills in its image. All of them are checked before any is used, or the run ends.
+  const pins = process.env.FACTORY_SKILL_PACKAGES;
+  if (pins) {
+    try {
+      const got = await loadSkillPackages(parsePins(pins), skillPackage, `/tmp/factory-skills-${process.env.FACTORY_RUN_ID}`);
+      process.env.SKILLS_DIR = got.skillsDir;
+      process.env.FACTORY_SKILLS_MANIFEST = got.manifest;
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      console.error(`[shim] ${error}: the worker was not started`);
+      const status = await postResult({ status: 'failed', error });
+      if (status === undefined || status >= 300) console.error(`[shim] result was not accepted: ${status ?? 'no response'}`);
+      return 1;
+    }
+  }
   const dir = process.env.MEMORY_DIR;
   if (!dir) {
     console.error('[shim] MEMORY_DIR must be set');
     return 2;
   }
   const store: MindStore = { root: process.env.MEMORY_STORE_DIR ?? '', uri: process.env.MEMORY_STORE_URI };
-  if (process.env.FACTORY_MEMORY_ACCESS === 'run' && store.uri) store.access = runMemoryAccess();
+  if (process.env.FACTORY_MEMORY_ACCESS === 'run' && /^(s3|gs|gcs):/.test(store.uri ?? '')) store.access = runMemoryAccess();
   const prefix = process.env.MEMORY_PREFIX;
   const usesStore = Boolean(store.uri || store.root);
   const isPurposeBuilt = process.env.FACTORY_MEMORY_ARCHETYPE === 'purpose-built';

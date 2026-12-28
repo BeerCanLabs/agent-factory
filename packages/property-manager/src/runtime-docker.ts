@@ -74,14 +74,16 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
       const image = opts.images[agent.id] ?? (agent.createdFrom === 'configuration' ? (agent.artifact || opts.sharedImage) : undefined);
       if (!image) throw new Error(`no image mapped for ${agent.id} (FACTORY_DOCKER_IMAGES)`);
       const prefix = agent.memoryPrefix ?? agent.id;
-      if (opts.mindVolume) opts.ensureMindPath?.(prefix);
+      // SK4: a pool container has no agent yet, so no part of the memory volume is in it.
+      const mindVolume = ctx.ready === 'pool' ? undefined : opts.mindVolume;
+      if (mindVolume) opts.ensureMindPath?.(prefix);
       const env = {
         ...secrets,
         ...ctx.runEnv,
         AGENT_ID: agent.id,
         MEMORY_DIR: '/tmp/mind',
         MEMORY_PREFIX: prefix,
-        ...(opts.mindVolume ? { MEMORY_STORE_DIR: '/store' } : {}),
+        ...(mindVolume ? { MEMORY_STORE_DIR: '/store' } : {}),
       };
       const containerSpec = {
         Image: image,
@@ -98,8 +100,8 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
           Tmpfs: { '/tmp': 'rw,size=256m' },
           Memory: (opts.memoryMb ?? 512) * 1024 * 1024,
           PidsLimit: 256,
-          Mounts: opts.mindVolume
-            ? [{ Type: 'volume', Source: opts.mindVolume, Target: `/store/${prefix}`, VolumeOptions: { Subpath: prefix } }]
+          Mounts: mindVolume
+            ? [{ Type: 'volume', Source: mindVolume, Target: `/store/${prefix}`, VolumeOptions: { Subpath: prefix } }]
             : [],
         },
       };

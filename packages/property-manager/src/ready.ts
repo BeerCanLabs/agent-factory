@@ -1,5 +1,8 @@
 /**
- * Containers that wait for work (§6.18 RT7): started ahead of time, so a run begins without a cold start.
+ * Containers that wait for work (§6.18 RT7, §6.14 SK4): started ahead of time, so a run begins without a cold start.
+ *
+ * `warm`: one agent's own container, kept waiting for that agent. `pool`: the shared runtime with nobody's name on it, for
+ * any agent that runs on it; its cloud identity opens nothing at all, and what one run needs is given to it with the run.
  *
  * A waiting container has no run, no run token, no memory and no worker, so it calls no model and has nothing to lose. It
  * holds one secret of its own (kept here only as a hash) and asks the control plane for work with it. When a run starts,
@@ -12,11 +15,29 @@ import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import { agentStanding, bindAgentSecrets, secretGeneration, START_ALLOWANCE_MS, SYSTEM, type PropertyManagerState } from './lifecycle.js';
 import type { Run } from './runs.js';
 
-export type ReadyKind = 'warm';
+export type ReadyKind = 'warm' | 'pool';
+
+/**
+ * The compute the pool's containers run on, made like a helper's: no secrets, no memory, no agent. An agent id never starts
+ * with a hyphen, so no agent shares it, and the name is one that every cloud takes.
+ */
+export const READY_POOL_COMPUTE = '-ready-pool';
+
+/** SK4: the pool, as the control plane describes it. */
+export type ReadyPool = {
+  settings(): { enabled: boolean; size: number };
+  /** The shared runtime image now in force. */
+  image(): string | undefined;
+  /** Makes the pool's compute for this image. */
+  prepare(image: string): Promise<void>;
+  /** What this run needs beside its own environment. Undefined: it is not one the pool may serve, and it starts its own. */
+  job(agent: AgentRecord, run: Run, secrets: Record<string, string>): Record<string, string> | undefined;
+};
 
 type ReadyContainer = {
   id: string;
   kind: ReadyKind;
+  /** The agent it waits for; for the pool, `READY_POOL_COMPUTE`. */
   agentId: string;
   /** SHA-256 of the container's secret. */
   secretHash: string;
@@ -56,6 +77,8 @@ export type ReadyOptions = {
   active?: () => boolean;
   isDeploying?: (agentId: string) => boolean;
   now?: () => number;
+  /** SK4. Unset: there is no pool. */
+  pool?: ReadyPool;
   holdMs?: number;
   confirmMs?: number;
 };
@@ -70,6 +93,8 @@ export class ReadyContainers {
   private readonly taken = new Map<string, { secretHash: string; at: number }>();
   private readonly file?: StateFile<ReadyContainer[]>;
   private readonly now: () => number;
+  /** Seconds from asking for a pool container to it being ready, for the latest ones (RT4). */
+  private readonly prepared: number[] = [];
   private pass?: Promise<void>;
   private again = false;
 
@@ -94,6 +119,21 @@ export class ReadyContainers {
     const c = [...this.containers.values()].find((x) => x.agentId === agentId && x.readyAt);
     const trouble = this.trouble.get(agentId);
     return { waiting: Boolean(c), ...(c?.readyAt ? { since: c.readyAt } : {}), ...(!c && trouble && trouble.until > this.now() ? { retryAt: new Date(trouble.until).toISOString() } : {}) };
+  }
+
+  /** What the pool's settings page shows. */
+  poolStatus(): { supported: boolean; waiting: number; starting: number; retryAt?: string; secondsToReady?: number } {
+    const mine = this.free('pool');
+    const waiting = mine.filter((c) => c.readyAt).length;
+    const trouble = this.trouble.get(READY_POOL_COMPUTE);
+    const times = [...this.prepared].sort((a, b) => a - b);
+    return {
+      supported: this.supported && this.opts.pool?.image() !== undefined,
+      waiting,
+      starting: mine.length - waiting,
+      ...(trouble && trouble.until > this.now() ? { retryAt: new Date(trouble.until).toISOString() } : {}),
+      ...(times.length ? { secondsToReady: Number(times[Math.floor((times.length - 1) / 2)]!.toFixed(1)) } : {}),
+    };
   }
 
   /** The handles of every waiting container, so nothing takes one for a task without a run. */
@@ -125,6 +165,8 @@ export class ReadyContainers {
     if (!c.readyAt) {
       c.readyAt = new Date(this.now()).toISOString();
       this.save();
+      this.note(c, 'READY_CONTAINER_READY');
+      if (c.kind === 'pool') this.prepared.splice(0, this.prepared.length, ...this.prepared.slice(-19), this.age(c) / 1000);
       void this.tick();
     }
     if (!live.claim) {
@@ -149,10 +191,19 @@ export class ReadyContainers {
   // ---- the run's side ----------------------------------------------------------------------------------------------
 
   /** Gives the run to one waiting container. Undefined: there is none for it, and the run starts its own. */
-  async take(agent: AgentRecord, run: Run, runEnv: Record<string, string>, _secrets: Record<string, string>): Promise<{ handle: string; from: ReadyKind } | undefined> {
-    // An activation check has no memory and may run beside the agent's own run; a team's run may use only its team's folder.
-    if (!this.supported || run.trigger === 'smoke' || agent.ephemeral || run.teamId) return undefined;
-    const c = this.pick(agent);
+  async take(agent: AgentRecord, run: Run, runEnv: Record<string, string>, secrets: Record<string, string>): Promise<{ handle: string; from: ReadyKind } | undefined> {
+    // An activation check has no memory and may run beside the agent's own run.
+    if (!this.supported || run.trigger === 'smoke' || agent.ephemeral) return undefined;
+    // An agent's own waiting container can open the agent's own memory; a team's run may use only its team's folder.
+    let c = run.teamId ? undefined : this.pick('warm', agent.id, this.warmBuild(agent));
+    let env = runEnv;
+    if (!c) {
+      const pool = this.opts.pool;
+      const job = pool?.settings().enabled ? pool.job(agent, run, secrets) : undefined;
+      if (!job) return undefined;
+      env = { ...runEnv, ...job };
+      c = this.pick('pool', READY_POOL_COMPUTE, sha256(pool!.image() ?? ''));
+    }
     if (!c?.handle) return undefined;
     const live = this.live.get(c.id)!;
     const confirmed = await new Promise<boolean>((resolve) => {
@@ -162,7 +213,7 @@ export class ReadyContainers {
         resolve(ok);
       };
       // Set before anything is awaited, so no other run can choose the same container.
-      live.claim = { env: { ...runEnv }, settle };
+      live.claim = { env: { ...env }, settle };
       live.wake?.();
     });
     if (!confirmed) {
@@ -176,11 +227,15 @@ export class ReadyContainers {
     return { handle: c.handle, from: c.kind };
   }
 
-  private pick(agent: AgentRecord): ReadyContainer | undefined {
-    const build = this.warmBuild(agent);
-    return [...this.containers.values()]
-      .filter((c) => c.agentId === agent.id && c.readyAt && c.handle && c.build === build && !this.live.get(c.id)!.claim && this.age(c) < READY_MAX_MS && this.heard(c))
+  private pick(kind: ReadyKind, agentId: string, build: string): ReadyContainer | undefined {
+    return this.free(kind)
+      .filter((c) => c.agentId === agentId && c.readyAt && c.handle && c.build === build && this.age(c) < READY_MAX_MS && this.heard(c))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+  }
+
+  /** Those of one kind that no run has been given. */
+  private free(kind: ReadyKind): ReadyContainer[] {
+    return [...this.containers.values()].filter((c) => c.kind === kind && !this.live.get(c.id)!.claim);
   }
 
   // ---- keeping them ready -------------------------------------------------------------------------------------------
@@ -205,6 +260,48 @@ export class ReadyContainers {
   private async once(): Promise<void> {
     if (this.opts.active?.() === false) return;
     for (const [id, t] of this.taken) if (this.now() - t.at > START_ALLOWANCE_MS) this.taken.delete(id);
+    await Promise.all([this.keepWarm(), this.keepPool()]);
+  }
+
+  /** SK4: as many waiting as the setting says, each replaced before it is too old. */
+  private async keepPool(): Promise<void> {
+    const { pool } = this.opts;
+    const image = this.supported ? pool?.image() : undefined;
+    const { enabled, size } = pool?.settings() ?? { enabled: false, size: 0 };
+    const want = enabled && image ? size : 0;
+    const build = sha256(image ?? '');
+    await Promise.all(
+      this.free('pool').map(async (c) => {
+        if (!want) return this.stop(c, 'TURNED_OFF');
+        if (!this.heard(c)) {
+          await this.stop(c, c.readyAt ? 'LOST' : 'NEVER_READY');
+          this.failed(READY_POOL_COMPUTE);
+        } else if (c.build !== build) await this.stop(c, 'NEW_VERSION');
+        else if (this.age(c) >= READY_MAX_MS) await this.stop(c, 'REPLACED');
+        else if (c.readyAt && this.now() - Date.parse(c.readyAt) > SETTLED_MS) this.trouble.delete(READY_POOL_COMPUTE);
+      }),
+    );
+    if (!want) return;
+    const mine = this.free('pool').sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    const old = mine.filter((c) => this.age(c) >= READY_REPLACE_MS);
+    const fresh = mine.filter((c) => !old.includes(c));
+    // An old one goes when a new one is ready in its place.
+    const spare = old.length + fresh.filter((c) => c.readyAt).length - want;
+    await Promise.all(old.slice(0, Math.max(0, spare)).map((c) => this.stop(c, 'REPLACED')));
+    const extra = [...fresh.filter((c) => !c.readyAt), ...fresh.filter((c) => c.readyAt)].slice(0, Math.max(0, fresh.length - want));
+    await Promise.all(extra.map((c) => this.stop(c, 'TURNED_OFF')));
+    if ((this.trouble.get(READY_POOL_COMPUTE)?.until ?? 0) > this.now() || fresh.length >= want) return;
+    try {
+      await pool!.prepare(image!);
+    } catch (err) {
+      console.error(`[property-manager] the ready pool cannot be made: ${err instanceof Error ? err.message : String(err)}`);
+      return this.failed(READY_POOL_COMPUTE);
+    }
+    const agent = { id: READY_POOL_COMPUTE, computeId: READY_POOL_COMPUTE, name: 'Ready pool', provider: 'cloud', artifact: image, createdFrom: 'configuration' } as AgentRecord;
+    await Promise.all(Array.from({ length: want - fresh.length }, () => this.launch('pool', agent, build, {})));
+  }
+
+  private async keepWarm(): Promise<void> {
     // Containers no longer wanted go first, all at once: a paused agent must not wait for another agent's start.
     const wanted = new Map<string, AgentRecord>();
     const refused = new Map<string, string>();
@@ -214,7 +311,7 @@ export class ReadyContainers {
       if (why) refused.set(agent.id, why);
       else wanted.set(agent.id, agent);
     }
-    const free = () => [...this.containers.values()].filter((c) => !this.live.get(c.id)!.claim);
+    const free = () => this.free('warm');
     await Promise.all(free().filter((c) => !wanted.has(c.agentId)).map((c) => this.stop(c, refused.get(c.agentId) ?? 'TURNED_OFF')));
     await Promise.all(
       [...wanted.values()].map(async (agent) => {
@@ -257,12 +354,16 @@ export class ReadyContainers {
     const bound = await bindAgentSecrets(this.state, agent.ungated ?? agent.requires);
     // The same check a run gets (S1). It is tried again later, like any failed start.
     if (!bound.ok) return this.failed(agent.id);
+    await this.launch('warm', agent, build, bound.env);
+  }
+
+  private async launch(kind: ReadyKind, agent: AgentRecord, build: string, secrets: Record<string, string>): Promise<void> {
     const secret = randomBytes(32).toString('hex');
     this.state.secretValues.add(secret);
-    const c: ReadyContainer = { id: randomBytes(12).toString('hex'), kind: 'warm', agentId: agent.id, secretHash: sha256(secret), build, startedAt: new Date(this.now()).toISOString() };
+    const c: ReadyContainer = { id: randomBytes(12).toString('hex'), kind, agentId: agent.id, secretHash: sha256(secret), build, startedAt: new Date(this.now()).toISOString() };
     this.add(c);
     try {
-      const { handle } = await this.state.runtime.start(agent, bound.env, {
+      const { handle } = await this.state.runtime.start(agent, secrets, {
         runId: `ready-${c.id}`,
         ready: c.kind,
         abandoned: () => !this.containers.has(c.id),
@@ -279,7 +380,7 @@ export class ReadyContainers {
       if (!this.containers.has(c.id)) return;
       this.drop(c.id);
       const message = (err instanceof Error ? err.message : String(err)).split(secret).join('[redacted]');
-      console.error(`[property-manager] a waiting container for ${agent.id} did not start: ${message}`);
+      console.error(`[property-manager] a waiting container for ${kind === 'pool' ? 'the ready pool' : agent.id} did not start: ${message}`);
       this.note(c, 'READY_CONTAINER_FAILED');
       this.failed(agent.id);
     }
@@ -337,7 +438,7 @@ export class ReadyContainers {
   private note(c: ReadyContainer, action: string, run?: Run): void {
     this.state.ledger.append({
       timestamp: new Date().toISOString(),
-      agentId: c.agentId,
+      agentId: run?.agentId ?? (c.kind === 'pool' ? 'factory' : c.agentId),
       ...(run ? { runId: run.runId, ...(run.trigger ? { trigger: run.trigger } : {}) } : {}),
       type: 'action',
       action,

@@ -21,7 +21,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.signing.json && tsc",
-    "test": "tsx --test src/index.test.ts src/mind.test.ts src/shim.test.ts src/gatekeeper-egress-env.test.ts"
+    "test": "tsx --test src/index.test.ts src/mind.test.ts src/shim.test.ts src/gatekeeper-egress-env.test.ts src/skill-packages.test.ts src/wait-for-work.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

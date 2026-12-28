@@ -297,8 +297,48 @@ function folderStore(root: string): ObjectStore {
   };
 }
 
+// ---- the factory itself (a container that has no folder of its own mounted) -------------------------------------------
+
+/**
+ * SK4, RT9: where memory is a folder, the control plane reads and writes this run's part of it. The run token decides which
+ * folder that is, so no key names another agent's, and it stops working when the run ends.
+ */
+function factoryStore(env: NodeJS.ProcessEnv): ObjectStore {
+  const base = `${env.FACTORY_URL?.replace(/\/$/, '')}/api/v1/runs/${env.FACTORY_RUN_ID}/memory-objects`;
+  const auth = { Authorization: `Bearer ${env.FACTORY_RUN_TOKEN}` };
+  const at = (key: string) => `${base}/${encodeURIComponent(key)}`;
+  return {
+    async list(prefix, signal) {
+      const res = await request(`${base}?prefix=${encodeURIComponent(prefix)}`, () => ({ headers: auth }), 'memory list', signal);
+      if (!res.ok) await refuse(res, 'memory list');
+      return new Map(Object.entries(((await res.json()) as { objects: Record<string, string> }).objects));
+    },
+    async get(key, signal) {
+      const res = await request(at(key), () => ({ headers: auth }), 'memory read', signal);
+      if (!res.ok) await refuse(res, 'memory read');
+      return { body: Buffer.from(await res.arrayBuffer()), version: res.headers.get('x-object-version') ?? '' };
+    },
+    async put(key, body, o = {}) {
+      const cond: Record<string, string> = o.ifVersion === undefined ? {} : o.ifVersion === null ? { 'if-none-match': '*' } : { 'if-match': o.ifVersion };
+      const res = await request(at(key), () => ({ method: 'PUT', headers: { ...auth, ...cond, 'Content-Type': 'application/octet-stream' }, body: body as unknown as BodyInit }), 'memory write', o.signal);
+      if (res.status === 412) throw new VersionConflictError(key);
+      if (!res.ok) await refuse(res, 'memory write');
+      return (await res.json()) as { version: string; tag: string };
+    },
+    async delete(key, signal) {
+      const res = await request(at(key), () => ({ method: 'DELETE', headers: auth }), 'memory delete', signal);
+      if (!res.ok && res.status !== 404) await refuse(res, 'memory delete');
+    },
+    tagOf: (body) => md5(body),
+  };
+}
+
+/** `MEMORY_STORE_URI` of a run whose memory is reached through the factory. */
+export const FACTORY_STORE_URI = 'factory://memory';
+
 /** The store that holds one mind. Keys are relative to the mind's prefix. */
 export function openObjects(store: MindStore, prefix: string, env: NodeJS.ProcessEnv = process.env): ObjectStore {
+  if (store.uri === FACTORY_STORE_URI) return factoryStore(env);
   const m = /^(s3|gs|gcs):\/\/([^/]+)\/?(.*)$/.exec(store.uri ?? '');
   if (!m) {
     if (store.uri) throw new Error(`unknown mind store: ${store.uri}`);

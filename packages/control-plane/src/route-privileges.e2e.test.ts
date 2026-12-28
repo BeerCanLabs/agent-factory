@@ -63,6 +63,7 @@ const ATTESTATION = { privilege: 'ledger.attest-run-actor', role: 'gatekeeper-eg
 const SKILL = 'x';
 const ROUTES: RouteRow[] = [
   // viewer
+  { method: 'GET', path: '/api/v1/ready-pool', privilege: 'agents.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/runtime', privilege: 'agents.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/agents', privilege: 'agents.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/registry/agents', privilege: 'agents.read', role: 'viewer' },
@@ -208,6 +209,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/gatekeeper-egress/runs/nope/failover', privilege: 'egress.models.failover', role: 'gatekeeper-egress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/addons/assertion', privilege: 'egress.addons.assertion', role: 'gatekeeper-egress', exclusive: true, body: {} },
   // admin
+  { method: 'PUT', path: '/api/v1/ready-pool', privilege: 'runtime.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/runtime', privilege: 'runtime.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/fleet/state', privilege: 'fleet.state.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents', privilege: 'registry.register', role: 'admin', body: {} },
@@ -952,6 +954,11 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/hooks/hooked', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/input' },
       { method: 'GET', path: '/api/v1/runs/nope/memory-access' },
+      { method: 'GET', path: '/api/v1/runs/nope/skills/notes/package' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-objects' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-objects/a' },
+      { method: 'PUT', path: '/api/v1/runs/nope/memory-objects/a', body: {} },
+      { method: 'DELETE', path: '/api/v1/runs/nope/memory-objects/a' },
       { method: 'POST', path: '/api/v1/ready-containers/nope/claim', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/result', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/heartbeat', body: {} },

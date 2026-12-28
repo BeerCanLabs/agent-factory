@@ -14,3 +14,7 @@ export type StorageAccess =
 export { NOTEBOOK_ROTATION, VOLUMES_DIR, VOLUME_REQUESTS_DIR, isVolumeName, notebookEnv } from './notebook.js';
 export { Mind, openMind, type MindOptions, type SaveOutcome } from './mind.js';
 export { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';
+export { FACTORY_STORE_URI, VersionConflictError, openObjects, type ObjectStore } from './objects.js';
+export { safeName } from './archive.js';
+export type { SkillPin } from './skill-packages.js';
+export { waitForWork } from './wait-for-work.js';

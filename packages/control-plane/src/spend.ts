@@ -37,7 +37,7 @@ import {
 import type { Principal } from '@beercanlabs/factory-auth';
 import { bearerOf, json, readJson, requirePrivilege, scopedSubscriptionSpendForCaller, type FactoryState } from './app.js';
 import { houseStaffPrivileges, isHouseStaff } from './house-staff.js';
-import { isTerminal, routeEvents, SYSTEM } from '@beercanlabs/factory-property-manager';
+import { isTerminal, READY_POOL_COMPUTE, routeEvents, SYSTEM } from '@beercanlabs/factory-property-manager';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
 /** Agent tasks are registered at 0.25 vCPU / 0.5 GB (`aws/ecs.ts`). */
@@ -223,12 +223,14 @@ async function computeReport(state: FactoryState, now = new Date()) {
     .filter((t) => !serviceNames.has(t.group))
     .map((t) => {
       const agentId = t.group.replace(/^agent-/, '');
+      const pool = agentId === READY_POOL_COMPUTE;
       const record = state.agents.get(agentId);
       const warmDownSeconds = record?.warmDownSeconds;
       const ageSeconds = t.startedAt ? Math.max(0, Math.round((now.getTime() - Date.parse(t.startedAt)) / 1000)) : undefined;
-      const live = state.runs.list({ agentId, active: true });
-      // RT7: a container kept waiting has no run on purpose.
-      const waiting = live.length === 0 && state.ready?.status(agentId).waiting === true;
+      const live = pool ? state.runs.list({ active: true }).filter((r) => r.startedFrom === 'pool') : state.runs.list({ agentId, active: true });
+      // RT7, SK4: a container kept waiting has no run on purpose.
+      const inPool = pool ? state.ready?.poolStatus() : undefined;
+      const waiting = pool ? Boolean(inPool && inPool.waiting + inPool.starting > 0) : live.length === 0 && state.ready?.status(agentId).waiting === true;
       return {
         agentId,
         group: t.group,
@@ -240,11 +242,11 @@ async function computeReport(state: FactoryState, now = new Date()) {
         ageSeconds,
         hourlyUsd: Number(hourlyUsd(t.vcpu, t.memoryGb, t.spot).toFixed(5)),
         warmDownSeconds,
-        pastWarmDown: !waiting && ageSeconds !== undefined && ageSeconds > (warmDownSeconds ?? 0) + WARM_DOWN_GRACE_S,
+        pastWarmDown: !waiting && !(pool && live.length > 0) && ageSeconds !== undefined && ageSeconds > (warmDownSeconds ?? 0) + WARM_DOWN_GRACE_S,
         // A task with no live run is compute the factory no longer accounts for: an orphan.
         runState: live[live.length - 1]?.state ?? null,
         ...(waiting ? { waiting } : {}),
-        orphan: !waiting && (!record || live.length === 0),
+        orphan: !waiting && ((!record && !pool) || live.length === 0),
       };
     });
   return {
