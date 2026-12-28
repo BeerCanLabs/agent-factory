@@ -264,6 +264,8 @@ export type GatekeeperEgressOptions = {
   upstreamTimeoutMs?: number;
   /** M2: how long one factory model API call may take in all. Must be under the agent runtime's own limit (300 s). Default 285 s. */
   modelDeadlineMs?: number;
+  /** M2: how long a provider may send nothing before the next model is tried. Default 60 s. */
+  modelSilenceMs?: number;
   /** Tests: replaces the wait before a busy provider is tried once more. */
   busyRetryWaitMs?: () => number;
   meter?: Meter;
@@ -669,6 +671,9 @@ const MODEL_IDLE_MS = 300_000;
 
 /** M2: under the agent runtime's 300 s, with room for the answer to reach it. */
 const MODEL_DEADLINE_MS = 285_000;
+
+/** M2: how long a provider that was asked for a stream may send nothing while another model could still answer. */
+const MODEL_SILENCE_MS = 60_000;
 
 /** The caller closed its connection before it was answered. */
 function callerLeft(res: http.ServerResponse): boolean {
@@ -2578,8 +2583,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const { hold, guard } = held;
         // While another candidate remains, one attempt may use half of what is left.
         const left = deadline - Date.now();
-        const stop = stoppable(i < candidates.length - 1 && !namedOnly ? left / 2 : left);
-        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages), retryBusy: retryOnce(ctx, route, candidate, entry) });
+        const another = i < candidates.length - 1 && !namedOnly;
+        const stop = stoppable(another ? left / 2 : left);
+        // With nothing to change to, a slow model keeps all its time.
+        const stream = another ? { silenceMs: opts.modelSilenceMs ?? MODEL_SILENCE_MS } : {};
+        const done = await complete({ stream, entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages), retryBusy: retryOnce(ctx, route, candidate, entry) });
         stop.done();
         if (!done.ok) hold.release();
 
@@ -2902,7 +2910,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       const held = heldCall(ctx, price, { route, res, model, entry });
       const { hold, guard } = held;
       const stop = stoppable(deadline - Date.now());
-      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, model, price, retryBody.messages), retryBusy: retryOnce(ctx, route, model, entry) });
+      const again = await complete({ stream: {}, entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, model, price, retryBody.messages), retryBusy: retryOnce(ctx, route, model, entry) });
       stop.done();
       if (!again.ok) {
         hold.release();

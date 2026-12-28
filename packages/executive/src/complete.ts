@@ -66,6 +66,8 @@ export async function complete(args: {
   cachePrompt?: boolean;
   /** Ends the provider call in progress, and starts no other. */
   signal?: AbortSignal;
+  /** Ask the provider for a stream and put it together here (M2). The answer is the same as without it. */
+  stream?: { silenceMs?: number };
   /** Try a briefly busy provider once more (M2). `waitMs` replaces the wait, for tests; `onRetry` hears of it. */
   retryBusy?: { waitMs?: (err: ModelUpstreamError) => number | undefined; onRetry?: (err: ModelUpstreamError) => void };
 }): Promise<Completion> {
@@ -101,7 +103,7 @@ export async function complete(args: {
       r = { ...want, maxTokens: admitted.maxTokens };
     }
     try {
-      const result = asResult(await adapter.complete(args.entry, r, { signal: args.signal }));
+      const result = asResult(await adapter.complete(args.entry, r, { signal: args.signal, ...(args.stream ? { stream: args.stream } : {}) }));
       args.guard?.after(result.usage, r);
       return { ok: true, request: r, result };
     } catch (err) {

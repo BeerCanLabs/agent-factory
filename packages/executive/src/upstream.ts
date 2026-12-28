@@ -4,7 +4,15 @@
  */
 import { ModelUpstreamError } from './models.js';
 
-export type UpstreamCallOptions = { fetch: typeof fetch; timeoutMs?: number; signal?: AbortSignal };
+export type UpstreamCallOptions = {
+  fetch: typeof fetch;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /** M2: gives up when nothing at all arrives for this long, before the first bytes or between them. For streamed answers. */
+  silenceMs?: number;
+  /** Matches the end of a stream; reading stops there. */
+  lastEvent?: RegExp;
+};
 
 /** Milliseconds a `Retry-After` header asks to wait: seconds or an HTTP date. Undefined when absent or unreadable. */
 export function retryAfterMs(value: string | null | undefined, now = Date.now()): number | undefined {
@@ -29,18 +37,43 @@ function failure(err: unknown, signal: AbortSignal | undefined, answering: boole
 
 /** Sends the request and reads the whole answer. Any status is returned; a call that gets no complete answer throws. */
 export async function callProvider(url: string | URL, init: RequestInit, opts: UpstreamCallOptions): Promise<{ res: Response; text: string }> {
-  const limit = AbortSignal.timeout(opts.timeoutMs ?? 300_000);
-  const signal = opts.signal ? AbortSignal.any([opts.signal, limit]) : limit;
-  let res: Response;
+  const silent = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const heard = () => {
+    clearTimeout(timer);
+    if (opts.silenceMs !== undefined && Number.isFinite(opts.silenceMs)) timer = setTimeout(() => silent.abort(new DOMException('the provider went silent', 'TimeoutError')), opts.silenceMs);
+  };
+  const signal = AbortSignal.any([...(opts.signal ? [opts.signal] : []), AbortSignal.timeout(opts.timeoutMs ?? 300_000), silent.signal]);
+  heard();
+  let answering = false;
   try {
-    res = await opts.fetch(url, { ...init, signal });
+    const res = await opts.fetch(url, { ...init, signal });
+    answering = true;
+    heard();
+    if (opts.silenceMs === undefined && !opts.lastEvent) return { res, text: await res.text() };
+    return { res, text: await readAll(res, heard, opts.lastEvent) };
   } catch (err) {
-    throw failure(err, opts.signal, false);
+    throw failure(err, signal, answering);
+  } finally {
+    clearTimeout(timer);
   }
-  try {
-    return { res, text: await res.text() };
-  } catch (err) {
-    throw failure(err, opts.signal, true);
+}
+
+async function readAll(res: Response, heard: () => void, lastEvent?: RegExp): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    heard();
+    const from = Math.max(0, text.length - 256);
+    text += decoder.decode(value, { stream: true });
+    if (lastEvent?.test(text.slice(from))) {
+      void reader.cancel().catch(() => {});
+      return text;
+    }
   }
 }
 
