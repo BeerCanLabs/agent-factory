@@ -15,7 +15,22 @@ export type ModelPolicy = {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  /** The approved models the owner chose for some kinds of work (M2, GAP-552). A kind left out runs on the current model. */
+  modelsByWork?: ModelsByWork;
+  /** What the call is for, as the factory's run record says, never the model name or the messages in the call. */
+  work?: string;
 };
+
+/** The kinds of work an owner may choose a model for (M2, GAP-552). */
+export const MODEL_WORK_KINDS = ['schedule', 'background', 'helper'] as const;
+export type ModelWorkKind = (typeof MODEL_WORK_KINDS)[number];
+export type ModelsByWork = Partial<Record<ModelWorkKind, string>>;
+
+/** The model the owner chose for this kind of work, if any. */
+export function modelForWork(modelsByWork: ModelsByWork | undefined, work: string | undefined): string | undefined {
+  const kind = MODEL_WORK_KINDS.find((k) => k === work);
+  return kind && modelsByWork ? modelsByWork[kind] : undefined;
+}
 
 export type ModelCheck =
   | { allowed: true }
@@ -39,7 +54,7 @@ export type ModelSelection =
 
 /**
  * The model the factory serves for a call (M2, GAP-181). Agents never choose: the run's pin wins, then (in training
- * only, where the owner is trying models) the requested model, then currentModel, then primaryModel, then the policy's
+ * only, where the owner is trying models) the requested model, then the owner's choice for this kind of work, then currentModel, then primaryModel, then the policy's
  * first model, then the factory default. The requested name is returned only when it differs, so it can be recorded.
  */
 export function selectModel(policy: ModelPolicy, requested?: string): ModelSelection {
@@ -56,7 +71,7 @@ export function selectModel(policy: ModelPolicy, requested?: string): ModelSelec
   if (!policy.training && policy.currentModel === null) {
     return { ok: false, status: 403, code: 'model_not_allowed', detail: { model: requested ?? '' } };
   }
-  const chosen = (policy.training ? requested : undefined) ?? (policy.currentModel ?? policy.primaryModel ?? granted[0]);
+  const chosen = (policy.training ? requested : undefined) ?? modelForWork(policy.modelsByWork, policy.work) ?? (policy.currentModel ?? policy.primaryModel ?? granted[0]);
   if (!chosen) {
     if (policy.allowedModels) return { ok: false, status: 403, code: 'model_not_allowed', detail: { model: requested ?? '' } };
     return { ok: false, status: 503, code: 'no_default_model' };
@@ -69,7 +84,8 @@ export function selectModel(policy: ModelPolicy, requested?: string): ModelSelec
 
 /**
  * Resolves the deterministic sequence of failback candidates for an execution turn (§6.9 M2):
- * Returns unique([sel.model, effectivePrimary, secondaryModel]), bounded by approved models outside training.
+ * Returns unique([sel.model, currentModel, effectivePrimary, secondaryModel]), bounded by approved models outside training.
+ * currentModel is a second entry only when a model chosen for the kind of work leads.
  */
 export function failbackCandidates(policy: ModelPolicy, requested?: string): readonly string[] {
   const sel = selectModel(policy, requested);
@@ -79,7 +95,7 @@ export function failbackCandidates(policy: ModelPolicy, requested?: string): rea
   }
   const granted = policy.allowedModels ?? (policy.defaultModel ? [policy.defaultModel] : []);
   const effectivePrimary = policy.primaryModel === null ? undefined : (policy.primaryModel ?? granted[0]);
-  const rawList: (string | null | undefined)[] = [sel.model, effectivePrimary, policy.secondaryModel];
+  const rawList: (string | null | undefined)[] = [sel.model, policy.currentModel, effectivePrimary, policy.secondaryModel];
   const result: string[] = [];
   for (const m of rawList) {
     if (typeof m === 'string' && m.length > 0 && (policy.training || granted.includes(m))) {

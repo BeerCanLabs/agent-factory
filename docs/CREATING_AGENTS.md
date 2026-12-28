@@ -191,6 +191,30 @@ Content-Type: application/json
 }
 ```
 
+**A model for each kind of work (`modelsByWork`, `M2`, GAP-552).** An agent's scheduled, background and helper work can
+run on another of its approved models, for example a cheaper one. Set it in the console's **Models** tab, or:
+
+```http
+PUT /api/v1/agents/research-assistant/models
+Authorization: Bearer <token of someone who may set this agent's models>
+Content-Type: application/json
+
+{ "modelsByWork": { "schedule": "claude-haiku-4-5", "background": "claude-haiku-4-5" } }
+```
+
+- `schedule` is a run a schedule started. `background` is a background task the agent runs beside a chat. `helper` is a
+  helper this agent starts; it is used, in place of the model the agent names, only when the helper's own approved models
+  include it. Anything not named runs on the current model, and so does everything else the agent does.
+- Each choice must be in the agent's `models`. A kind left out of the request keeps its choice; `null` clears it.
+  Unapproving or retiring a model clears the choices that name it.
+- A run started with a model of its own keeps that model. If the chosen model does not answer, the current model is tried
+  next, then the primary and the secondary. The agent's current model changes only if it fails too.
+- What a run is comes from the factory's run record. A background task runs inside the chat's own run, so there the
+  agent's runtime says which calls are background work. All that can do is pick between models the agent is approved for.
+- See what each kind of work costs with `GET /api/v1/spend/work`, and check a cheaper model before choosing it:
+  `factory-bench --cartridge <dir> --agent <id> --models <current>,<cheaper> --repeat 5` runs the agent's `bench.yaml` five
+  times on each and prints the pass rate and the cost per finished task side by side. The cost of failed tries is included.
+
 **Delegated operations (`delegatedOps`, #962).** An admin can let a configuration agent build agents or skills for the
 person it is talking to: `"delegatedOps": ["agents.build"]` opens `POST /api/v1/runs/:id/builder` (catalog, validate,
 publish) and `"skills.build"` opens `POST /api/v1/runs/:id/skill-builder` (search, validate, register, attach, systems)

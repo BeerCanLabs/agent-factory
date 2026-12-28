@@ -297,7 +297,12 @@ export interface AgentPolicy {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
 }
+
+/** The approved model chosen for a kind of work; a kind left out runs on the current model (GAP-552). */
+export type ModelWorkKind = 'schedule' | 'background' | 'helper';
+export type ModelsByWork = Partial<Record<ModelWorkKind, string>>;
 
 /** A model this factory offers (M3, M5). */
 export interface OfferedModel {
@@ -367,6 +372,7 @@ export interface AgentModelsState {
   currentModel: string | null;
   primaryModel: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
   defaultModel: string | null;
 }
 
@@ -376,6 +382,7 @@ export interface SetAgentModelsInput {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string | null;
+  modelsByWork?: Partial<Record<ModelWorkKind, string | null>>;
 }
 
 /** What a skill declares it needs (SK2): a request, never a grant. */

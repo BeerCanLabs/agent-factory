@@ -31,6 +31,8 @@ export type ModelSummary = {
   costUsd: number;
   avgCostUsd: number;
   maxCostUsd: number;
+  /** Everything the model cost, failed runs included, over the runs that passed; null when none did. */
+  costPerFinishedUsd: number | null;
   avgSeconds: number;
 };
 
@@ -85,14 +87,18 @@ export async function runBench(
   agentId: string,
   suite: Bench,
   models: string[],
-  opts: { pollMs?: number; onCase?: (r: CaseResult) => void } = {},
+  opts: { pollMs?: number; repeat?: number; onCase?: (r: CaseResult) => void } = {},
 ): Promise<CaseResult[]> {
   const results: CaseResult[] = [];
+  const repeat = opts.repeat ?? 1;
+  if (!Number.isInteger(repeat) || repeat < 1) throw new Error('repeat must be a whole number of at least 1');
   for (const model of models) {
-    for (const c of suite.cases) {
-      const r = await runCase(client, agentId, model, c, opts);
-      opts.onCase?.(r);
-      results.push(r);
+    for (let round = 0; round < repeat; round++) {
+      for (const c of suite.cases) {
+        const r = await runCase(client, agentId, model, c, opts);
+        opts.onCase?.(r);
+        results.push(r);
+      }
     }
   }
   return results;
@@ -112,6 +118,7 @@ export function summarize(results: CaseResult[]): ModelSummary[] {
       costUsd: cost,
       avgCostUsd: rs.length ? cost / rs.length : 0,
       maxCostUsd: rs.reduce((m, r) => Math.max(m, r.costUsd), 0),
+      costPerFinishedUsd: passed ? cost / passed : null,
       avgSeconds: rs.length ? rs.reduce((s, r) => s + r.seconds, 0) / rs.length : 0,
     };
   });
@@ -125,14 +132,30 @@ function usd(n: number): string {
 export function matrix(summaries: ModelSummary[], runsPerMonth: number): string {
   const rows = [...summaries].sort((a, b) => b.passRate - a.passRate || a.avgCostUsd - b.avgCostUsd);
   const lines = [
-    `| Model | Pass rate | Avg cost / run | Projected / month (${runsPerMonth.toLocaleString('en-US')} runs) | Avg latency |`,
-    '|---|---|---|---|---|',
+    `| Model | Pass rate | Avg cost / run | Cost / finished task | Projected / month (${runsPerMonth.toLocaleString('en-US')} runs) | Avg latency |`,
+    '|---|---|---|---|---|---|',
     ...rows.map(
       (s) =>
-        `| ${s.model} | ${(s.passRate * 100).toFixed(0)}% (${s.passed}/${s.cases}) | ${usd(s.avgCostUsd)} | ${usd(s.avgCostUsd * runsPerMonth)} | ${s.avgSeconds.toFixed(1)}s |`,
+        `| ${s.model} | ${(s.passRate * 100).toFixed(0)}% (${s.passed}/${s.cases}) | ${usd(s.avgCostUsd)} | ${s.costPerFinishedUsd === null ? 'none finished' : usd(s.costPerFinishedUsd)} | ${usd(s.avgCostUsd * runsPerMonth)} | ${s.avgSeconds.toFixed(1)}s |`,
     ),
   ];
   return lines.join('\n');
+}
+
+/**
+ * Each model against the first one named: a cheaper model is worth choosing when it passes at least as often and costs
+ * less for each task it finishes.
+ */
+export function compare(summaries: ModelSummary[]): Array<{ model: string; against: string; passesAtLeastAsOften: boolean; costsLessPerFinished: boolean }> {
+  const [base, ...rest] = summaries;
+  if (!base) return [];
+  const cost = (s: ModelSummary) => s.costPerFinishedUsd ?? Infinity;
+  return rest.map((s) => ({
+    model: s.model,
+    against: base.model,
+    passesAtLeastAsOften: s.passRate >= base.passRate,
+    costsLessPerFinished: cost(s) < cost(base),
+  }));
 }
 
 /**

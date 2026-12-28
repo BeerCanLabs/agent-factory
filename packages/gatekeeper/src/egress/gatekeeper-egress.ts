@@ -7,9 +7,9 @@ import type { RunTokenVerifier } from '../run-token/index.js';
 import { canonicalizeRouteRequest, checkHold, gatedSecretOf, shownHeaders, type SecretCheckout, type SecretCheckoutOutcome, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
+import { checkStanding, costUsd, isZeroPrice, priceFor, workOfCall, type Price, type WorkKind } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, modelForWork, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelsByWork, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
@@ -108,6 +108,8 @@ export type Policy = {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  /** M2 (GAP-552): the approved model the owner chose for scheduled, background or helper work. */
+  modelsByWork?: ModelsByWork;
 };
 
 export type RunContext = {
@@ -119,7 +121,7 @@ export type RunContext = {
   gatedSecrets?: string[];
   /** Every action the agent's adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
   grantedActions?: DeclaredAction[];
-  run: { runId: string; agentId: string; state: string; live: boolean; model?: string };
+  run: { runId: string; agentId: string; state: string; live: boolean; model?: string; /** What started it, from the run record (GAP-551). */ work?: WorkKind };
   agentState: string;
   isBuiltin?: boolean;
   /**
@@ -167,6 +169,12 @@ export type RunContext = {
 
 /** S24: header a runtime sets on a factory model API call made on behalf of one of its adopted skills. */
 export const SKILL_CONTEXT_HEADER = 'x-factory-skill';
+
+/**
+ * GAP-552: the header a runtime sets to `background` on a model call for a background task, which runs inside the
+ * conversation's own run. Only the runtime knows this, so it is a claim, believed for no more than `workOfCall` allows.
+ */
+export const WORK_HEADER = 'x-factory-work';
 
 export type RunModelsInfo = {
   agentId: string;
@@ -385,6 +393,7 @@ const STRIP = new Set([
   'authorization',
   'x-api-key',
   'x-factory-run-token',
+  'x-factory-work',
   'x-upstream-authorization',
   // GAP-256: the org hint for a GraphQL call is the gatekeeper's, never GitHub's.
   'x-github-org',
@@ -1756,8 +1765,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   /** What the Executive needs to decide whether this run may use a model (E4, E7): shared by provider routes and the factory model API. */
-  function modelPolicyOf(ctx: RunContext, skillModel?: string): ModelPolicy {
+  function modelPolicyOf(ctx: RunContext, skillModel?: string, work?: WorkKind): ModelPolicy {
     return {
+      modelsByWork: ctx.policy.modelsByWork,
+      work,
       allowedModels: ctx.policy.models,
       defaultModel: activeDefaultModel,
       training: ctx.agentState === 'TRAINING',
@@ -1768,6 +1779,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       secondaryModel: ctx.policy.secondaryModel,
     };
   }
+
+  /** GAP-552: what this call is for: the run's own kind, or background when the runtime says so and the run allows it. */
+  function workOfRequest(ctx: RunContext, req: http.IncomingMessage): WorkKind {
+    return workOfCall(ctx.run.work ?? 'unknown', req.headers[WORK_HEADER] === 'background');
+  }
+
+  /** The part of a model call's ledger row that says it was background work; the factory adds every other kind itself. */
+  const workMeta = (work: WorkKind) => (work === 'background' ? { work } : {});
 
   /** S24: the bound model for the skill named by the call's skill-context header, when granted to this run. */
   function skillModelFor(
@@ -1924,7 +1943,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   type HeldCall = { hold: Hold; guard: CallGuard; counted(): { usage: Usage; action?: string } };
 
   /** E4: the hold for one factory model API call, and the guard that extends it before each provider call it makes. */
-  function heldCall(ctx: RunContext, price: Price, call: { route: Route; res: http.ServerResponse; model: string; entry: CatalogEntry }): HeldCall {
+  function heldCall(ctx: RunContext, price: Price, call: { route: Route; res: http.ServerResponse; model: string; entry: CatalogEntry; work: WorkKind }): HeldCall {
     const hold = holds.open(payerOf(ctx));
     let known: ModelUsage | null = null;
     let missing: ModelUsage | null = null;
@@ -1956,7 +1975,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
               action: 'METERING_GAP',
               hold: holds.open(payerOf(ctx)),
               dailyTokenCap: call.entry.dailyTokenCap,
-              extra: { provider: call.entry.provider, upstreamModel: call.entry.id, ...catalogEntryLedgerMeta(call.entry) },
+              extra: { provider: call.entry.provider, upstreamModel: call.entry.id, ...catalogEntryLedgerMeta(call.entry), ...workMeta(call.work) },
             });
             return;
           }
@@ -2385,7 +2404,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const skillBinding = skillModelFor(ctx, req, catalog);
     if (!skillBinding.ok) return deny(res, ctx, route, skillBinding.status, skillBinding.code, skillBinding.detail);
     const skillModel = skillBinding.model;
-    const selection = selectModel(modelPolicyOf(ctx, skillModel), requestedName);
+    const work = workOfRequest(ctx, req);
+    const selection = selectModel(modelPolicyOf(ctx, skillModel, work), requestedName);
     if (!selection.ok) return deny(res, ctx, route, selection.status, selection.code, 'detail' in selection ? selection.detail : undefined);
 
     const isBuiltin = Boolean(ctx.isBuiltin || SYSTEM_SERVICE_IDS.has(ctx.run.agentId));
@@ -2462,11 +2482,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     let round = 0;
 
     while (round < MAX_ROUNDS) {
-      const candidates = failbackCandidates(modelPolicyOf(ctx, skillModel), round === 0 ? requestedName : undefined);
+      const candidates = failbackCandidates(modelPolicyOf(ctx, skillModel, work), round === 0 ? requestedName : undefined);
       const failures: Failure[] = [];
       // A call that names one entry and never walks failback (a pinned run, or a training run's requested model, M2) is
       // refused, never served elsewhere, when that entry's subscription cannot serve it (M5(6), (7), (8)).
-      const named = modelPolicyOf(ctx, skillModel);
+      const named = modelPolicyOf(ctx, skillModel, work);
       const namedOnly = Boolean(named.pinnedModel) || (named.training && round === 0 && Boolean(requestedName));
       // Entries skipped because their subscription connection is limited, needs re-consent, or hit per-agent daily cap;
       // such a call is served by the next candidate without changing any selection (no `POLICY_UPDATED`).
@@ -2574,7 +2594,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         calls.get(res)?.start(candidate);
         const requestId = randomUUID();
         const t0 = performance.now();
-        const held = heldCall(ctx, price, { route, res, model: candidate, entry });
+        const held = heldCall(ctx, price, { route, res, model: candidate, entry, work });
         const { hold, guard } = held;
         // While another candidate remains, one attempt may use half of what is left.
         const left = deadline - Date.now();
@@ -2665,6 +2685,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             upstreamModel: entry.id,
             ...catalogEntryLedgerMeta(entry),
             ...(selection.requested ? { requestedModel: selection.requested } : {}),
+            ...workMeta(work),
           },
         }, res);
 
@@ -2725,10 +2746,29 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return send(res, lastFailure?.status ?? 500, lastFailure?.body ?? { error: 'model_call_failed' });
       }
 
-      if (succeeded.index > 0) {
-        const fromModel = candidates[0];
+      // GAP-552: a model chosen for a kind of work leads only that work. When it did not answer, the call goes on to the
+      // current model and that is recorded, but the agent's current model changes only if it failed too.
+      const workModel = named.pinnedModel ? undefined : modelForWork(named.modelsByWork, named.work);
+      const lead = succeeded.index > 0 && workModel === candidates[0] && workModel !== (named.currentModel ?? undefined) ? 1 : 0;
+      if (lead) {
+        const f = failures[0];
+        ledger(ctx, route, {
+          type: 'action',
+          action: 'MODEL_FAILOVER',
+          model: succeeded.candidate,
+          requestedModel: candidates[0],
+          models: [candidates[0], succeeded.candidate],
+          ...(f?.reason ? { failoverReason: f.reason } : {}),
+          ...(f?.connection ? { connection: f.connection } : {}),
+          ...(f?.resetAt ? { resetAt: f.resetAt } : {}),
+        });
+        if (f?.isSkip) skippedEntries.shift();
+        replies.recordFailover(ctx.run.runId, candidates[0], succeeded.candidate);
+      }
+      if (succeeded.index > lead) {
+        const fromModel = candidates[lead];
         const toModel = succeeded.candidate;
-        const firstFailure = failures[0];
+        const firstFailure = failures[lead];
         const firstFailureReason = firstFailure?.reason;
 
         if (firstFailure?.isSkip) {
@@ -2803,7 +2843,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
-        replies.recordFailover(ctx.run.runId, fromModel, toModel);
+        if (!lead) replies.recordFailover(ctx.run.runId, fromModel, toModel);
       }
 
       total = addUsage(total, succeeded.usage)!;
@@ -2899,7 +2939,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && retryAffordable && !throttled(ctx)) {
       // AP3.3: one more turn with the notice; metered, inside the budget and throttle, and held to AP1 like any answer.
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
-      const held = heldCall(ctx, price, { route, res, model, entry });
+      const held = heldCall(ctx, price, { route, res, model, entry, work });
       const { hold, guard } = held;
       const stop = stoppable(deadline - Date.now());
       const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, model, price, retryBody.messages), retryBusy: retryOnce(ctx, route, model, entry) });
@@ -2923,7 +2963,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             action,
             hold,
             dailyTokenCap: entry.dailyTokenCap,
-            extra: { provider: entry.provider, upstreamModel: entry.id, ...catalogEntryLedgerMeta(entry) },
+            extra: { provider: entry.provider, upstreamModel: entry.id, ...catalogEntryLedgerMeta(entry), ...workMeta(work) },
           },
           res,
         );

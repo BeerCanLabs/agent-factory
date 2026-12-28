@@ -660,16 +660,25 @@ const AgentRenameResponseSchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'New name' }),
 });
 
+// M2 (GAP-552): the approved model chosen for each kind of work; a kind left out runs on the current model.
+const modelsByWorkSchema = (description: string): JsonSchemaObject => jsonSchema.object({
+  schedule: jsonSchema.string({ description: 'Model for runs a schedule started' }),
+  background: jsonSchema.string({ description: 'Model for background tasks' }),
+  helper: jsonSchema.string({ description: 'Model for the helpers this agent starts, when the helper may use it' }),
+}, { description });
+
 const AgentModelsResponseSchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent identifier' }),
   defaultModel: jsonSchema.string({ description: 'Default model name' }),
   approvedModels: jsonSchema.array(jsonSchema.string(), { description: 'Allowed models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; a kind not named runs on the current model'),
 });
 
 const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   revision: jsonSchema.string({ description: 'Content revision of the stored policy (also the ETag). Send it back on PUT to refuse a stale write' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; a kind not named runs on the current model'),
   budgetUsd: jsonSchema.object({
     perDay: jsonSchema.number({ description: 'Daily limit' }),
     perMonth: jsonSchema.number({ description: 'Monthly limit' }),
@@ -1151,6 +1160,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   revision: jsonSchema.string({ description: 'Optional precondition: the revision GET returned. When it no longer matches the stored policy the write is refused with 409 policy_revision_conflict. Same as an If-Match header' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed egress network routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed AI models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; each must be in models'),
   budgetUsd: jsonSchema.object({
     perDay: jsonSchema.number({ description: 'Daily budget limit in USD', minimum: 0 }),
     perMonth: jsonSchema.number({ description: 'Monthly budget limit in USD', minimum: 0 }),
@@ -1185,6 +1195,7 @@ const AgentModelsBodySchema: JsonSchemaObject = jsonSchema.object({
   defaultModel: jsonSchema.string({ description: 'Primary model name' }),
   allowedModels: jsonSchema.array(jsonSchema.string(), { description: 'List of allowed model names' }),
   failoverModels: jsonSchema.array(jsonSchema.string(), { description: 'Ordered failover fallback models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work. Kinds left out keep their choice; null clears one'),
 });
 
 const AgentOwnersBodySchema: JsonSchemaObject = jsonSchema.object({

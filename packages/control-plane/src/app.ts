@@ -92,7 +92,7 @@ import {
   type Privilege,
   type SpeakAsGrantStore,
 } from '@beercanlabs/factory-bouncer';
-import { ModelAccessStore, applyApprovedModelAccess, canManageModels, handleModelAccessRoutes, isModelAccessChange, isRestricted, ledgerModelAccessDenied, modelAccessOf, restrictedAccessFor, restrictedRefusal } from './model-access.js';
+import { ModelAccessStore, applyApprovedModelAccess, canManageModels, handleModelAccessRoutes, isModelAccessChange, isRestricted, ledgerModelAccessDenied, modelAccessOf, policyModels, restrictedAccessFor, restrictedRefusal } from './model-access.js';
 import { validatePolicy, applyModelsRemoval, effectiveAgentModels, GLOBAL_POLICY_ID, type AgentPolicy, type PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
@@ -2816,6 +2816,8 @@ export async function setAgentModels(
     currentModel?: string | null;
     primaryModel?: string | null;
     secondaryModel?: string | null;
+    /** M2 (GAP-552): the kinds named change, null clears one, and a kind left out keeps its choice. */
+    modelsByWork?: Record<string, string | null> | null;
   },
   actor: string,
   req?: http.IncomingMessage,
@@ -2854,11 +2856,19 @@ export async function setAgentModels(
     }
   }
 
+  if (body.modelsByWork !== undefined && body.modelsByWork !== null && (typeof body.modelsByWork !== 'object' || Array.isArray(body.modelsByWork))) {
+    return { status: 400, body: { error: 'modelsByWork must be an object' } };
+  }
+  const workModels = Object.values(body.modelsByWork ?? {});
+  const notOffered = workModels.find((m) => typeof m === 'string' && m && !offeredNames.has(m));
+  if (notOffered) return { status: 400, body: { error: 'model_not_offered', model: notOffered } };
+
   const byomCheck = checkPersonalByomModelsForAgent(state, agentId, [
     ...(Array.isArray(body.approvedModels) ? body.approvedModels : []),
     body.currentModel,
     body.primaryModel,
     body.secondaryModel,
+    ...workModels,
   ]);
   if (!byomCheck.ok) {
     return {
@@ -2874,6 +2884,7 @@ export async function setAgentModels(
     const deduped = [...new Set(body.approvedModels)];
     if (deduped.length === 0) {
       next.models = [];
+      delete next.modelsByWork;
       delete next.currentModel;
       delete next.primaryModel;
       delete next.secondaryModel;
@@ -2901,6 +2912,10 @@ export async function setAgentModels(
   }
   if (body.currentModel !== undefined) {
     next.currentModel = body.currentModel;
+  }
+  if (body.modelsByWork !== undefined) {
+    const merged = body.modelsByWork === null ? {} : { ...next.modelsByWork, ...body.modelsByWork };
+    next.modelsByWork = Object.fromEntries(Object.entries(merged).filter(([, m]) => m !== null)) as AgentPolicy['modelsByWork'];
   }
   if (body.currentModel === null && next.primaryModel !== null && body.primaryModel === undefined) {
     next.primaryModel = null;
@@ -3187,7 +3202,7 @@ export async function handleRunMcp(state: FactoryState, payload: Record<string, 
       {
         name: 'spawn_subagent',
         title: 'Spawn Subagent',
-        description: 'Start a helper run: an allowed helper id, one of that helper\'s approvedModels (list_subagents) and the task prompt. Returns the run. When it ends, the factory wakes this agent once (trigger helper-run-ended, input event {parentRunId, helperRunId, subagent, state}). That woken run, or the spawning run, reads the result, and the woken run also its sibling helpers (same parentRunId), with GET /api/v1/runs/:id/subagents/runs/:helperRunId. One wake per helper: an early wake (siblings still running) or a wake that queues behind a run that already read the result must be a cheap no-op. Deploy order: this factory must be live before a skill stops polling for helpers.',
+        description: 'Start a helper run: an allowed helper id, one of that helper\'s approvedModels (list_subagents) and the task prompt. When the owner chose a model for this agent\'s helpers and that helper may use it, it is used and the one named here is not. Returns the run. When it ends, the factory wakes this agent once (trigger helper-run-ended, input event {parentRunId, helperRunId, subagent, state}). That woken run, or the spawning run, reads the result, and the woken run also its sibling helpers (same parentRunId), with GET /api/v1/runs/:id/subagents/runs/:helperRunId. One wake per helper: an early wake (siblings still running) or a wake that queues behind a run that already read the result must be a cheap no-op. Deploy order: this factory must be live before a skill stops polling for helpers.',
         inputSchema: { type: 'object', properties: { subagent: { type: 'string' }, model: { type: 'string' }, prompt: { type: 'string' } }, required: ['subagent', 'model', 'prompt'] },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
@@ -6700,6 +6715,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           ...(reconciled.currentModel !== undefined ? { currentModel: reconciled.currentModel } : {}),
           ...(reconciled.primaryModel !== undefined ? { primaryModel: reconciled.primaryModel } : {}),
           ...(reconciled.secondaryModel !== undefined ? { secondaryModel: reconciled.secondaryModel } : {}),
+          ...(body.modelsByWork === undefined && reconciled.modelsByWork ? { modelsByWork: reconciled.modelsByWork } : {}),
         };
       }
     }
@@ -6720,12 +6736,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       });
       return;
     }
-    const policyByomCheck = checkPersonalByomModelsForAgent(state, agentId, [
-      ...(checked.policy.models ?? []),
-      checked.policy.currentModel,
-      checked.policy.primaryModel,
-      checked.policy.secondaryModel,
-    ]);
+    const policyByomCheck = checkPersonalByomModelsForAgent(state, agentId, policyModels(checked.policy));
     if (!policyByomCheck.ok) {
       json(res, policyByomCheck.status, {
         error: policyByomCheck.error,
@@ -6849,7 +6860,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const runAgentKind = effectiveAgentKind(agent);
     const runActiveOwner = runAgentKind === 'personal' ? activePersonalOwnerOf(state, run.agentId) : undefined;
     json(res, 200, {
-      run: { runId: run.runId, agentId: run.agentId, state: run.state, live: !isTerminal(run.state), ...(run.model ? { model: run.model } : {}) },
+      run: { runId: run.runId, agentId: run.agentId, state: run.state, live: !isTerminal(run.state), work: workOf(run), ...(run.model ? { model: run.model } : {}) },
       agentState: agent.state,
       agentKind: runAgentKind,
       ...(runActiveOwner ? { activeOwnerPrincipalId: runActiveOwner } : {}),
@@ -8098,9 +8109,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       return;
     }
     // M6(2): the global policy is copied into new agents, so it never names a restricted model.
-    const globalRestricted = [...(checked.policy.models ?? []), checked.policy.currentModel, checked.policy.primaryModel, checked.policy.secondaryModel].find(
-      (m): m is string => typeof m === 'string' && isRestricted(state, m),
-    );
+    const globalRestricted = policyModels(checked.policy).find((m) => isRestricted(state, m));
     if (globalRestricted) {
       json(res, 403, { error: 'model_restricted', model: globalRestricted, message: `${globalRestricted} is only for agents an admin has approved, so it cannot be in the policy every agent starts from.` });
       return;

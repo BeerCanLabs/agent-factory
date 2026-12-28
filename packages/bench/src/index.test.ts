@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BenchCase } from '@beercanlabs/factory-contract';
-import { grade, matrix, recommend, runBench, runCase, summarize, type FactoryClient, type RunView } from './index.js';
+import { compare, grade, matrix, recommend, runBench, runCase, summarize, type FactoryClient, type RunView } from './index.js';
 
 const c = (expect: BenchCase['expect'], id = 'c1'): BenchCase => ({ id, input: 'x', expect, timeoutSeconds: 5 });
 const run = (state: string, result?: unknown): RunView => ({ runId: 'r', state, result, createdAt: '', updatedAt: '' });
@@ -67,6 +67,17 @@ describe('runBench', () => {
     assert.equal(big.costUsd, 0.04);
   });
 
+  it('repeats the set, and a failed run still counts in the cost of each finished one', async () => {
+    const client = fakeClient({ m: { states: ['WORKING', 'DONE'], result: 'yes', cost: 0.01 }, none: { states: ['WORKING', 'FAILED'], cost: 0.01 } });
+    const suite = { cases: [c({ status: 'DONE' }, 'a'), c({ status: 'DONE', contains: ['no'] }, 'b')] };
+    const [m, none] = summarize(await runBench(client, 'agent', suite, ['m', 'none'], { pollMs: 1, repeat: 3 }));
+    assert.deepEqual([m.cases, m.passed, m.passRate, Number(m.costPerFinishedUsd!.toFixed(6))], [6, 3, 0.5, 0.02]);
+    assert.equal(none.costPerFinishedUsd, null);
+    assert.match(matrix([none], 1), /none finished/);
+    assert.deepEqual(compare([m, none]), [{ model: 'none', against: 'm', passesAtLeastAsOften: false, costsLessPerFinished: false }]);
+    await assert.rejects(runBench(client, 'agent', suite, ['m'], { repeat: 0 }), /repeat/);
+  });
+
   it('a blocked run fails its case with the block reason instead of hanging', async () => {
     const client = fakeClient({ m: { states: ['WORKING', 'BLOCKED_BUDGET_EXCEEDED'], cost: 1 } });
     const r = await runCase(client, 'agent', 'm', c({ status: 'DONE' }), { pollMs: 1 });
@@ -84,14 +95,14 @@ describe('runBench', () => {
 
 describe('matrix and recommendation', () => {
   const summaries = [
-    { model: 'opus-like', cases: 50, passed: 49, passRate: 0.98, costUsd: 10, avgCostUsd: 0.2, maxCostUsd: 0.3, avgSeconds: 9 },
-    { model: 'haiku-like', cases: 50, passed: 40, passRate: 0.8, costUsd: 1, avgCostUsd: 0.02, maxCostUsd: 0.03, avgSeconds: 2 },
+    { model: 'opus-like', cases: 50, passed: 49, passRate: 0.98, costUsd: 10, avgCostUsd: 0.2, maxCostUsd: 0.3, costPerFinishedUsd: 10 / 49, avgSeconds: 9 },
+    { model: 'haiku-like', cases: 50, passed: 40, passRate: 0.8, costUsd: 1, avgCostUsd: 0.02, maxCostUsd: 0.03, costPerFinishedUsd: 1 / 40, avgSeconds: 2 },
   ];
 
   it('renders cost vs quality with a monthly projection', () => {
     const m = matrix(summaries, 10_000);
-    assert.match(m, /\| opus-like \| 98% \(49\/50\) \| \$0\.2000 \| \$2000 \|/);
-    assert.match(m, /\| haiku-like \| 80% \(40\/50\) \| \$0\.0200 \| \$200 \|/);
+    assert.match(m, /\| opus-like \| 98% \(49\/50\) \| \$0\.2000 \| \$0\.2041 \| \$2000 \|/);
+    assert.match(m, /\| haiku-like \| 80% \(40\/50\) \| \$0\.0200 \| \$0\.0250 \| \$200 \|/);
   });
 
   it('recommends the cheapest model that clears the bar, with a budget from observed cost', () => {
