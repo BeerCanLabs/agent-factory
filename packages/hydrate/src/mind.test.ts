@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -209,6 +211,37 @@ for (const kind of ['folder', 's3', 'gcs'] as const) {
       assert.deepEqual(rows((await wake()).dir), rows(a.dir));
       assert.ok(saves > 1, `saves ${saves}`);
       assert.equal((await keysOf(objects)).some((k) => k.endsWith('-journal')), false);
+    });
+
+    it('AM6 a file that becomes a database between the check and the read is copied by SQLite, without its journal', async () => {
+      const { wake } = fresh();
+      const a = await wake();
+      const path = join(a.dir, 'agent_state.db');
+      file(a.dir, 'agent_state.db', '');
+      file(a.dir, 'agent_state.db-journal', 'not yet');
+      const read = fsp.readFile;
+      let db: DatabaseSync | undefined;
+      fsp.readFile = (async (...args: Parameters<typeof read>) => {
+        if (args[0] === path && !db) {
+          rmSync(`${path}-journal`);
+          db = new DatabaseSync(path);
+          db.exec("PRAGMA journal_mode = PERSIST; CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('one')");
+          assert.ok(existsSync(`${path}-journal`));
+        }
+        return read(...args);
+      }) as typeof read;
+      syncBuiltinESMExports();
+      try {
+        assert.equal(await a.mind.save(), 'saved');
+      } finally {
+        fsp.readFile = read;
+        syncBuiltinESMExports();
+        db?.close();
+      }
+      assert.ok(db, 'the file changed between the check and the read');
+      const b = await wake();
+      assert.equal(existsSync(join(b.dir, 'agent_state.db-journal')), false);
+      assert.deepEqual(rows(b.dir), ['one']);
     });
 
     it('AM6 a copy SQLite cannot make right now fails the save and leaves the stored one; a damaged file is kept as it is', async () => {

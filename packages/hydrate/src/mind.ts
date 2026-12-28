@@ -66,12 +66,15 @@ async function walk(dir: string, rel = ''): Promise<Map<string, string>> {
   return out;
 }
 
+/** Every SQLite database starts with this. */
+const HEADER = Buffer.from('SQLite format 3\0', 'latin1');
+
 async function isDatabase(file: string): Promise<boolean> {
   const f = await open(file, 'r').catch((err) => (gone(err) ? undefined : Promise.reject(err)));
   if (!f) return false;
   try {
     const { bytesRead, buffer } = await f.read(Buffer.alloc(16), 0, 16, 0);
-    return bytesRead === 16 && buffer.toString('latin1') === 'SQLite format 3\u0000';
+    return bytesRead === 16 && buffer.equals(HEADER);
   } finally {
     await f.close();
   }
@@ -237,13 +240,19 @@ export class Mind {
       if (SIDECARS.some((s) => name.endsWith(s) && whole.has(name.slice(0, -s.length)))) continue;
       const file = join(this.dir, name);
       const copy = join(scratch, randomUUID());
-      if ((await isDatabase(file)) && (await databaseCopy(file, copy))) {
-        whole.add(name);
-        yield { name, file: copy };
-        await rm(copy, { force: true });
-        continue;
+      const read = () => readFile(file).catch((err) => (gone(err) ? undefined : Promise.reject(err)));
+      let body = (await isDatabase(file)) ? undefined : await read();
+      // What was read is looked at too: the agent may have made it a database since the check, and a raw copy may be half
+      // written, with a journal that undoes it.
+      if (!body || body.subarray(0, HEADER.length).equals(HEADER)) {
+        if ((await isDatabase(file)) && (await databaseCopy(file, copy))) {
+          whole.add(name);
+          yield { name, file: copy };
+          await rm(copy, { force: true });
+          continue;
+        }
+        body = await read();
       }
-      const body = await readFile(file).catch((err) => (gone(err) ? undefined : Promise.reject(err)));
       if (body) yield { name, body };
     }
   }
