@@ -190,7 +190,7 @@ export class Workspace {
     switch (name) {
       case 'workspace_run': {
         const seconds = Math.min(MAX_SECONDS, Math.max(1, Number(args.timeout_seconds) || DEFAULT_SECONDS));
-        const done = await this.#in(copy, ['bash', '-c', String(args.command ?? '')], { seconds });
+        const done = await this.#in(copy, ['bash', '--norc', '--noprofile', '-c', String(args.command ?? '')], { seconds });
         return { exitCode: done.code, ...(done.timedOut ? { stopped: `after ${seconds} seconds` } : {}), output: shorten(done.output) };
       }
       case 'workspace_read_file': return files('read', { path: args.path, offset: args.offset, limit: args.limit });
