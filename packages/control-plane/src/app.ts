@@ -6779,6 +6779,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const runGrants = {
       grantedActions: skillHolds.map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
       credentialGeneration: ledgerIndexOf(state).credentialGeneration,
+      // S1, GAP-479: named, so the egress never uses one as an ordinary credential. A helper's parent's count too.
+      gatedSecrets: [...new Set([...(agent.gated ?? []), ...((run.parentAgentId && state.agents.get(run.parentAgentId)?.gated) || [])])],
     };
 
     if (run.trigger === 'smoke') {

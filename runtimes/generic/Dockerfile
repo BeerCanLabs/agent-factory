@@ -9,7 +9,6 @@ RUN npm run build -w @beercanlabs/factory-hydrate
 
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 ARG CARTRIDGE=examples/echo-agent
-RUN apk add --no-cache aws-cli
 WORKDIR /app
 COPY --from=builder /app/packages/hydrate/package.json ./packages/hydrate/package.json
 COPY --from=builder /app/packages/hydrate/dist ./packages/hydrate/dist

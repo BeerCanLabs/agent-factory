@@ -3,9 +3,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { files, read } from './support.js';
 
-/** Every Dockerfile the factory ships. runtimes/agent-runtime changes with that runtime (TSK-643's hand-off) and joins this list then. */
-const ELSEWHERE = new Set(['runtimes/agent-runtime/Dockerfile']);
-const dockerfiles = ['packages', 'runtimes', 'agents'].flatMap((d) => files(d, (rel) => /(^|[./])Dockerfile$/.test(rel))).filter((f) => !ELSEWHERE.has(f));
+/** Every Dockerfile the factory ships. */
+const dockerfiles = ['packages', 'runtimes', 'agents'].flatMap((d) => files(d, (rel) => /(^|[./])Dockerfile$/.test(rel)));
 
 describe('BR2 factory images are repeatable', () => {
   it('BR2 the scan finds every shipped Dockerfile', () => {
@@ -15,6 +14,7 @@ describe('BR2 factory images are repeatable', () => {
       'packages/control-plane/Dockerfile',
       'packages/gatekeeper/Dockerfile',
       'packages/gatekeeper/ingress.Dockerfile',
+      'runtimes/agent-runtime/Dockerfile',
       'runtimes/generic/Dockerfile',
       'runtimes/python-staff/Dockerfile',
     ]);

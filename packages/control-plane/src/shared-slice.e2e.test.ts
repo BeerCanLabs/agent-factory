@@ -197,6 +197,13 @@ describe('shared slice (TSK-680)', { concurrency: false }, () => {
       f = await boot();
       assert.equal((await context(runId)).credentialGeneration, b.credentialGeneration);
     });
+
+    it('names the secrets the agent declares as gated, so the egress uses none of them without an approval (S1, GAP-479)', async () => {
+      const { runId } = await startRun();
+      assert.deepEqual((await context(runId)).gatedSecrets, []);
+      f.state.agents.get('ada')!.gated = ['PAYROLL_KEY'];
+      assert.deepEqual((await context(runId)).gatedSecrets, ['PAYROLL_KEY']);
+    });
   });
 
   describe('H11: safe retries', () => {
