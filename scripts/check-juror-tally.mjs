@@ -35,6 +35,9 @@ const FINDING_CELL_RE = /\bjuror[\s_-]*([123])\b(?:[ \t]*\([^()\n]{1,120}\))?[ \
 const NO_JURY_RE = /^\*\*Findings:\*\*[ \t]*none, no jury required\b/im;
 const FINDINGS_TABLE_RE = /^\|\s*ID\s*\|\s*Severity\s*\|/im;
 const TRUSTED_ASSOC = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+// The bots whose reviews count (DESIGN_AUTHORITY.md §6.21 BR5). Any other bot's review does not, whatever its access:
+// a workflow's own token can also review as a bot. Adding one needs the owner's approval.
+export const JUROR_BOTS = new Set(["agy-rev[bot]"]);
 
 function compareReviews(a, b) {
   const ta = Date.parse(a?.submitted_at || "") || 0;
@@ -55,7 +58,7 @@ function isAuthorizedReviewer(review, prAuthor) {
   if (author && login && login === author) return false;
   const assoc = String(review?.author_association || "").toUpperCase();
   const isBot = String(review?.user?.type || "").toLowerCase() === "bot";
-  return TRUSTED_ASSOC.has(assoc) || isBot;
+  return isBot || login.endsWith("[bot]") ? isBot && JUROR_BOTS.has(login) : TRUSTED_ASSOC.has(assoc);
 }
 
 /**

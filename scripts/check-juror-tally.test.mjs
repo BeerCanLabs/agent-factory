@@ -420,3 +420,17 @@ test("a 2-ballot sdlc-reviewer table (a juror shown as —) still fails", () => 
   const twoOfThree = `**Jurors:** juror-1 (gpt-oss-20b), juror-2 (grok-4.7-grok-sub), juror-3 (claude-haiku-5-5)\n\n| ID | Severity | Where | Finding | Votes | Decision |\n|---|---|---|---|---|---|\n| F1 | bug | \`a.ts:1\` | x | juror-1 (gpt-oss-20b): drop<br>juror-2 (grok-4.7-grok-sub): drop<br>juror-3 (claude-haiku-5-5): — | dropped (0/3) |`;
   assert.equal(parseJurorTally(twoOfThree).valid, false);
 });
+
+test("BR5 only a named bot's approval counts, whatever access another bot has", () => {
+  const approval = (user, author_association = "NONE") => evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "alice",
+    reviews: [{ id: 90, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", author_association, user, body: AGY_TALLY }],
+  }).ok;
+  assert.equal(approval({ login: "agy-rev[bot]", type: "Bot" }), true);
+  for (const login of ["github-actions[bot]", "agy-cody[bot]", "other-rev[bot]"]) {
+    for (const assoc of ["NONE", "MEMBER", "COLLABORATOR", "OWNER"]) assert.equal(approval({ login, type: "Bot" }, assoc), false, `${login} ${assoc}`);
+  }
+  assert.equal(approval({ login: "agy-rev[bot]", type: "User" }, "MEMBER"), false, "a name alone is not the bot");
+  assert.equal(approval({ login: "reviewer", type: "User" }, "MEMBER"), true, "people are judged as before");
+});

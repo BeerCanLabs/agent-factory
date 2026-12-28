@@ -13,6 +13,18 @@ import { pinnedEcrImage, type EcrSend } from "./image-digest.js";
 /** Container name in the agent task definition. The awslogs stream is `agent-<agentId>/<this>/<taskId>`. */
 export const AGENT_CONTAINER_NAME = "agent-container";
 
+/**
+ * An agent's `/tmp`, where its memory directory is, is held in memory (BR1), so the task needs room for both. FACTORY_AGENT_TMP_MIB
+ * raises it for a factory whose agents keep large notebooks; the task's memory follows, leaving the agent itself 256 MiB or more.
+ */
+export function agentTaskSize(env: NodeJS.ProcessEnv = process.env): { tmpMiB: number; memory: string } {
+  const raw = env.FACTORY_AGENT_TMP_MIB?.trim();
+  const tmpMiB = raw ? Number(raw) : 256;
+  const memory = [512, 1024, 2048].find((m) => m >= tmpMiB + 256); // what Fargate allows with 256 CPU units
+  if (!Number.isInteger(tmpMiB) || tmpMiB < 64 || !memory) throw new Error(`FACTORY_AGENT_TMP_MIB must be a whole number from 64 to 1792, not ${raw}`);
+  return { tmpMiB, memory: String(memory) };
+}
+
 /** The user agents run as, as in the Docker runtime. */
 const AGENT_USER = "1000:1000";
 
@@ -79,6 +91,7 @@ export async function registerAgentTaskDefinition(
   const mindBucket = process.env.FACTORY_MIND_BUCKET;
   const logGroup = process.env.FACTORY_LOG_GROUP;
   if (!mindBucket || !logGroup) throw new Error('FACTORY_MIND_BUCKET and FACTORY_LOG_GROUP must be set to register agent compute');
+  const size = agentTaskSize();
   // L4: the task definition names the image by digest, so what a wake runs is what was registered.
   const image = await pinnedEcrImage(imageUri, { ecr: deps.ecr });
   // S1: gatekeeper-held secrets (e.g. NOTION_API_KEY) are injected at egress by the gatekeeper-egress, never into the container.
@@ -102,7 +115,7 @@ export async function registerAgentTaskDefinition(
     networkMode: "awsvpc",
     requiresCompatibilities: ["FARGATE"],
     cpu: "256", // default minimal cpu
-    memory: "512", // default minimal memory
+    memory: size.memory,
     taskRoleArn,
     executionRoleArn: execRoleArn,
     containerDefinitions: [
@@ -118,7 +131,7 @@ export async function registerAgentTaskDefinition(
         linuxParameters: {
           capabilities: { drop: ["ALL"] },
           initProcessEnabled: true,
-          tmpfs: [{ containerPath: "/tmp", size: 256, mountOptions: ["rw", "nosuid", "nodev", "mode=1777"] }],
+          tmpfs: [{ containerPath: "/tmp", size: size.tmpMiB, mountOptions: ["rw", "nosuid", "nodev", "mode=1777"] }],
         },
         stopTimeout: 120, // the most Fargate allows
         // The shim (packages/hydrate) pulls the mind into MEMORY_DIR before the worker starts and pushes it after.

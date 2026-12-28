@@ -289,11 +289,19 @@ describe('egress_mode none is always flagged (CI)', () => {
 });
 
 describe('landing-zone mock-provider tests run in CI and in the conformance script (#1009)', () => {
-  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs init -backend=false then terraform test in landing-zones/aws', () => {
+  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs every aws part, each init -backend=false then terraform test', async () => {
     const ci = read('.github/workflows/ci.yml');
-    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@v3[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
-    assert.match(ci, /terraform -chdir=landing-zones\/aws init -backend=false\b/);
-    assert.match(ci, /terraform -chdir=landing-zones\/aws test\b/);
+    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@[0-9a-f]{40} # v3\.[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
+    assert.match(ci, /run: node \.github\/scripts\/run-tests\.mjs "\$PART"/);
+    const { parts } = await import(new URL('../../../.github/scripts/run-tests.mjs', import.meta.url).href) as { parts(): Record<string, string[][]> };
+    const aws = Object.entries(parts()).filter(([name]) => name.startsWith('terraform-aws-'));
+    assert.ok(aws.length > 0);
+    for (const [name, commands] of aws) {
+      assert.ok(ci.includes(name), `ci.yml runs ${name}`);
+      const text = commands.map((c) => c.join(' '));
+      assert.match(text[0], /^terraform -chdir=landing-zones\/aws init -backend=false\b/);
+      assert.match(text.at(-1)!, /^terraform -chdir=landing-zones\/aws test\b/);
+    }
   });
 
   it('landing-zones/aws/tests holds the tftest files for defaults, nat and the egress modes', () => {

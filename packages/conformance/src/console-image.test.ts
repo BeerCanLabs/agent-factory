@@ -18,6 +18,7 @@ describe('console image carries everything server.ts imports at run time (#925)'
     const out = execFileSync(join(repoRoot, 'node_modules/.bin/esbuild'), bundle!.split(/\s+/), { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     const imports = [...out.matchAll(/^import\b[^;]*?from\s+"([^"]+)";/gm)].map((m) => m[1]);
     assert.ok(imports.length > 0);
+    assert.ok(out.includes('PORTAL_COLORS'), 'the setup page’s Portal tokens are in it');
     assert.deepEqual(imports.filter((i) => !i.startsWith('node:')), [], 'the image crashed with ERR_MODULE_NOT_FOUND when an import was missing from it');
   });
 });
