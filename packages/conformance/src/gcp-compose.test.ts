@@ -190,9 +190,11 @@ describe('AS4 a Google Cloud add-on is alone with its data and has no way out (G
 describe('E1 the egress machine accepts its callers (GAP-498)', () => {
   it('its own firewall, which refuses by default, is opened for the factory network on the gatekeeper port before anything else', () => {
     const vm = read('landing-zones/gcp/egress.tf');
-    const open = vm.search(/iptables -I INPUT 1 -p tcp --dport 8081 -s \$\{var\.vpc_supernet\} -j ACCEPT/);
-    assert.ok(open > 0 && open < vm.indexOf('TOKEN=$(curl'));
-    assert.match(vm, /iptables -C INPUT -p tcp --dport 8081/, 'a restart adds no second rule');
+    const rules = vm.split('\n').filter((line) => /^\s*iptables /.test(line)).map((line) => line.trim());
+    // One line for each network mode: look for the rule, and add it only when it is missing, so a restart adds no second one.
+    const rule = (nic: string) => `INPUT ${nic}-p tcp --dport 8081 -s \${var.vpc_supernet} -j ACCEPT`;
+    assert.deepEqual(rules, ['-i eth1 ', ''].map((nic) => `iptables -w -C ${rule(nic)} 2>/dev/null || iptables -w -I ${rule(nic)}`));
+    assert.ok(vm.lastIndexOf('iptables -w -I') < vm.indexOf('TOKEN=$(curl'));
     assert.doesNotMatch(vm, /iptables[^\n]*(0\.0\.0\.0\/0|-P INPUT ACCEPT|-F)/);
   });
 });
