@@ -142,20 +142,9 @@ resource "google_compute_forwarding_rule" "agent_control_plane" {
   depends_on            = [google_compute_subnetwork.proxy]
 }
 
-resource "google_dns_managed_zone" "factory_internal" {
-  count      = local.perimeter_on ? 1 : 0
-  name       = "${local.name}-internal"
-  dns_name   = "factory.internal."
-  visibility = "private"
-  private_visibility_config {
-    networks { network_url = google_compute_network.factory.id }
-  }
-  depends_on = [google_project_service.apis]
-}
-
 resource "google_dns_record_set" "agent_control_plane" {
   count        = local.perimeter_on ? 1 : 0
-  managed_zone = google_dns_managed_zone.factory_internal[0].name
+  managed_zone = google_dns_managed_zone.factory_internal.name
   name         = "${local.agent_control_plane_host}."
   type         = "A"
   ttl          = 300

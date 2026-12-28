@@ -9,7 +9,7 @@ const tokens = new RunTokens('tunnel-test-run-token-key-0123456789abc');
 const listen = (s: net.Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as net.AddressInfo).port)));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe('E1 E4 raw egress needs its own grant and ends with it (GAP-470)', { concurrency: false }, () => {
+describe('E1 E4 raw egress needs its own grant and ends with it (GAP-541)', { concurrency: false }, () => {
   const rows: Array<Record<string, any>> = [];
   const dns = new Map<string, string[]>();
   let lookups: string[] = [];

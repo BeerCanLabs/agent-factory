@@ -6,6 +6,16 @@ import urllib.error
 import urllib.request
 
 
+_ORIGINAL_URLOPEN = urllib.request.urlopen
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):
+    if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _DIRECT.open(req, timeout=timeout)
+
+
 class SkillBuilderClient:
     """POST /api/v1/runs/:id/skill-builder. The caller on the run is the authority."""
 
@@ -25,7 +35,7 @@ class SkillBuilderClient:
             headers={"content-type": "application/json", "authorization": f"Bearer {self.token}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as res:
+            with _urlopen(req, timeout=60) as res:
                 raw = res.read().decode("utf-8")
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as err:
@@ -97,7 +107,7 @@ class ModelClient:
             headers={"content-type": "application/json", "authorization": f"Bearer {self.token}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=300) as res:
+            with _urlopen(req, timeout=300) as res:
                 return json.loads(res.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
             try:

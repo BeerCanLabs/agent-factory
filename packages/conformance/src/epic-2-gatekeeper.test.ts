@@ -1,4 +1,4 @@
-// DESIGN_AUTHORITY.md E1, E4 (GAP-470): raw egress needs its own host grant, reaches only the address that was
+// DESIGN_AUTHORITY.md E1, E4 (GAP-541): raw egress needs its own host grant, reaches only the address that was
 // checked, and ends when the run may no longer send. The behaviour suites are in packages/gatekeeper/src/egress.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';

@@ -208,6 +208,10 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = google_storage_bucket.addons.name
       }
       env {
+        name  = "FACTORY_URL"
+        value = local.control_plane_url
+      }
+      env {
         name  = "FACTORY_PUBLIC_BASE_URL"
         value = local.api_hostname != "" ? "https://${local.api_hostname}" : ""
       }

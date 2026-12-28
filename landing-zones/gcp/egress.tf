@@ -11,7 +11,7 @@
 
 locals {
   gw_internal_ip = cidrhost(var.egress_cidr, 10)
-  gw_url         = "http://${local.gw_internal_ip}:8081"
+  gw_url         = "http://gatekeeper-egress.factory.internal:8081"
   gw_factory_gw  = cidrhost(var.egress_cidr, 1)
   gw_cloud_init  = <<-CLOUDINIT
     #cloud-config

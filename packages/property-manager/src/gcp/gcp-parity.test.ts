@@ -127,16 +127,29 @@ describe('GCP DeployProvider parity (TSK-561)', () => {
     const saved = { ...process.env };
     process.env.FACTORY_GCP_PROJECT = 'acme-proj';
     try {
-      const fakeFetch = (async () => ({
-        ok: true,
-        json: async () => ({ entries: [{ timestamp: '2026-12-27T00:00:00Z', textPayload: 'hello' }] }),
-      })) as unknown as typeof fetch;
+      const filters: string[] = [];
+      const fakeFetch = (async (_url: string, init?: RequestInit) => {
+        if (init?.body) filters.push((JSON.parse(String(init.body)) as { filter?: string }).filter ?? '');
+        return {
+          ok: true,
+          json: async () => ({ entries: [{ timestamp: '2026-12-27T00:00:00Z', textPayload: 'hello' }] }),
+        };
+      }) as unknown as typeof fetch;
       const logs = await readAgentRunLogs('donna', 'projects/p/locations/r/jobs/factory-agent-donna/executions/exec-1', {
         limit: 10,
         fetch: fakeFetch,
         getAccessToken: async () => 'tok',
       });
       assert.deepEqual(logs.lines, [{ ts: '2026-12-27T00:00:00Z', message: 'hello' }]);
+      assert.match(filters[0], /resource\.labels\.job_name="factory-agent-donna"/);
+
+      process.env.FACTORY_CLOUDRUN_JOBS = 'echo-agent:factory-prod-ag-echo-agent,llm-summarizer:factory-prod-ag-llm-summarizer';
+      await readAgentRunLogs('echo-agent', 'projects/p/locations/r/jobs/factory-prod-ag-echo-agent/executions/exec-2', {
+        limit: 10,
+        fetch: fakeFetch,
+        getAccessToken: async () => 'tok',
+      });
+      assert.match(filters[1], /resource\.labels\.job_name="factory-prod-ag-echo-agent"/);
 
       const b = await readAgentBuild('donna', 'bld-1', {
         client: { async getBuild() { return [{ id: 'bld-1', status: 'SUCCESS' }] as any; } },

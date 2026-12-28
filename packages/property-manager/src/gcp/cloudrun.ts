@@ -7,6 +7,7 @@ import { JobsClient, protos } from '@google-cloud/run';
 import { GoogleAuth } from 'google-auth-library';
 import { toGcpSecretId } from '@beercanlabs/factory-secrets-bind';
 import { RunLogsUnavailableError, type RunLogLine, type RunLogPage } from '../runtime.js';
+import { parseJobMap } from '../runtime-cloudrun.js';
 import { agentContainerSecrets, secretName } from '../aws/gatekeeper-held.js';
 import { pinnedArImage, type GcpRegistryClient } from './image-digest.js';
 
@@ -200,7 +201,8 @@ export async function readAgentRunLogs(
   const limit = Math.min(Math.max(1, Math.floor(opts.limit || 200)), 1000);
   const execShort = executionHandle.split('/').pop() || executionHandle;
   if (!/^[A-Za-z0-9-]+$/.test(execShort) || !/^[A-Za-z0-9-]+$/.test(agentId)) throw new RunLogsUnavailableError();
-  const filter = `resource.type="cloud_run_job" AND resource.labels.job_name="factory-agent-${agentId}" AND labels."run.googleapis.com/execution_name"="${execShort}"`;
+  const jobName = parseJobMap(process.env.FACTORY_CLOUDRUN_JOBS)[agentId] || `factory-agent-${agentId}`;
+  const filter = `resource.type="cloud_run_job" AND resource.labels.job_name="${jobName}" AND labels."run.googleapis.com/execution_name"="${execShort}"`;
   const fetchFn = opts.fetch ?? fetch;
   try {
     const token = opts.getAccessToken
