@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SKILL_ACTION_ID, SKILL_ACTION_METHODS, skillActionSchema } from './actions.js';
 import { addonActionIssue, addonOfRoute } from './addon.js';
 import { canonicalArchetype, connectionSchema, credentialSource, secretName } from './schema.js';
 
@@ -53,27 +54,7 @@ export type SkillDataCategory = (typeof SKILL_DATA_CATEGORIES)[number];
 /** An agent id, as a skill's `owner` names it: lowercase letters, digits, `-` and `_`. */
 export const SKILL_OWNER = /^[a-z0-9][a-z0-9_-]*$/;
 
-export const SKILL_ACTION_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
-
-/** Action ids are lowercase letters and digits, words joined by single hyphens or underscores (e.g. post-message, send_email). */
-export const SKILL_ACTION_ID = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
-
-/**
- * One thing a skill does at a system (E11): the route it goes through, the method and the path. `hold` has no default
- * (E9: there is no factory default): the author says true (a person approves the exact request first) or false.
- */
-export const skillActionSchema = z
-  .object({
-    id: z.string().max(64).regex(SKILL_ACTION_ID, 'action id must be lowercase kebab-case or snake_case (e.g. post-message or send_email)'),
-    route: z.string().min(1),
-    method: z.enum(SKILL_ACTION_METHODS),
-    path: z.string().max(512).regex(/^\/(?!\/)[^\s?#]*$/, 'action path must start with a single "/" and hold no query, fragment or spaces'),
-    hold: z.boolean({
-      required_error: 'action must declare hold: true (a person approves it first) or hold: false (autonomous); there is no default (E9)',
-      invalid_type_error: 'hold must be true or false',
-    }),
-  })
-  .strict();
+export { SKILL_ACTION_ID, SKILL_ACTION_METHODS, skillActionSchema };
 
 export const skillSmokeSchema = z
   .object({

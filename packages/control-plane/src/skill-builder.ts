@@ -30,6 +30,7 @@
  * not allowlisted is denied there and queued with `propose_system` semantics (`bound: false`). The snippet is
  * size-capped and framed as untrusted data (GAP-335, TSK-424, #704).
  */
+import { approveSkillActions } from './action-grants.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { authorize, type AuthorizeResource, type Privilege } from '@beercanlabs/factory-bouncer';
@@ -679,6 +680,7 @@ export async function handleSkillBuilder(
       },
     );
     if (written.created) ledgerVersion(state, written.record, caller.actor);
+    approveSkillActions(state, agentId, skillId, caller);
     json(res, 200, { ok: true, agentId, skillId, version, configVersion: written.record.version });
     return;
   }

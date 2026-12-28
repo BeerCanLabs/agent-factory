@@ -156,3 +156,11 @@ describe('egressOf add-ons (§6.20 AS6, GAP-540)', () => {
     assert.deepEqual(skillRoutesOf({ skills: [{ id: 'notes', routes: ['addon:fleet', 'https://x'] }] }).skillRoutes?.notes, ['addon:fleet']);
   });
 });
+
+describe('E11 the actions a cartridge declares (TSK-722)', () => {
+  it('keeps the well-formed ones with their system, and leaves out one that is not', () => {
+    const ok = { id: 'list', route: 'crm', method: 'GET', path: '/contacts', hold: false };
+    assert.deepEqual(egressOf({ egress: { actions: [ok, { ...ok, hold: undefined }, 'x'] } }), { egress: { routes: ['crm'], hosts: [], actions: [ok] } });
+    assert.deepEqual(egressOf({ egress: { actions: 'all' } }), {});
+  });
+});

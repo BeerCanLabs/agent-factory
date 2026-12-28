@@ -179,6 +179,7 @@ export function toTfvars(cfg) {
     shared_runtime_repo: rt?.repo ?? '',
     lock_ledger_retention: g.lock_ledger_retention === true,
     gatekeeper_private_hosts: g.gatekeeper_private_hosts ?? [],
+    enforce_declared_actions: g.enforce_declared_actions !== false,
     ...(g.perimeter ? { perimeter: { access_policy_id: String(g.perimeter.access_policy_id), mode: g.perimeter.mode ?? 'dry_run', operators: g.perimeter.operators } } : {}),
     // Tier settings. Left out when the record has no tier, so the module's own defaults apply.
     ...Object.fromEntries(TIER_SETTINGS.filter((k) => cfg[k] !== undefined).map((k) => [k, cfg[k]])),

@@ -298,6 +298,40 @@ export interface AgentPolicy {
   primaryModel?: string | null;
   secondaryModel?: string;
   modelsByWork?: ModelsByWork;
+  /** E11: the approved actions by service. Sent back as read; changed only with setActionGrants. */
+  actionGrants?: Record<string, unknown>;
+}
+
+/** E11: one kind of action an agent tried at a connected service that nobody approved. */
+export interface UndeclaredAction {
+  agentId: string;
+  system: string;
+  method?: string;
+  /** The shape of the path, with ids left out. */
+  path?: string;
+  count: number;
+  lastSeen: string;
+  outcome: 'refused' | 'recorded';
+  /** The agent lists it, but no policy owner has approved it. */
+  needsApproval?: boolean;
+}
+
+/** E11: one action an agent lists at a connected service. */
+export interface ApprovableAction {
+  id: string;
+  skillId?: string;
+  method: string;
+  path: string;
+  approved: boolean;
+  /** A person approves each request first (E9): the author said so, or an admin did. */
+  hold: boolean;
+  declaredHold: boolean;
+}
+
+export interface AgentActionGrants {
+  agentId: string;
+  applies: boolean;
+  systems: Array<{ system: string; allowed: boolean; credential?: string; approvedBy?: string; approvedAt?: string; actions: ApprovableAction[] }>;
 }
 
 /** The approved model chosen for a kind of work; a kind left out runs on the current model (GAP-552). */
@@ -398,8 +432,7 @@ export type SkillVisibility = 'public' | 'private';
 
 /**
  * One thing a skill does at a system (SK2, E11). `hold: true` is human-in-the-loop: a person approves the exact request
- * first (E9). `hold: false` is autonomous. A declared hold is shown here but enforced only once grants carry actions
- * (GAP-070).
+ * first (E9). `hold: false` is autonomous. The gatekeeper-egress enforces it action by action.
  */
 export interface SkillAction {
   id: string;

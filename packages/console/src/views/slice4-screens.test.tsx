@@ -156,8 +156,8 @@ describe('decision 2: People and Security tabs', () => {
     assert.match(notAdmin, /You don&#x27;t have access to this page\./);
   });
 
-  it('Security has Sign-in methods, Sessions, API keys and Old sign-in methods, each for whoever could open it before', () => {
-    assert.deepEqual(securityTabsFor(true, true).map((t) => t.label), ['Sign-in methods', 'Sessions', 'API keys', 'Old sign-in methods']);
+  it('Security has Sign-in methods, Sessions, API keys, Old sign-in methods and Actions not approved, each for whoever could open it before', () => {
+    assert.deepEqual(securityTabsFor(true, true).map((t) => t.label), ['Sign-in methods', 'Sessions', 'API keys', 'Old sign-in methods', 'Actions not approved']);
     assert.deepEqual(securityTabsFor(false, false).map((t) => t.label), ['Sessions', 'API keys']);
     assert.deepEqual(securityTabsFor(false, true).map((t) => t.label), ['Sessions', 'API keys', 'Old sign-in methods']);
     assert.equal(defaultSecurityTab(true, true), 'sign-in');

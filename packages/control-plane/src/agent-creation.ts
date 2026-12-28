@@ -10,6 +10,7 @@
  * until an admin grants it (E7), its roles may name only skills it has adopted, and it is owned by whoever created it.
  * Existing agents are untouched. The factory refuses to register a new agent id the old way (`registrationRefusal`).
  */
+import { approveSkillActions } from './action-grants.js';
 import { isHouseStaff } from './house-staff.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
@@ -1536,6 +1537,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
       state.policies.set(agentId, {
         ...existingPolicy,
         routes: existingPolicy.routes.filter((r) => !uncoveredSet.has(r)),
+        ...(existingPolicy.actionGrants ? { actionGrants: Object.fromEntries(Object.entries(existingPolicy.actionGrants).filter(([system]) => !uncoveredSet.has(system))) } : {}),
         ...(existingPolicy.addons ? { addons: Object.fromEntries(Object.entries(existingPolicy.addons).filter(([name]) => !uncoveredSet.has(addonRoute(name)))) } : {}),
       });
     }
@@ -1668,6 +1670,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     registryOf(state).save(agent);
 
     ledgerVersion(state, stored, principal.actor);
+    for (const s of validatedSkills) approveSkillActions(state, agent.id, s.id, principal);
     await detachDisallowedPersonalModelsOnAgent(state, agent.id, principal.actor, 'agent converted (D15)');
 
     state.ledger.append({

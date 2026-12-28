@@ -103,6 +103,8 @@ The project's default service accounts must hold no role such as Editor.
 
 Agents reach private systems only through gatekeeper-egress, and only those you name in `gatekeeper_private_hosts` (in the record: `gcp.gatekeeper_private_hosts`), for example `["crm.corp.example.com", "db.corp.example.com:8443"]`. The list is empty by default and every other private address is refused.
 
+An action at a connected system that the agent does not declare, or no admin has approved, is refused. To record such actions and still send them, set `enforce_declared_actions = false` (in the record: `gcp.enforce_declared_actions`).
+
 ## Service perimeter (prerequisite for full agent isolation)
 
 Google-hosted services share address ranges, so a firewall alone cannot tell this factory's services from anyone else's. A VPC Service Controls perimeter can. It needs a Google Cloud **organization** and an Access Context Manager policy, so it is off by default and the installer warns while it is.

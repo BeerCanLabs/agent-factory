@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Archive, Loader2, PauseCircle, RotateCcw, ShieldCheck, ShieldOff, UserMinus, XCircle } from 'lucide-react';
-import type { SkillAdopter, SkillSummary, SkillVersion } from '../../api/types.js';
+import type { SkillAction, SkillAdopter, SkillSummary, SkillVersion } from '../../api/types.js';
 import { ApiError, factoryApi } from '../../api/client.js';
 import { Dialog } from '../../components/Dialog.js';
 import { failed, friendlyText } from '../../components/friendly-error.js';
 import { ErrorBanner } from '../../components/ErrorBanner.js';
+import { ActionsTable } from './ActionsTable.js';
 import { Requirements } from './Requirements.js';
 import { key, retireConfirmed, retireEffect, retireImpact, shortSha, sourceLinks } from './skills-model.js';
 import { adoptionApplyText, applyOf } from './agent-skills-model.js';
@@ -117,6 +118,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
                 : 'Approving makes this version available. It adopts nothing: each agent’s adoption is approved separately, and always within that agent’s policy.'}
             </p>
             <Requirements requires={v.manifest?.requires} />
+            <ActionsTable actions={v.manifest?.actions} loading={!v.manifest} />
             <label className="block space-y-1">
               <span className={label}>Reason (optional)</span>
               <textarea className={`${input} h-20`} value={reason} maxLength={2000} onChange={(e) => setReason(e.target.value)} placeholder="e.g. reviewed at the pinned commit" />
@@ -384,7 +386,7 @@ export const RedeployChoice: React.FC<{ checked: boolean; onChange: (value: bool
 /**
  * SK3, SK5, SK6: decide a request, remove an adoption, or move an agent to the newer approved version. Every one is a
  * change to the agent's configuration that the factory then builds and deploys; an approval adds the skill to the
- * configuration but never grants access (the agent's policy still names the routes, SK2).
+ * configuration and approves the actions the skill lists (E11), but only at systems the agent's policy already allows (SK2).
  */
 export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => void; onDone: (message: string) => void }> = ({ action, onClose, onDone }) => {
   const { kind, skill, adopter } = action;
@@ -397,6 +399,19 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
   const agent = adopter.agentId;
   const ownerPrivate = skill.visibility === 'private' && skill.owner === agent;
   const text = reason.trim() || undefined;
+  // E11: what this approval lets the agent do, shown before it is given.
+  const [actions, setActions] = useState<SkillAction[] | null>(null);
+  useEffect(() => {
+    if ((kind !== 'approve' && kind !== 'upgrade') || !target) return;
+    let cancelled = false;
+    factoryApi.getSkillVersion(skill.id, target).then(
+      (v) => !cancelled && setActions(v.manifest?.actions ?? []),
+      (err: unknown) => !cancelled && setError(failed(`load what ${skill.id} does`, err)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, skill.id, target]);
   const choosesRedeploy = kind === 'approve' || kind === 'upgrade';
 
   const submit = async () => {
@@ -449,7 +464,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
           <button className={btnQuiet} onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button className={danger ? btnDanger : btnPrimary} data-autofocus onClick={submit} disabled={busy || (kind === 'upgrade' && !target)}>
+          <button className={danger ? btnDanger : btnPrimary} data-autofocus onClick={submit} disabled={busy || (choosesRedeploy && (!target || !actions))}>
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icon className="w-3.5 h-3.5" />}
             {kind === 'approve' ? 'Approve' : kind === 'reject' ? 'Reject' : kind === 'remove' ? 'Remove' : 'Upgrade'}
           </button>
@@ -467,9 +482,10 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
       {kind === 'approve' && (
         <>
           <p>
-            This adds <strong className="font-mono">{what}</strong> to {agent}’s configuration as a new version. Approving does not grant access: {agent}’s policy still decides which routes the skill may use.
+            This adds <strong className="font-mono">{what}</strong> to {agent}’s configuration as a new version. {agent}’s policy still decides which systems the skill may use. At those it already allows, approving this also approves the actions below for {agent}; at any other, they are approved when an admin allows the system.
           </p>
           <Requirements requires={skill.requires} />
+          <ActionsTable actions={actions ?? undefined} loading={!actions} />
         </>
       )}
       {kind === 'reject' && <p>{agent} keeps what it has. The request ends and nothing is built.</p>}
@@ -481,9 +497,10 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
       )}
       {kind === 'upgrade' && (
         <p>
-          {agent} moves from <span className="font-mono">{adopter.version}</span> to <span className="font-mono">{skill.latestApproved}</span>. This asks for the new version and approves it in one step.
+          {agent} moves from <span className="font-mono">{adopter.version}</span> to <span className="font-mono">{skill.latestApproved}</span>. This asks for the new version and approves it in one step, with the actions below at the systems {agent} may already use.
         </p>
       )}
+      {kind === 'upgrade' && <ActionsTable actions={actions ?? undefined} loading={!actions} />}
       {choosesRedeploy && <RedeployChoice checked={redeploy} onChange={setRedeploy} disabled={busy} when={kind === 'upgrade' ? 'upgrade' : 'approve'} />}
       <label className="block space-y-1">
         <span className={label}>Reason (optional)</span>
