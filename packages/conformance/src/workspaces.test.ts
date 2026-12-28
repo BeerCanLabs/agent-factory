@@ -57,7 +57,7 @@ describe('RT10 workspaces', { concurrency: false }, () => {
     /** One coding job from start to end, as an agent would drive it. */
     const job = async (runId: string, file: string) => {
       const token = await tokens.mint({ runId, agentId: 'coder' });
-      const ws = new Workspace({ helper, setting: { repositories: [REPO] }, egressUrl, token, runId, agentId: 'coder', folderRoot });
+      const ws = new Workspace({ helper, setting: { repositories: [REPO] }, egressUrl, token, runId, agentId: 'coder', folderRoot, platform: { env: {}, servers: [] } });
       const began = Date.now();
       await ws.start();
       const call = async (name: string, args: object = {}) => {
@@ -114,6 +114,9 @@ describe('RT10 workspaces', { concurrency: false }, () => {
     assert.match(docker, /chown builder:builder \/opt\/factory\/workspace\/as-builder && chmod 6511/);
     assert.match(read(`${AT}/entry.sh`), /^umask 077$/m);
     assert.match(read('scripts/compose-e2e.sh'), /isolation-check\.mjs/, 'the real image is checked in CI');
+    // Whether commands are kept from the platform's identity is decided by what is found, never by a setting.
+    assert.doesNotMatch(read(`${AT}/start.mjs`) + read(`${AT}/workspace.mjs`), /platform:|env\.WORKSPACE_/);
+    assert.match(docker, /platform\.mjs/);
   });
 
   it('RT10 the shared runtime runs no command: it only speaks to the workspace beside it', () => {

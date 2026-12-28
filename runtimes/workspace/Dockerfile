@@ -15,7 +15,7 @@ COPY --from=builder /app/packages/hydrate/package.json ./packages/hydrate/packag
 COPY --from=builder /app/packages/hydrate/dist ./packages/hydrate/dist
 COPY runtimes/agent-runtime/runtime ./runtime
 COPY runtimes/agent-runtime/memory ./memory
-COPY runtimes/workspace/entry.sh runtimes/workspace/start.mjs runtimes/workspace/workspace.mjs runtimes/workspace/proxy.mjs runtimes/workspace/files.mjs runtimes/workspace/as-builder.c /opt/factory/workspace/
+COPY runtimes/workspace/entry.sh runtimes/workspace/start.mjs runtimes/workspace/workspace.mjs runtimes/workspace/proxy.mjs runtimes/workspace/platform.mjs runtimes/workspace/files.mjs runtimes/workspace/as-builder.c /opt/factory/workspace/
 # The one program with a set-user-id bit: it steps from the agent's user down to the build user, and from no other. Every
 # other such bit in the image is removed first.
 RUN adduser -D -H -u 2000 builder \

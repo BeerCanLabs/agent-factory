@@ -7,6 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
+import { chmodSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
 const GIT = /^\/(git|push-[0-9a-f]{32})\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/(info\/refs\?service=git-(?:upload|receive)-pack|git-(?:upload|receive)-pack)$/;
@@ -71,11 +72,19 @@ export function createProxy({ egressUrl, token, repositories, packageSites }) {
     client.on('close', () => up.destroy());
   });
 
+  let local;
   return {
     async listen() {
       await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-      this.url = `http://127.0.0.1:${server.address().port}`;
+      this.port = server.address().port;
+      this.url = `http://127.0.0.1:${this.port}`;
       return this.url;
+    },
+    /** Answers on a socket as well, for commands on a network of their own. Only a folder's owner can put the socket in it. */
+    async listenAt(socket) {
+      local = net.createServer((c) => server.emit('connection', c));
+      await new Promise((resolve, reject) => local.once('error', reject).listen(socket, resolve));
+      chmodSync(socket, 0o666);
     },
     /** Runs `push` with an address that accepts a push, and closes it afterwards. */
     async whilePushing(push) {
@@ -88,6 +97,7 @@ export function createProxy({ egressUrl, token, repositories, packageSites }) {
       }
     },
     close() {
+      local?.close();
       server.closeAllConnections();
       return new Promise((resolve) => server.close(resolve));
     },

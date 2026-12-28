@@ -5,9 +5,10 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { TOOLS, Workspace } from './workspace.mjs';
 
-const HELPER = process.env.WORKSPACE_HELPER || '/opt/factory/workspace/as-builder';
+const HELPER = fileURLToPath(new URL('./as-builder', import.meta.url));
 const MAX_CALL = 4 * 1024 * 1024;
 const env = process.env;
 
@@ -46,22 +47,27 @@ const setting = await approvedSetting();
 let workspace;
 let server;
 let dir;
+let socket;
 if (setting) {
   workspace = new Workspace({ helper: HELPER, setting, egressUrl: env.FACTORY_GATEKEEPER_EGRESS_URL, token: env.FACTORY_RUN_TOKEN, runId: env.FACTORY_RUN_ID, agentId: env.AGENT_ID });
   try {
     await workspace.start();
     dir = mkdtempSync('/tmp/workspace-tools-');
-    server = await serve(workspace, `${dir}/socket`);
+    socket = `${dir}/socket`;
+    server = await serve(workspace, socket);
   } catch (err) {
-    // The agent still answers, and says it has no workspace, rather than work in one that is not kept apart.
-    console.error(`[workspace] not available: ${err instanceof Error ? err.message : err}`);
+    // The agent still answers, and can say why it has no workspace, rather than work in one that is not kept apart.
+    const why = err instanceof Error ? err.message : String(err);
+    console.error(`[workspace] not available: ${why}`);
     await workspace.destroy().catch(() => undefined);
-    server = undefined;
+    dir ??= mkdtempSync('/tmp/workspace-tools-');
+    server = await serve({ call: async () => ({ error: `This job has no workspace: ${why}. Tell the person who asked; do not try another way.` }) }, `${dir}/none`).catch(() => undefined);
+    socket = `${dir}/none`;
   }
 }
 
 const [program, ...args] = process.argv.slice(2);
-const child = spawn(program, args, { stdio: 'inherit', env: { ...env, ...(server ? { FACTORY_WORKSPACE_SOCKET: `${dir}/socket` } : {}) } });
+const child = spawn(program, args, { stdio: 'inherit', env: { ...env, ...(server ? { FACTORY_WORKSPACE_SOCKET: socket } : {}) } });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => child.kill(sig));
 const code = await new Promise((resolve) => {
   child.once('exit', (c, signal) => resolve(c ?? (signal ? 128 : 1)));

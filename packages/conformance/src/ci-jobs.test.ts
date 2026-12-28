@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { RunTokens } from '@beercanlabs/factory-auth';
 import { packSkillPackage } from '@beercanlabs/factory-contract';
-import { createGatekeeperEgress } from '../../gatekeeper/src/egress/gatekeeper-egress.js';
+import { createGatekeeperEgress } from '@beercanlabs/factory-gatekeeper';
 import { read, repoRoot } from './support.js';
 
 const SKILL = 'connectors/github-actions/skill';

@@ -26,11 +26,24 @@ The factory needs the `github` and `github-git` systems (`factory connector add 
 
 1. The run's container starts a workspace service beside the shared runtime. The two speak over a local socket; the runtime itself runs no command.
 2. `workspace_open` copies an approved repository into a new folder, on a new branch `agent/<run id>`.
-3. The agent reads, edits, searches and runs commands there. Commands run as a separate user, which cannot read the run token, the agent's notebook or the service's memory, and cannot call the agent's tools.
+3. The agent reads, edits, searches and runs commands there. Commands run as a separate user, which cannot read the run token, the agent's notebook or the service's memory, and cannot call the agent's tools. They also have a network of their own, described below.
 4. `workspace_push` pushes the branch; `workspace_open_pull_request` opens the pull request.
 5. When the job ends every process and folder of the workspace is removed, with the container.
 
 Two jobs never share a workspace, even for one team and one repository: each run has its own container and its own copy.
+
+## The network of a command
+
+RT10 says a workspace never holds a real key. Some platforms answer any program in a container with the container's own identity, so a command does not share the container's network. It gets one with nothing in it but itself; one local port leads to the workspace service, which passes on git for approved repositories and connections to approved package sites. The gatekeeper-egress, other containers and the platform's own services cannot be reached directly. A test can still start and use servers of its own.
+
+Not every platform lets a program make such a network. Where it cannot be made:
+
+- on Google Cloud, or wherever the platform's identity service answers, there is no workspace. The agent is told why, and its other work goes on.
+- elsewhere, commands share the container's network, in which there is no identity to ask for. On AWS the container's credentials are at an address only the agent's own process knows, and commands cannot read it.
+
+No setting changes this.
+
+**Not proven on a live cloud:** whether Cloud Run and Fargate allow such a network. If Cloud Run does not, agents there cannot be given a working workspace. The check in `runtimes/workspace/tests/isolation-check.mjs` passed on Linux with such a network and without one.
 
 ## What the gatekeeper-egress enforces
 
@@ -61,5 +74,4 @@ Half of the memory holds the workspace's files.
 - The image is Alpine Linux: a tool built only for glibc does not run in it.
 - A container that waits for work must be fresh to serve a job with a workspace.
 - Locally (compose), a workspace container runs without `no-new-privileges`, because commands change to the build user. It holds no Linux capability.
-- On Google Cloud a command can reach the container's own platform identity, which reaches the agent's own notebook and nothing else.
 - Browser tests and deployments are CI jobs, not workspace work.

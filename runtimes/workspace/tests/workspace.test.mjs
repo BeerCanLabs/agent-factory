@@ -3,23 +3,26 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TOOLS, Workspace, shorten } from '../workspace.mjs';
+import { sharedNetworkProblem } from '../platform.mjs';
 import { siteApproved } from '../proxy.mjs';
 import { fakeGitHub } from './fake-github.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const TOKEN = 'run-token-that-commands-must-never-see';
 const REPO = 'acme/app';
+/** A container the platform gives no identity to. */
+const NO_IDENTITY = { env: {}, servers: [] };
 
 describe('RT10 one job’s workspace', { concurrency: false }, () => {
   let hub;
   let folderRoot;
   const make = async (runId, over = {}) => {
-    const ws = new Workspace({ helper: here('./same-user-helper.sh'), setting: { repositories: [REPO], packageSites: ['registry.example.com'] }, egressUrl: hub.url, token: TOKEN, runId, agentId: 'coder', folderRoot, log: () => undefined, ...over });
+    const ws = new Workspace({ helper: here('./same-user-helper.sh'), setting: { repositories: [REPO], packageSites: ['registry.example.com'] }, egressUrl: hub.url, token: TOKEN, runId, agentId: 'coder', folderRoot, log: () => undefined, platform: NO_IDENTITY, ...over });
     await ws.start();
     return ws;
   };
@@ -155,6 +158,67 @@ describe('RT10 one job’s workspace', { concurrency: false }, () => {
     }
   });
 
+  /** The program as the image holds it, with the stand-in helper beside it. */
+  const installed = () => {
+    const dir = mkdtempSync(join(folderRoot, 'image-'));
+    for (const f of ['start.mjs', 'workspace.mjs', 'proxy.mjs', 'platform.mjs', 'files.mjs']) copyFileSync(here(`../${f}`), join(dir, f));
+    copyFileSync(here('./same-user-helper.sh'), join(dir, 'as-builder'));
+    return dir;
+  };
+
+  it('commands may share the container’s network only where no identity can be asked for', async () => {
+    let asked = 0;
+    const identity = net.createServer((s) => { asked++; s.end(); });
+    await new Promise((r) => identity.listen(0, '127.0.0.1', r));
+    const servers = [{ host: '127.0.0.1', port: identity.address().port }];
+    try {
+      assert.equal(await sharedNetworkProblem(NO_IDENTITY), undefined);
+      assert.match(await sharedNetworkProblem({ env: {}, servers }), /identity service can be reached/);
+      for (const name of ['K_SERVICE', 'CLOUD_RUN_JOB', 'CLOUD_RUN_EXECUTION']) assert.match(await sharedNetworkProblem({ env: { [name]: '' }, servers: [] }), /network of their own/, name);
+      const ws = new Workspace({ helper: here('./same-user-helper.sh'), setting: { repositories: [REPO] }, egressUrl: hub.url, token: TOKEN, runId: 'run-i', agentId: 'c', folderRoot, log: () => undefined, platform: { env: {}, servers } });
+      await assert.rejects(ws.start(), /identity service can be reached/);
+      assert.equal(existsSync(ws.root), false, 'nothing was made');
+      await ws.destroy();
+      assert.ok(asked >= 2);
+    } finally {
+      identity.close();
+    }
+  });
+
+  it('with a network of their own, every command is started on it, and the proxy answers at its socket', async () => {
+    const helper = join(folderRoot, 'own-network.sh');
+    writeFileSync(helper, `#!/bin/sh\nif [ "$1" = --own-network ]; then echo "$2 $3" >> "${folderRoot}/own"; shift 3; exec "$@"; fi\nif [ "$1" != --hold ] && [ "$1" != --stop ]; then echo "$1" >> "${folderRoot}/shared"; fi\nexec "${here('./same-user-helper.sh')}" "$@"\n`, { mode: 0o755 });
+    // An identity service in reach does not matter then.
+    const ws = await make('run-n', { helper, platform: { env: { CLOUD_RUN_JOB: 'x' }, servers: [] } });
+    try {
+      assert.deepEqual(ws.network, ['--own-network', String(ws.proxy.port), `${ws.door}/proxy`]);
+      assert.equal((await ws.call('workspace_open', { repository: REPO })).ok, true);
+      const status = await new Promise((resolve, reject) => http.get({ socketPath: ws.network[2], path: '/x' }, (r) => { r.resume(); resolve(r.statusCode); }).on('error', reject));
+      assert.equal(status, 403);
+    } finally {
+      await ws.destroy();
+    }
+    assert.equal(existsSync(join(folderRoot, 'shared')), false, 'no command was started without it');
+    assert.equal(existsSync(ws.door), false);
+  });
+
+  it('an agent whose workspace is not available is told why, and has no other', async () => {
+    const dir = installed();
+    const control = http.createServer((_, res) => res.end(JSON.stringify({ workspace: { repositories: [REPO] } })));
+    await new Promise((r) => control.listen(0, '127.0.0.1', r));
+    const script = `const q = require('node:http').request({ socketPath: process.env.FACTORY_WORKSPACE_SOCKET, method: 'POST', path: '/call' }, (r) => { let t = ''; r.on('data', (c) => t += c).on('end', () => console.log(t)); }); q.end(JSON.stringify({ name: 'workspace_open', arguments: { repository: '${REPO}' } }));`;
+    try {
+      const child = spawn(process.execPath, [join(dir, 'start.mjs'), process.execPath, '-e', script], { env: { PATH: process.env.PATH, CLOUD_RUN_JOB: 'job', FACTORY_URL: `http://127.0.0.1:${control.address().port}`, FACTORY_RUN_ID: 'run-8', FACTORY_RUN_TOKEN: TOKEN, FACTORY_GATEKEEPER_EGRESS_URL: hub.url } });
+      let out = '';
+      child.stdout.on('data', (c) => (out += c));
+      child.stderr.resume();
+      assert.equal(await new Promise((r) => child.on('close', r)), 0);
+      assert.match(JSON.parse(out).error, /no workspace: this platform/);
+    } finally {
+      control.close();
+    }
+  });
+
   it('the start program gives the agent a socket for the run and removes everything when it ends', async () => {
     const control = http.createServer((req, res) => {
       assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
@@ -171,12 +235,15 @@ describe('RT10 one job’s workspace', { concurrency: false }, () => {
         console.log(JSON.stringify({ tools: tools.tools.length, opened, dir: require('node:path').dirname(socketPath) }));
         process.exit(7);
       })();`;
+    const dir = installed();
+    writeFileSync(join(dir, 'platform.mjs'), 'export const sharedNetworkProblem = async () => undefined;\n');
     try {
-      const child = spawn(process.execPath, [here('../start.mjs'), process.execPath, '-e', script], { env: { PATH: process.env.PATH, FACTORY_URL: `http://127.0.0.1:${control.address().port}`, FACTORY_RUN_ID: 'run-7', FACTORY_RUN_TOKEN: TOKEN, FACTORY_GATEKEEPER_EGRESS_URL: hub.url, WORKSPACE_HELPER: here('./same-user-helper.sh') } });
+      const child = spawn(process.execPath, [join(dir, 'start.mjs'), process.execPath, '-e', script], { env: { PATH: process.env.PATH, FACTORY_URL: `http://127.0.0.1:${control.address().port}`, FACTORY_RUN_ID: 'run-7', FACTORY_RUN_TOKEN: TOKEN, FACTORY_GATEKEEPER_EGRESS_URL: hub.url } });
       let out = '';
+      let log = '';
       child.stdout.on('data', (c) => (out += c));
-      child.stderr.on('data', (c) => (out += c));
-      assert.equal(await new Promise((r) => child.on('close', r)), 7, out);
+      child.stderr.on('data', (c) => (log += c));
+      assert.equal(await new Promise((r) => child.on('close', r)), 7, log);
       const said = JSON.parse(out);
       assert.equal(said.tools, TOOLS.length);
       assert.equal(said.opened.branch, 'agent/run-7');
@@ -187,7 +254,7 @@ describe('RT10 one job’s workspace', { concurrency: false }, () => {
   });
 
   it('a build user that is not set up means no workspace, never one run as the agent', async () => {
-    const ws = new Workspace({ helper: '/bin/false', setting: { repositories: [REPO] }, egressUrl: hub.url, token: TOKEN, runId: 'r', agentId: 'c', folderRoot });
+    const ws = new Workspace({ helper: '/bin/false', setting: { repositories: [REPO] }, egressUrl: hub.url, token: TOKEN, runId: 'r', agentId: 'c', folderRoot, platform: NO_IDENTITY });
     await assert.rejects(ws.start(), /not set up/);
     await ws.destroy();
     const built = join(folderRoot, 'as-builder');

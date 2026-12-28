@@ -189,8 +189,13 @@ ok "a repository registration of a new id is refused; a new agent is created fro
 
 echo "== a workspace keeps the repository's commands apart from the agent (RT10)"
 # The confinement the factory gives such a container, with no network at all.
-docker run --rm --network none --user 1000:1000 --read-only --cap-drop ALL --init --tmpfs /tmp:rw,exec,size=256m -e FACTORY_RUN_TOKEN=e2e-run-token-marker \
-  -v "$ROOT/runtimes/workspace/tests/isolation-check.mjs:/check.mjs:ro" --entrypoint node factory-workspace:dev /check.mjs || die "a command in a workspace reached what is the agent's"
+# Then with a platform that lets a command have a network of its own, as far as this machine does. Either way the check
+# holds: with an identity service in reach, commands cannot reach it or there is no workspace.
+for more in "" "--security-opt seccomp=unconfined"; do
+  # shellcheck disable=SC2086
+  docker run --rm --network none --user 1000:1000 --read-only --cap-drop ALL $more --init --tmpfs /tmp:rw,exec,size=256m -e FACTORY_RUN_TOKEN=e2e-run-token-marker -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/e2e-marker \
+    -v "$ROOT/runtimes/workspace/tests/isolation-check.mjs:/check.mjs:ro" --entrypoint node factory-workspace:dev /check.mjs || die "a command in a workspace reached what is the agent's"
+done
 ok "commands run as another user: no token, no notebook, no agent tools, nothing left behind"
 
 echo "== convert in place, runtime rollout, and activation smoke pass/fail (TSK-280, TSK-281, TSK-283, TSK-284)"

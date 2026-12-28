@@ -7,6 +7,8 @@ import https from 'node:https';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { sharedNetworkProblem } from './platform.mjs';
 import { createProxy } from './proxy.mjs';
 
 const FILES = fileURLToPath(new URL('./files.mjs', import.meta.url));
@@ -41,9 +43,11 @@ export function shorten(text, max = MAX_OUTPUT) {
 }
 
 export class Workspace {
-  /** `helper` is the as-builder program; `setting` is what the factory approved for this run. */
-  constructor({ helper, setting, egressUrl, token, runId, agentId, folderRoot = '/tmp', log = console.error }) {
-    Object.assign(this, { helper, setting, egressUrl, token, log });
+  /** `helper` is the as-builder program; `setting` is what the factory approved for this run; `platform` is for tests. */
+  constructor({ helper, setting, egressUrl, token, runId, agentId, folderRoot = '/tmp', log = console.error, platform }) {
+    Object.assign(this, { helper, setting, egressUrl, token, log, folderRoot, platform });
+    /** How a command is started: on a network of its own, or nothing when it shares the container's. */
+    this.network = [];
     this.branch = `agent/${String(runId).replace(/[^A-Za-z0-9-]/g, '-')}`;
     this.author = String(agentId || 'agent').replace(/[^A-Za-z0-9._-]/g, '-');
     this.root = `${folderRoot}/workspace-${randomBytes(8).toString('hex')}`;
@@ -60,10 +64,27 @@ export class Workspace {
       this.holder.stdout.once('data', resolve);
     });
     await this.proxy.listen();
+    await this.#separateNetwork();
     for (const dir of [this.root, `${this.root}/home`, `${this.root}/tmp`]) {
       const made = await this.#spawn(['mkdir', '-m', '700', dir]);
       if (made.code !== 0) throw new Error(`the workspace folder could not be made: ${made.output}`);
     }
+  }
+
+  /** Commands get a network with nothing in it but the proxy. Where that cannot be made, only a container with no identity to give away will do. */
+  async #separateNetwork() {
+    this.door = mkdtempSync(`${this.folderRoot}/workspace-door-`);
+    chmodSync(this.door, 0o711);
+    await this.proxy.listenAt(`${this.door}/proxy`);
+    const own = ['--own-network', String(this.proxy.port), `${this.door}/proxy`];
+    const tried = await this.#spawn([...own, 'true']);
+    if (tried.code === 0) {
+      this.network = own;
+      return;
+    }
+    const problem = await sharedNetworkProblem(this.platform);
+    if (problem) throw new Error(problem);
+    this.log(`[workspace] commands share this container's network: ${tried.output.trim()}`);
   }
 
   /** Ends everything the build user runs and removes its files. Safe to call twice. */
@@ -72,6 +93,7 @@ export class Workspace {
     await this.#stop();
     const gone = await this.#spawn(['rm', '-rf', this.root]);
     if (gone.code !== 0) this.log(`[workspace] its files could not all be removed: ${gone.output}`);
+    if (this.door) rmSync(this.door, { recursive: true, force: true });
     this.holder?.stdin.end();
   }
 
@@ -95,7 +117,7 @@ export class Workspace {
 
   #spawn(argv, { input, seconds = 120 } = {}) {
     return new Promise((resolve) => {
-      const child = spawn(this.helper, argv, { cwd: '/', env: this.env(), stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(this.helper, [...this.network, ...argv], { cwd: '/', env: this.env(), stdio: ['pipe', 'pipe', 'pipe'] });
       let output = '';
       let out = '';
       let timedOut = false;
