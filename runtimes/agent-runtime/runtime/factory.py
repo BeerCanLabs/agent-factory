@@ -233,6 +233,13 @@ class Factory:
         )
         return out if isinstance(out, dict) else {}
 
+    def cancel_helper(self, helper_run_id: str) -> dict:
+        """Stop a helper run this run started. The factory refuses any other run, and repeating it changes nothing."""
+        quote = urllib.parse.quote
+        url = f"{self.url}/api/v1/runs/{quote(self.run_id, safe='')}/subagents/runs/{quote(helper_run_id, safe='')}/cancel"
+        out = ride_through(lambda: self._call("POST", url, {}, timeout=60), "cancelling a helper run")
+        return out if isinstance(out, dict) else {}
+
     def handoff(self, to: str, summary: str) -> dict:
         """Ask the factory to hand this person's conversation to `to`. The factory enforces this agent's `handoffAgents` and ledgers it."""
         out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/handoff", {"to": to, "summary": summary}, timeout=60)

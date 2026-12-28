@@ -454,10 +454,20 @@ class TestLoop(Base):
         self.wake(cfg, [turn("who", project_id="a_b", task_id="t")], lambda m, t: seen.update(m=m) or {"role": "assistant", "content": "ok"})
         self.assertNotIn("note in a-slash-b", [m["content"] for m in seen["m"]])
 
-    def test_a_long_message_is_cut_before_the_model_sees_it(self):
+    def test_a_long_message_reaches_the_model_whole(self):
         seen = {}
-        self.wake(PA, [turn("x" * 50000)], lambda m, t: seen.update(m=m) or {"role": "assistant", "content": "ok"})
-        self.assertEqual(len(seen["m"][-1]["content"]), loop.MAX_USER_CHARS)
+        self.wake(PA, [turn("x" * loop.MAX_USER_CHARS)], lambda m, t: seen.update(m=m) or {"role": "assistant", "content": "ok"})
+        self.assertIn("x" * loop.MAX_USER_CHARS, seen["m"][-1]["content"])
+
+    def test_a_message_over_the_limit_is_answered_with_the_limit_and_never_cut(self):
+        asked = []
+        code, fake, _ = self.wake(PA, [turn("x" * (loop.MAX_USER_CHARS + 1))], lambda m, t: asked.append(m) or {"role": "assistant", "content": "ok"})
+        self.assertEqual(code, 0)
+        self.assertEqual(asked, [])
+        reply = [r[2]["content"] for r in fake.requests if r[1].endswith("/reply")]
+        self.assertEqual(len(reply), 1)
+        self.assertIn("too long", reply[0])
+        self.assertIn("200,000", reply[0])
 
     def test_a_long_reply_is_cut_for_discord(self):
         _, fake, _ = self.wake(PA, [turn("hi", reply={"channel": "discord", "channelId": "123"})], lambda m, t: {"role": "assistant", "content": "y" * 5000})
@@ -1346,6 +1356,22 @@ class TestHelperRunResult(Base):
         self.assertTrue(loop.is_helper_payload(helper_turn()))
         self.assertFalse(loop.is_helper_payload({"subagent": "  "}))
 
+
+    def test_a_helper_reads_the_whole_of_the_longest_task_the_factory_accepts(self):
+        seen = {}
+        task = "y" * (loop.MAX_USER_CHARS - 3) + "END"
+        code, _, _ = self.wake(HELPER, [helper_turn(task)], lambda m, t: seen.update(m=m) or {"role": "assistant", "content": "keep"})
+        self.assertEqual(code, 0)
+        self.assertEqual([m["content"] for m in seen["m"] if m["role"] == "user"][-1], task)
+
+    def test_a_helper_task_over_the_limit_fails_the_run_and_names_the_limit(self):
+        asked = []
+        code, _, result = self.wake(HELPER, [helper_turn("y" * (loop.MAX_USER_CHARS + 1))], lambda m, t: asked.append(m) or {"role": "assistant", "content": "keep"})
+        self.assertEqual(code, 1)
+        self.assertEqual(asked, [])
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("message_too_long", result["output"]["error"])
+        self.assertIn("200000", result["output"]["error"])
 
     def test_a_helper_run_sends_the_task_prompt_to_the_model_not_wake(self):
         # spawn_subagent stores the parent's task in input.prompt and the helper brief

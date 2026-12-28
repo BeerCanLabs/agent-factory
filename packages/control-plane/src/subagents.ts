@@ -7,11 +7,12 @@ import type http from 'node:http';
 import { validateSubagent } from '@beercanlabs/factory-contract';
 import { SubagentStore, type SubagentRecord } from '@beercanlabs/factory-registrar';
 import { randomBytes } from 'node:crypto';
-import { createRun, type Run } from '@beercanlabs/factory-property-manager';
+import { createRun, finishRun, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
 import { SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkStanding } from '@beercanlabs/factory-budget';
 import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import { helperWakesOf, noteHelperRun } from './helper-wakes.js';
+import { MAX_TURN_CHARS } from './turn-limits.js';
 import {
   approvedModels,
   catalogEntryOf,
@@ -157,8 +158,31 @@ export function budgetHolder(run: Pick<Run, 'agentId' | 'runId' | 'parentAgentId
 
 export type SpawnOutcome = { status: number; body: Record<string, unknown> };
 
-/** Longest task prompt a parent may pass to one helper run. */
-export const MAX_HELPER_PROMPT_CHARS = 200_000;
+/** Longest task prompt a parent may pass to one helper run: the limit on any turn, so the helper reads all of it. */
+export const MAX_HELPER_PROMPT_CHARS = MAX_TURN_CHARS;
+
+/**
+ * The helper run `run` may read or cancel: one it started itself, or one started by the run whose `helper-run-ended` wake
+ * it is (trigger and input are the factory's, so neither can be forged). Nothing for any other id, known or not.
+ */
+export function ownHelperRun(state: FactoryState, run: Run, helperRunId: string): Run | undefined {
+  const helper = state.runs.get(helperRunId);
+  if (!helper?.parentRunId) return undefined;
+  if (helper.parentRunId === run.runId) return helper;
+  const wake = run.trigger === 'helper-run-ended' ? (run.input as { event?: { parentRunId?: unknown } } | undefined)?.event : undefined;
+  return wake !== undefined && helper.parentAgentId === run.agentId && wake.parentRunId === helper.parentRunId ? helper : undefined;
+}
+
+/**
+ * GAP-544: a run stops a helper run it may read, so a stuck helper does not keep spending. Cancelling one that has
+ * already ended changes nothing and answers with how it ended.
+ */
+export async function cancelHelperRun(state: FactoryState, run: Run, helperRunId: string): Promise<SpawnOutcome> {
+  const helper = ownHelperRun(state, run, helperRunId);
+  if (!helper) return { status: 403, body: { error: 'not_your_helper_run' } };
+  const ended = isTerminal(helper.state) ? helper : await finishRun(state, helper.runId, 'CANCELLED', { actor: `run:${run.agentId}:${run.runId}` });
+  return { status: 200, body: { runId: ended.runId, agentId: ended.agentId, state: ended.state, updatedAt: ended.updatedAt } };
+}
 
 /**
  * E1.4 (#295): a running agent starts a helper run. Dale's decision: the helper runs on the shared agent runtime,
