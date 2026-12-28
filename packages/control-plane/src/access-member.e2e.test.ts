@@ -67,6 +67,7 @@ describe('a person who holds only an agent role reaches that agent and no other 
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
     } as unknown as FactoryState;

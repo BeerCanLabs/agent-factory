@@ -8,7 +8,7 @@
  * `__proto__` can reach nothing. Nothing here is a grant: a role only decides which people may use what the agent's
  * policy already grants (E7, E12).
  */
-import { ROLE_NAME } from '@beercanlabs/factory-contract';
+import { ROLE_NAME, WEBHOOK_SIGNING_PREFIX } from '@beercanlabs/factory-contract';
 import type { DeclaredRole } from './catalog.js';
 
 export const MEMORY_ARCHETYPES = ['purpose-built', 'personal-assistant', 'team-member'] as const;
@@ -34,7 +34,31 @@ export type AgentSettings = {
    * offer. Both are narrowing only: they can switch off or limit what the runtime offers, never grant anything.
    */
   runtime?: AgentRuntimeSettings;
+  /**
+   * GAP-555: a webhook that starts this agent, in the shape a cartridge manifest uses. `secretRef` only names the signing
+   * secret, which the Keymaster holds and the factory alone checks. Never a secret value.
+   */
+  triggers?: WebhookTrigger[];
 };
+
+export type WebhookTrigger = { type: 'webhook'; secretRef: string; path?: string };
+
+const SECRET_REF = /^[A-Z][A-Z0-9_]{0,63}$/;
+const TRIGGER_PATH = /^\/[A-Za-z0-9/_.-]{0,199}$/;
+
+export function parseTriggers(input: unknown): { ok: true; triggers: WebhookTrigger[] } | { ok: false; error: string } {
+  if (!Array.isArray(input) || input.length > 1) return { ok: false, error: 'triggers must be a list with at most one webhook' };
+  const triggers: WebhookTrigger[] = [];
+  for (const t of input) {
+    if (!isObject(t)) return { ok: false, error: 'triggers[0] must be an object with type and secretRef' };
+    for (const k of Object.keys(t)) if (k !== 'type' && k !== 'secretRef' && k !== 'path') return { ok: false, error: `triggers[0] has an unknown setting "${k}"` };
+    if (t.type !== 'webhook') return { ok: false, error: 'triggers[0].type must be webhook: a schedule is added as a schedule, and a chat channel as a channel' };
+    if (typeof t.secretRef !== 'string' || !SECRET_REF.test(t.secretRef) || t.secretRef.startsWith(WEBHOOK_SIGNING_PREFIX)) return { ok: false, error: 'triggers[0].secretRef must name the signing secret in capitals, digits and _ (at most 64); it is never the secret itself' };
+    if (t.path !== undefined && (typeof t.path !== 'string' || !TRIGGER_PATH.test(t.path))) return { ok: false, error: 'triggers[0].path must start with / and use letters, digits, / _ . -' };
+    triggers.push({ type: 'webhook', secretRef: t.secretRef, ...(typeof t.path === 'string' ? { path: t.path } : {}) });
+  }
+  return { ok: true, triggers };
+}
 
 export type AgentRuntimeSettings = {
   backgroundTasks?: { enabled?: boolean; maxConcurrent?: number; maxQueued?: number };
@@ -210,7 +234,7 @@ export function parseSoul(input: unknown): { ok: true; soul: string } | { ok: fa
   return { ok: true, soul: input };
 }
 
-export const SETTING_PARTS = ['soul', 'roles', 'memory', 'timezone', 'facts', 'runtime'] as const;
+export const SETTING_PARTS = ['soul', 'roles', 'memory', 'timezone', 'facts', 'runtime', 'triggers'] as const;
 export type SettingPart = (typeof SETTING_PARTS)[number];
 
 /**
@@ -218,9 +242,9 @@ export type SettingPart = (typeof SETTING_PARTS)[number];
  * is the new section (`{}` when nothing is left, which means "back to the repository").
  */
 export function applySettingsChange(current: AgentSettings | undefined, change: unknown): SettingsResult {
-  if (!isObject(change)) return { ok: false, error: 'the change must be an object with soul, roles, memory, timezone, facts and/or runtime' };
+  if (!isObject(change)) return { ok: false, error: 'the change must be an object with soul, roles, memory, timezone, facts, runtime and/or triggers' };
   for (const k of Object.keys(change)) if (!(SETTING_PARTS as readonly string[]).includes(k)) return { ok: false, error: `unknown setting "${k}"` };
-  if (!Object.keys(change).length) return { ok: false, error: 'nothing to change: send soul, roles, memory, timezone, facts and/or runtime' };
+  if (!Object.keys(change).length) return { ok: false, error: 'nothing to change: send soul, roles, memory, timezone, facts, runtime and/or triggers' };
   const next: AgentSettings = { ...(current ?? {}) };
   if ('soul' in change) {
     if (change.soul === null) delete next.soul;
@@ -261,6 +285,15 @@ export function applySettingsChange(current: AgentSettings | undefined, change: 
       if (!r.ok) return r;
       if (Object.keys(r.runtime).length) next.runtime = r.runtime;
       else delete next.runtime;
+    }
+  }
+  if ('triggers' in change) {
+    if (change.triggers === null) delete next.triggers;
+    else {
+      const r = parseTriggers(change.triggers);
+      if (!r.ok) return r;
+      if (r.triggers.length) next.triggers = r.triggers;
+      else delete next.triggers;
     }
   }
   if ('facts' in change) {

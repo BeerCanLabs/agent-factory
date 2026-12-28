@@ -82,6 +82,7 @@ describe('owners assign roles; an agent may only ask (CF2, CF4, TSK-265)', { con
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
     } as unknown as FactoryState;
@@ -439,6 +440,7 @@ describe('E2-S5: people with no role are listed and can be granted (#1122)', { c
       spend: new SpendTracker(),
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       publicBaseUrl: 'https://factory.test',
       oauthFetch: idpFetch,

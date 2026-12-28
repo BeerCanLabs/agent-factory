@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type http from 'node:http';
-import { GLOBAL_POLICY_ID, applyModelsRemoval, type AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
+import { GLOBAL_POLICY_ID, applyModelsRemoval, modelsByWorkWithout, type AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { authorize, type Approval, type ChangeRequest } from '@beercanlabs/factory-bouncer';
 import type { Role } from '@beercanlabs/factory-auth';
 import { registryOf } from '@beercanlabs/factory-registrar';
@@ -129,10 +129,10 @@ export class ModelAccessStore {
 }
 
 /** Every model a policy names in its approved list, its slots or its pin. */
-export function policyModels(policy: Pick<AgentPolicy, 'models' | 'currentModel' | 'primaryModel' | 'secondaryModel'>): string[] {
+export function policyModels(policy: Pick<AgentPolicy, 'models' | 'currentModel' | 'primaryModel' | 'secondaryModel' | 'modelsByWork'>): string[] {
   const out = new Set<string>();
   for (const m of policy.models ?? []) out.add(m);
-  for (const m of [policy.currentModel, policy.primaryModel, policy.secondaryModel]) if (typeof m === 'string' && m) out.add(m);
+  for (const m of [policy.currentModel, policy.primaryModel, policy.secondaryModel, ...Object.values(policy.modelsByWork ?? {})]) if (typeof m === 'string' && m) out.add(m);
   return [...out];
 }
 
@@ -143,10 +143,17 @@ export function policyModels(policy: Pick<AgentPolicy, 'models' | 'currentModel'
  */
 export function replaceWithDefault(policy: AgentPolicy, removed: string, defaultModel: string | undefined): { policy: AgentPolicy; replacedBy?: string } {
   if (!policyModels(policy).includes(removed)) return { policy: structuredClone(policy) };
+  // A choice for a kind of work (M2, GAP-552) is cleared, not replaced: that work runs on the current model.
+  const clearWork = (p: AgentPolicy) => {
+    const kept = modelsByWorkWithout(p.modelsByWork, new Set([removed]));
+    if (kept) p.modelsByWork = kept;
+    else delete p.modelsByWork;
+  };
   if (!policy.models) {
     // Slots with no approved list name the model (inconsistent data): clear them so nothing names it.
     const next: AgentPolicy = structuredClone(policy);
     for (const slot of ['currentModel', 'primaryModel', 'secondaryModel'] as const) if (next[slot] === removed) delete next[slot];
+    clearWork(next);
     return { policy: next };
   }
   if (!defaultModel || defaultModel === removed) {
@@ -155,6 +162,7 @@ export function replaceWithDefault(policy: AgentPolicy, removed: string, default
     return { policy: next };
   }
   const next: AgentPolicy = structuredClone(policy);
+  clearWork(next);
   const models = (next.models ?? []).filter((m) => m !== removed);
   if (!models.includes(defaultModel)) models.push(defaultModel);
   next.models = models;

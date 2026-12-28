@@ -59,7 +59,7 @@ describe('a scheduled run carries its requester’s authority, never more (E12, 
     state = {
       agents: new Map(), registryDir: join(dir, 'registry'), ledger,
       auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }, { name: 'operator', token: OPERATOR, roles: ['operator'] }]),
-      version: '0.1.0', providers: [envProvider({})], runtime: noopRuntime(), runs: new MemoryRunStore(), runTokens: tokens,
+      version: '0.1.0', defaultModel: 'test-model', providers: [envProvider({})], runtime: noopRuntime(), runs: new MemoryRunStore(), runTokens: tokens,
       callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
       approvals: new ApprovalStore(), policies: new PolicyStore(), spend: new SpendTracker(), resolveCommit: async () => SHA,
       secretValues: new Set(), idleMs: 0, idleTimers: new Map(), identityLinks: new IdentityLinkStore(join(dir, 'links')), schedules: new ScheduleStore(),

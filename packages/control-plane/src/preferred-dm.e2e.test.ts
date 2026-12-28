@@ -98,6 +98,7 @@ describe('Preferred DM principal record, API, order, cross-agent reuse, and refu
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       principals,
       grants,

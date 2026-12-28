@@ -1,4 +1,5 @@
 export {
+  WEBHOOK_SIGNING_PREFIX,
   REQUIRED_FILES,
   OPTIONAL_FILES,
   cartridgeSchema,

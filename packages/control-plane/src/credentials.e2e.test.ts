@@ -134,6 +134,7 @@ describe('Keymaster credentials API (§6.11 K5)', { concurrency: false }, () => 
       spend: new SpendTracker(),
       approvals: new ApprovalStore(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       secretValues,
       publicBaseUrl: BASE,

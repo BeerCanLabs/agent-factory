@@ -104,6 +104,7 @@ describe('the gatekeeper-egress enforces a person’s roles (E12 item 4, TSK-174
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
       schedules: new ScheduleStore(),

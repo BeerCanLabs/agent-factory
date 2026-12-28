@@ -41,6 +41,8 @@ import {
   selectCurrentModel,
   selectPrimaryModel,
   selectSecondaryModel,
+  selectWorkModel,
+  WORK_MODEL_CHOICES,
   toggleApprovedModel,
   toSetAgentModelsPayload,
   isBudgetExemptAgent,
@@ -419,6 +421,38 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
                   </optgroup>
                 ))}
               </select>
+            </div>
+          </div>
+        )}
+
+        {draft.approvedModels.length > 0 && (
+          <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              You can choose another approved model for these kinds of work. If it does not answer, the current model is tried next.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {WORK_MODEL_CHOICES.map(({ kind, label, hint }) => (
+                <label key={kind} className="block space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">{label}</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">{hint}</span>
+                  <select
+                    data-work-model={kind}
+                    value={draft.modelsByWork?.[kind] ?? ''}
+                    onChange={(e) => setDraft(selectWorkModel(draft, kind, e.target.value))}
+                    disabled={!canEditModels || savingModels}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value="">Same as the current model</option>
+                    {approvedGroups.map((g) => (
+                      <optgroup key={g.provider} label={g.provider}>
+                        {g.models.map((m) => (
+                          <option key={m.name} value={m.name}>{m.name}</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+              ))}
             </div>
           </div>
         )}

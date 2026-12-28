@@ -56,6 +56,7 @@ function baseState(dir: string, ledger: MemoryLedger): FactoryState {
     resolveCommit: async () => SHA,
     secretValues: new Set(),
     idleMs: 0,
+    defaultModel: 'test-model',
     idleTimers: new Map(),
   } as unknown as FactoryState;
 }

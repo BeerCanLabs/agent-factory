@@ -90,7 +90,7 @@ class Factory:
                 out.add(f"{parts.scheme}://{parts.netloc}")
         return out
 
-    def _call(self, method: str, url: str, body: Any = None, timeout: float = 300, key: str | None = None) -> Any:
+    def _call(self, method: str, url: str, body: Any = None, timeout: float = 300, key: str | None = None, work: str | None = None) -> Any:
         # The run token goes only to the factory, the factory model API and the gatekeeper-egress's Discord route, never to
         # any other host (a third party must not be able to act as this run).
         parts = urllib.parse.urlsplit(url)
@@ -106,6 +106,7 @@ class Factory:
                 "Content-Type": "application/json",
                 "User-Agent": "DiscordBot (https://github.com/BeerCanLabs/agent-factory, 1.0)",
                 **({"Idempotency-Key": key} if key else {}),
+                **({"X-Factory-Work": work} if work else {}),
             },
         )
         try:
@@ -131,8 +132,9 @@ class Factory:
         payload = (got or {}).get("input")
         return payload if isinstance(payload, dict) else {"message": payload} if payload else {}
 
-    def complete(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
-        """One model call through the factory model API (M1). The factory decides which model answers (M2)."""
+    def complete(self, messages: list[dict], tools: list[dict] | None = None, background: bool = False) -> dict:
+        """One model call through the factory model API (M1). The factory decides which model answers (M2); a call for a
+        background task says so, because only the runtime knows it (the owner may have chosen a model for that work)."""
         body: dict[str, Any] = {"messages": messages, "max_tokens": MAX_OUTPUT_TOKENS}
         if self.model:
             body["model"] = self.model
@@ -141,7 +143,7 @@ class Factory:
         if not self._called_model:
             self._called_model = True
             self._stages["firstModelCall"] = datetime.now(timezone.utc).isoformat()
-        out = self._call("POST", f"{self.model_base}/chat/completions", body)
+        out = self._call("POST", f"{self.model_base}/chat/completions", body, work="background" if background else None)
         choice = out["choices"][0]
         message = dict(choice["message"])
         # Why the model stopped (stop | length | tool_calls | content_filter). The loop never resends this message dict

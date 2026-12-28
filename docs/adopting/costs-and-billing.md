@@ -161,6 +161,7 @@ A **Compose host** or a **hosted-for-you** shared platform (not built) would cha
 
 - `GET /api/v1/spend` — fleet spend summary
 - `GET /api/v1/spend/report?period=current|last` — AI by agent, cloud bill summary, compute attribution (`packages/control-plane/src/spend.ts`)
+- `GET /api/v1/spend/work?period=current|last` — the month's AI model spend split by what started the work: `conversation`, `schedule`, `background` (background tasks), `helper`, `agent` (another agent woke it), `event` (webhooks, queues and factory events), `checks` (activation checks), `other` (a job started by hand or through the API) and `unknown`. It is added up from the ledger's own rows, so the parts always make the ledger's total; `notConversation` is the share that is not known to be conversation. A schedule's helpers count as `helper`. It includes activation checks, which `/spend` may leave out. Read it before choosing a cheaper model for scheduled, background or helper work (`docs/CREATING_AGENTS.md`)
 - `GET /api/v1/spend/compute` — live house services and agent tasks, with estimated monthly Fargate cost from the rates in §1.2
 - `GET /api/v1/spend/budgets` — factory-level budget documents
 - Console **FinOps** view (`packages/console/src/views/FinOpsView.tsx`)

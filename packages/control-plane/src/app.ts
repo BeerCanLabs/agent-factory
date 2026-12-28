@@ -66,7 +66,7 @@ import {
 } from '@beercanlabs/factory-registrar';
 import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
-import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
+import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, workOf, workOfCall, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
   AGENT_SCOPED,
   GrantStoreUnavailableError,
@@ -92,7 +92,7 @@ import {
   type Privilege,
   type SpeakAsGrantStore,
 } from '@beercanlabs/factory-bouncer';
-import { ModelAccessStore, applyApprovedModelAccess, canManageModels, handleModelAccessRoutes, isModelAccessChange, isRestricted, ledgerModelAccessDenied, modelAccessOf, restrictedAccessFor, restrictedRefusal } from './model-access.js';
+import { ModelAccessStore, applyApprovedModelAccess, canManageModels, handleModelAccessRoutes, isModelAccessChange, isRestricted, ledgerModelAccessDenied, modelAccessOf, policyModels, restrictedAccessFor, restrictedRefusal } from './model-access.js';
 import { validatePolicy, applyModelsRemoval, effectiveAgentModels, GLOBAL_POLICY_ID, type AgentPolicy, type PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
@@ -118,6 +118,7 @@ import { handleGitHubAppLink } from './github-app-link.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
+import { configuredWebhookSecret } from './webhook-triggers.js';
 import { handleAgentMemory } from './agent-memory.js';
 import { handleAgentBundle } from './agent-bundle.js';
 import { decidePendingAction, listPendingActions } from './delegated-actions.js';
@@ -130,7 +131,7 @@ import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-g
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
-import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
+import { NO_DEFAULT_MODEL, agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
 import {
   applyApprovedPrivacyChange,
@@ -2816,6 +2817,8 @@ export async function setAgentModels(
     currentModel?: string | null;
     primaryModel?: string | null;
     secondaryModel?: string | null;
+    /** M2 (GAP-552): the kinds named change, null clears one, and a kind left out keeps its choice. */
+    modelsByWork?: Record<string, string | null> | null;
   },
   actor: string,
   req?: http.IncomingMessage,
@@ -2854,11 +2857,19 @@ export async function setAgentModels(
     }
   }
 
+  if (body.modelsByWork !== undefined && body.modelsByWork !== null && (typeof body.modelsByWork !== 'object' || Array.isArray(body.modelsByWork))) {
+    return { status: 400, body: { error: 'modelsByWork must be an object' } };
+  }
+  const workModels = Object.values(body.modelsByWork ?? {});
+  const notOffered = workModels.find((m) => typeof m === 'string' && m && !offeredNames.has(m));
+  if (notOffered) return { status: 400, body: { error: 'model_not_offered', model: notOffered } };
+
   const byomCheck = checkPersonalByomModelsForAgent(state, agentId, [
     ...(Array.isArray(body.approvedModels) ? body.approvedModels : []),
     body.currentModel,
     body.primaryModel,
     body.secondaryModel,
+    ...workModels,
   ]);
   if (!byomCheck.ok) {
     return {
@@ -2874,6 +2885,7 @@ export async function setAgentModels(
     const deduped = [...new Set(body.approvedModels)];
     if (deduped.length === 0) {
       next.models = [];
+      delete next.modelsByWork;
       delete next.currentModel;
       delete next.primaryModel;
       delete next.secondaryModel;
@@ -2901,6 +2913,10 @@ export async function setAgentModels(
   }
   if (body.currentModel !== undefined) {
     next.currentModel = body.currentModel;
+  }
+  if (body.modelsByWork !== undefined) {
+    const merged = body.modelsByWork === null ? {} : { ...next.modelsByWork, ...body.modelsByWork };
+    next.modelsByWork = Object.fromEntries(Object.entries(merged).filter(([, m]) => m !== null)) as AgentPolicy['modelsByWork'];
   }
   if (body.currentModel === null && next.primaryModel !== null && body.primaryModel === undefined) {
     next.primaryModel = null;
@@ -3187,7 +3203,7 @@ export async function handleRunMcp(state: FactoryState, payload: Record<string, 
       {
         name: 'spawn_subagent',
         title: 'Spawn Subagent',
-        description: 'Start a helper run: an allowed helper id, one of that helper\'s approvedModels (list_subagents) and the task prompt. Returns the run. When it ends, the factory wakes this agent once (trigger helper-run-ended, input event {parentRunId, helperRunId, subagent, state}). That woken run, or the spawning run, reads the result, and the woken run also its sibling helpers (same parentRunId), with GET /api/v1/runs/:id/subagents/runs/:helperRunId. One wake per helper: an early wake (siblings still running) or a wake that queues behind a run that already read the result must be a cheap no-op. Deploy order: this factory must be live before a skill stops polling for helpers.',
+        description: 'Start a helper run: an allowed helper id, one of that helper\'s approvedModels (list_subagents) and the task prompt. When the owner chose a model for this agent\'s helpers and that helper may use it, it is used and the one named here is not. Returns the run. When it ends, the factory wakes this agent once (trigger helper-run-ended, input event {parentRunId, helperRunId, subagent, state}). That woken run, or the spawning run, reads the result, and the woken run also its sibling helpers (same parentRunId), with GET /api/v1/runs/:id/subagents/runs/:helperRunId. One wake per helper: an early wake (siblings still running) or a wake that queues behind a run that already read the result must be a cheap no-op. Deploy order: this factory must be live before a skill stops polling for helpers.',
         inputSchema: { type: 'object', properties: { subagent: { type: 'string' }, model: { type: 'string' }, prompt: { type: 'string' } }, required: ['subagent', 'model', 'prompt'] },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
@@ -4699,7 +4715,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // An agent with neither an app secret nor a cartridge trigger is refused; the legacy shared-secret header only ever
     // checks the cartridge trigger's secret.
     const githubEventHeader = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined;
-    const hasTrigger = Boolean(trigger?.type === 'webhook' && trigger.secretRef);
+    // GAP-555: an agent created from a configuration names its trigger there; its secret is the factory's own copy.
+    const configured = agent ? configuredWebhookSecret(state, agent) : undefined;
+    const hasTrigger = Boolean(configured || (trigger?.type === 'webhook' && trigger.secretRef));
     // Multi-owner apps: the agent's original app and each owner app may deliver here; each one's secret is tried.
     const appCandidates = agent && hmacSignature && githubEventHeader ? [undefined, ...ownerApps(state, agent.id).map((o) => o.owner)] : [];
     const appSecrets = (await Promise.all(appCandidates.map(async (owner) => ({ owner, secret: await readSecretCached(state, githubAppSecretNames(agent!.id, owner).webhookSecret) }))))
@@ -4712,7 +4730,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
 
     let secret: string | undefined;
-    if (trigger?.type === 'webhook' && trigger.secretRef) {
+    if (configured) {
+      secret = await readSecretCached(state, configured);
+    } else if (trigger?.type === 'webhook' && trigger.secretRef) {
       const bound = await bindSecrets([trigger.secretRef], state.providers);
       secret = bound.ok ? bound.env[trigger.secretRef] : undefined;
     }
@@ -5982,10 +6002,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       }
     }
     // E1.5 (#296) & #345: parent and trigger attribution come from the run record; a writer's own parent/trigger fields are dropped.
-    const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, ...fields } = event;
+    const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, work: claimedWork, ...fields } = event;
+    // GAP-551: what kind of work a model call was for is decided here too; only `background` is taken from the egress.
+    const work = event.type === 'llm' && run ? workOfCall(workOf(run), isGatekeeperEgress && claimedWork === 'background') : undefined;
     const stored = state.ledger.append({
       ...fields,
       ...(run?.trigger ? { trigger: run.trigger } : {}),
+      ...(work ? { work } : {}),
       ...(run?.parentRunId ? { parentRunId: run.parentRunId, parentAgentId: run.parentAgentId } : {}),
       ...(isGatekeeperEgress ? {} : { costUsd: undefined }),
       agentId: event.agentId,
@@ -6697,6 +6720,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           ...(reconciled.currentModel !== undefined ? { currentModel: reconciled.currentModel } : {}),
           ...(reconciled.primaryModel !== undefined ? { primaryModel: reconciled.primaryModel } : {}),
           ...(reconciled.secondaryModel !== undefined ? { secondaryModel: reconciled.secondaryModel } : {}),
+          ...(body.modelsByWork === undefined && reconciled.modelsByWork ? { modelsByWork: reconciled.modelsByWork } : {}),
         };
       }
     }
@@ -6717,12 +6741,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       });
       return;
     }
-    const policyByomCheck = checkPersonalByomModelsForAgent(state, agentId, [
-      ...(checked.policy.models ?? []),
-      checked.policy.currentModel,
-      checked.policy.primaryModel,
-      checked.policy.secondaryModel,
-    ]);
+    const policyByomCheck = checkPersonalByomModelsForAgent(state, agentId, policyModels(checked.policy));
     if (!policyByomCheck.ok) {
       json(res, policyByomCheck.status, {
         error: policyByomCheck.error,
@@ -6846,7 +6865,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const runAgentKind = effectiveAgentKind(agent);
     const runActiveOwner = runAgentKind === 'personal' ? activePersonalOwnerOf(state, run.agentId) : undefined;
     json(res, 200, {
-      run: { runId: run.runId, agentId: run.agentId, state: run.state, live: !isTerminal(run.state), ...(run.model ? { model: run.model } : {}) },
+      run: { runId: run.runId, agentId: run.agentId, state: run.state, live: !isTerminal(run.state), work: workOf(run), ...(run.model ? { model: run.model } : {}) },
       agentState: agent.state,
       agentKind: runAgentKind,
       ...(runActiveOwner ? { activeOwnerPrincipalId: runActiveOwner } : {}),
@@ -7379,6 +7398,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, taken ? 409 : 400, { error: taken ? 'mind_prefix_taken' : 'invalid_mind_prefix', message: err.message });
       return;
     }
+    // M2: the default is what an admin set, never a name in code. Refused before anything about the agent is recorded.
+    const model = [cartridge.model, body.model].find((m): m is string => typeof m === 'string' && m !== '') ?? defaultModelOf(state);
+    if (!model) {
+      state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: `AGENT_REGISTRATION_REFUSED:${NO_DEFAULT_MODEL.error}`, actor: principal.actor });
+      json(res, 409, NO_DEFAULT_MODEL);
+      return;
+    }
     const hasCartridgeWrapper = Boolean(body.cartridge && typeof body.cartridge === 'object');
     const rawKind = body.kind !== undefined ? body.kind : cartridge.kind;
     // On re-registration (`previousAgent !== undefined`), `cartridge.accountableLead` inside `body.cartridge` is the
@@ -7560,7 +7586,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       ? Number((cartridge.runtime as { warmDownSeconds: number }).warmDownSeconds)
       : undefined;
 
-    const model = typeof cartridge.model === 'string' ? cartridge.model : (typeof body.model === 'string' ? body.model : 'gemini-2.0-flash');
     // M2: the models the cartridge was built for, preferred first. A request shown to the admin, never a grant.
     const requestedModels = Array.isArray(cartridge.requestedModels)
       ? cartridge.requestedModels
@@ -8089,9 +8114,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       return;
     }
     // M6(2): the global policy is copied into new agents, so it never names a restricted model.
-    const globalRestricted = [...(checked.policy.models ?? []), checked.policy.currentModel, checked.policy.primaryModel, checked.policy.secondaryModel].find(
-      (m): m is string => typeof m === 'string' && isRestricted(state, m),
-    );
+    const globalRestricted = policyModels(checked.policy).find((m) => isRestricted(state, m));
     if (globalRestricted) {
       json(res, 403, { error: 'model_restricted', model: globalRestricted, message: `${globalRestricted} is only for agents an admin has approved, so it cannot be in the policy every agent starts from.` });
       return;

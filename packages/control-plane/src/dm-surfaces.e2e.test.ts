@@ -81,6 +81,7 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
       discordApiBase: `http://127.0.0.1:${discordPort}`,

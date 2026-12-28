@@ -85,6 +85,7 @@ function baseState(registryDir: string, ledger: MemoryLedger, policies: PolicySt
     runTokens: new RunTokens('orphan-test-run-token-key-0123456789abc'),
     callbacks: { allowedProtocols: ['https:'], allowedHostnames: [], allowPrivateIps: false },
     idleMs: 0,
+    defaultModel: 'test-model',
     idleTimers: new Map(),
   };
 }

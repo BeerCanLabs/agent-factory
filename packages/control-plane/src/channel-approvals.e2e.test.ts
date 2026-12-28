@@ -81,6 +81,7 @@ describe('CF4 approvals are asked and answered in the channel (TSK-267)', { conc
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
     } as unknown as FactoryState;

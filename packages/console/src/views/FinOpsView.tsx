@@ -14,6 +14,7 @@ import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { DAY_RESETS, MESSAGE_ESTIMATE_NOTE, NO_BUDGET, TOKENS_EXPLAINED, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, perMessageText, shareText, totalSpend } from '../components/spend-model.js';
+import { SpendByWork } from '../components/SpendByWork.js';
 import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
 
 interface FinOpsViewProps {
@@ -315,6 +316,8 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           </table>
         </div>
       </div>
+
+      <SpendByWork />
 
       {/* Subscription Token Usage (§6.9 M5(8)) */}
       {subscriptionSpend && Object.keys(subscriptionSpend.connections).length > 0 && (

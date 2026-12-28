@@ -14,6 +14,8 @@ import {
   selectCurrentModel,
   selectPrimaryModel,
   selectSecondaryModel,
+  selectWorkModel,
+  initialDraftFromState,
   toggleApprovedModel,
   toSetAgentModelsPayload,
   isBudgetExemptAgent,
@@ -311,6 +313,22 @@ describe('models-model: toSetAgentModelsPayload', () => {
       primaryModel: 'm1',
       secondaryModel: 'm2',
     });
+  });
+});
+
+describe('models-model: a model for each kind of work (GAP-552)', () => {
+  const state = { agentId: 'a', approvedModels: ['m1', 'm2'], usesDefault: false, currentModel: 'm1', primaryModel: 'm1', defaultModel: null, modelsByWork: { schedule: 'm2' } };
+
+  it('saves what was chosen and clears what was not', () => {
+    const start = initialDraftFromState(state);
+    const next = selectWorkModel(selectWorkModel(start, 'helper', 'm2'), 'schedule', '');
+    assert.equal(isDraftDirty(start, start), false);
+    assert.equal(isDraftDirty(start, next), true);
+    assert.deepEqual(toSetAgentModelsPayload(next).modelsByWork, { schedule: null, background: null, helper: 'm2' });
+  });
+
+  it('a model that is no longer approved is no longer chosen', () => {
+    assert.deepEqual(toggleApprovedModel(initialDraftFromState(state), 'm2', false).modelsByWork, {});
   });
 });
 

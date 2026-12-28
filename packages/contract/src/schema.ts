@@ -1,10 +1,17 @@
 import { z } from 'zod';
 import { addonDeclarationSchema, addonOfRoute } from './addon.js';
 
+/**
+ * Names the factory keeps for the signing secrets of configured webhook triggers (GAP-555, S1). It checks deliveries with
+ * them and delivers them nowhere, so nothing may declare one.
+ */
+export const WEBHOOK_SIGNING_PREFIX = 'WEBHOOK_SIGNING_';
+
 export const secretName = z
   .string()
   .min(1)
-  .regex(/^[A-Z][A-Z0-9_]*$/, 'secret names must be ENV-style (A-Z, 0-9, _)');
+  .regex(/^[A-Z][A-Z0-9_]*$/, 'secret names must be ENV-style (A-Z, 0-9, _)')
+  .regex(new RegExp(`^(?!${WEBHOOK_SIGNING_PREFIX})`), `names that start with ${WEBHOOK_SIGNING_PREFIX} are the factory's own (S1)`);
 
 export const secretGate = z.enum(['ungated', 'gated']);
 export type SecretGate = z.infer<typeof secretGate>;

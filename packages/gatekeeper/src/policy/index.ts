@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { addonGrantsIssue, evaluatePolicyEnvBudget, type AddonGrants } from '@beercanlabs/factory-contract';
+import { MODEL_WORK_KINDS, type ModelsByWork } from '@beercanlabs/factory-executive';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
 import { parseHostGrant } from '../egress/dial.js';
@@ -20,6 +21,8 @@ export type AgentPolicy = {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  /** M2 (GAP-552): the approved model for scheduled, background and helper work. A kind left out runs on `currentModel`. */
+  modelsByWork?: ModelsByWork;
   /** E1.3 (#294): the helper (subagent) ids this agent may list and start. Admin-set; none by default. */
   subagents?: string[];
   /** #319: the named agents this agent may wake with its run token. Admin-set, per agent only; none by default. */
@@ -167,7 +170,7 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'modelsByWork', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env', 'addons']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (((r.routes as string[] | undefined) ?? []).some((id) => id === 'addons' || id.startsWith('addon:'))) return { ok: false, error: 'an add-on is granted in addons, by action, not in routes' };
@@ -263,12 +266,28 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
     }
   }
 
+  if (r.modelsByWork !== undefined) {
+    if (!r.modelsByWork || typeof r.modelsByWork !== 'object' || Array.isArray(r.modelsByWork)) return { ok: false, error: 'modelsByWork must be an object' };
+    for (const [kind, model] of Object.entries(r.modelsByWork)) {
+      if (!(MODEL_WORK_KINDS as readonly string[]).includes(kind)) return { ok: false, error: `modelsByWork names ${MODEL_WORK_KINDS.join(', ')} only` };
+      if (typeof model !== 'string' || model.length === 0) return { ok: false, error: `modelsByWork.${kind} must be a non-empty string` };
+      if (!dedupedModels?.includes(model)) return { ok: false, error: `modelsByWork.${kind} must be in models` };
+    }
+  }
+
   const policy: AgentPolicy = {
     ...(r as unknown as AgentPolicy),
     routes: (r.routes as string[] | undefined) ?? [],
     ...(dedupedModels !== undefined ? { models: dedupedModels } : {}),
   };
+  if (policy.modelsByWork && Object.keys(policy.modelsByWork).length === 0) delete policy.modelsByWork;
   return { ok: true, policy };
+}
+
+/** M2 (GAP-552): the choices for kinds of work that do not name a removed model. What loses its choice runs on `currentModel`. */
+export function modelsByWorkWithout(modelsByWork: ModelsByWork | undefined, removed: ReadonlySet<string>): ModelsByWork | undefined {
+  const kept = Object.entries(modelsByWork ?? {}).filter(([, m]) => !removed.has(m));
+  return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
 /**
@@ -285,9 +304,13 @@ export function applyModelsRemoval(policy: AgentPolicy, removed: Iterable<string
     delete next.currentModel;
     delete next.primaryModel;
     delete next.secondaryModel;
+    delete next.modelsByWork;
     return next;
   }
   next.models = remaining;
+  const byWork = modelsByWorkWithout(next.modelsByWork, remSet);
+  if (byWork) next.modelsByWork = byWork;
+  else delete next.modelsByWork;
 
   let current = policy.currentModel;
   let primary = policy.primaryModel;
@@ -344,6 +367,7 @@ export type EffectiveAgentModels = {
   currentModel: string | null;
   primaryModel: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
 };
 
 /**
@@ -380,6 +404,7 @@ export function effectiveAgentModels(policy?: AgentPolicy, defaultModel?: string
     currentModel: current,
     primaryModel: primary,
     secondaryModel: secondary,
+    ...(policy.modelsByWork ? { modelsByWork: { ...policy.modelsByWork } } : {}),
   };
 }
 

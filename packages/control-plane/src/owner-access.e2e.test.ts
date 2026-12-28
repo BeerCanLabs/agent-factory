@@ -64,6 +64,7 @@ describe('an owner acts on its own agents (TSK-105)', { concurrency: false }, ()
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
     } as unknown as FactoryState;
     state.configs = await VersionedConfigStore.open(new FileConfigBackend(join(dir, 'config')));

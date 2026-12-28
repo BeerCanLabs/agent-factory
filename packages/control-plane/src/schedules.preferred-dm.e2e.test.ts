@@ -118,6 +118,7 @@ describe('#779 scheduled jobs with unset/preferred surface deliver to user prefe
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       principals,
       grants,
