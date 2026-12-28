@@ -88,6 +88,26 @@ resource "google_dns_record_set" "run_app_a" {
   rrdatas      = ["199.36.153.8", "199.36.153.9", "199.36.153.10", "199.36.153.11"]
 }
 
+# Private service discovery for gatekeeper-egress so FACTORY_GATEKEEPER_EGRESS_URL matches `.internal` in the E1
+# proxy-bypass list instead of being routed back through itself as a bare IP by Python urllib/HTTP clients.
+resource "google_dns_managed_zone" "factory_internal" {
+  name       = "${local.name}-internal"
+  dns_name   = "factory.internal."
+  visibility = "private"
+  private_visibility_config {
+    networks { network_url = google_compute_network.factory.id }
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_dns_record_set" "gatekeeper_egress_internal_a" {
+  managed_zone = google_dns_managed_zone.factory_internal.name
+  name         = "gatekeeper-egress.factory.internal."
+  type         = "A"
+  ttl          = 60
+  rrdatas      = [local.gw_internal_ip]
+}
+
 # ---- factory VPC firewall -----------------------------------------------------------------------
 resource "google_compute_firewall" "gatekeeper_egress_in" {
   name          = "${local.name}-allow-gw-8081"
