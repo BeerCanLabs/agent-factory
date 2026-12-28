@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { METHODS } from 'node:http';
 
 export const LEDGER_TYPES = ['llm', 'mcp', 'action', 'crash', 'budget.alert'] as const;
 
@@ -121,6 +122,9 @@ export type LedgerEvent = {
   /** R3: when a schedule that was caught up or missed came due, and how many times it did in the gap. */
   dueAt?: string;
   dueCount?: number;
+  /** E11: the HTTP method and path shape of a write no adopted skill declares. Parts of the path that are not declared words are `{}`. */
+  method?: string;
+  pathShape?: string;
 };
 
 export type CarriedTotals = {
@@ -136,6 +140,8 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'occurredAt',
   'carried',
   'dueAt',
+  'method',
+  'pathShape',
   'dueCount',
   'eventId',
   'occurredAt',
@@ -320,6 +326,15 @@ function sanitizeCarried(raw: unknown): CarriedTotals | undefined {
   return { day: c.day, month: c.day.slice(0, 7), verifiedRows: amount(c.verifiedRows), unverifiedRows: amount(c.unverifiedRows), agents };
 }
 
+const UNDECLARED_WRITE = new Set<unknown>(['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED']);
+
+/** The gatekeeper-egress decides which words a shape keeps. This only holds each part to the form of a word. */
+function sanitizePathShape(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.startsWith('/')) return undefined;
+  const parts = raw.split('/', 13).slice(1).filter(Boolean);
+  return `/${parts.map((p) => (/^[A-Za-z0-9._~$:()-]{1,64}$/.test(p) ? p : '{}')).join('/')}`;
+}
+
 function sanitizeGrantScope(raw: unknown): { kind: 'fleet' } | { kind: 'agent' | 'skill'; id: string } | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const s = raw as Record<string, unknown>;
@@ -388,6 +403,11 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
   if (typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(raw.dueAt)) event.dueAt = raw.dueAt;
   if (typeof raw.dueCount === 'number' && Number.isSafeInteger(raw.dueCount) && raw.dueCount > 0) event.dueCount = raw.dueCount;
+  if (UNDECLARED_WRITE.has(raw.action)) {
+    if (typeof raw.method === 'string' && METHODS.includes(raw.method)) event.method = raw.method;
+    const shape = sanitizePathShape(raw.pathShape);
+    if (shape) event.pathShape = shape;
+  }
   const carried = sanitizeCarried(raw.carried);
   if (carried) event.carried = carried;
   for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens', 'bytesSent', 'bytesReceived'] as const) {
