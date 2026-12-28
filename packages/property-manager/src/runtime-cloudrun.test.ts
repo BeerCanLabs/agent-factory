@@ -70,6 +70,17 @@ describe('cloudRunRuntime', () => {
     };
   }
 
+  it('RT7 a waiting execution may outlast the job’s own limit; a run keeps it', async () => {
+    const limits: Array<number | undefined> = [];
+    const rt = cloudRunRuntime({ projectId: 'p', region: 'r', jobMap: { a: 'job-a' }, api: { runJob: async (_j, _c, _e, seconds) => (limits.push(seconds), { executionName: `e${limits.length}` }), cancelExecution: async () => undefined, getExecution: async () => null } });
+    const a = { id: 'a' } as AgentRecord;
+    await rt.start(a, {}, { runId: 'ready-1', runEnv: {}, ready: 'warm' });
+    assert.equal(rt.running('a'), false);
+    await rt.start(a, {}, { runId: 'r1', runEnv: {} });
+    assert.deepEqual(limits, [12 * 3600, undefined]);
+    assert.equal(rt.running('a'), true);
+  });
+
   it('runJob carries run metadata but never secret values', async () => {
     const { rt, runs } = fake();
     const { handle } = await rt.start(

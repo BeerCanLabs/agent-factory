@@ -1,4 +1,5 @@
 import type { Price } from '@beercanlabs/factory-budget';
+import { callModel, streamBody } from './stream-assemble.js';
 import { callProvider, refused } from './upstream.js';
 import { anthropicUsage, converseUsage, geminiUsage, openAiUsage, type ModelUsage } from './usage.js';
 import { awsCredentialsFromEnv, signV4, type AwsCredentials } from './sigv4.js';
@@ -234,7 +235,8 @@ export class ModelUpstreamError extends Error {
   }
 }
 
-export type ModelCallOptions = { signal?: AbortSignal };
+/** `stream` asks the provider for a stream where the adapter has one; the answer is the same. `silenceMs`: how long it may stay silent (M2). */
+export type ModelCallOptions = { signal?: AbortSignal; stream?: { silenceMs?: number } };
 export type ModelAdapter = { complete(entry: CatalogEntry, req: ChatRequest, call?: ModelCallOptions): Promise<ChatResult> };
 
 export function parseModelCatalog(json: string | undefined): ModelCatalog {
@@ -1003,11 +1005,12 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       };
 
       const url = `${endpoint(region).replace(/\/$/, '')}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/publishers/google/models/${encodeURIComponent(entry.id)}:generateContent`;
-      const { res, text } = await callProvider(url, {
+      const init = {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
+      };
+      const { res, text } = await callModel('gemini', entry.id, { url, init }, { url: url.replace(/:generateContent$/, ':streamGenerateContent?alt=sse'), init }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1279,12 +1282,14 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
       }
 
       const url = `${endpoint(region).replace(/\/$/, '')}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/publishers/anthropic/models/${encodeURIComponent(entry.id)}:rawPredict`;
-      const { res, text } = await withSignedThinking(entry, (thinkingModel) =>
-        callProvider(url, {
+      const { res, text } = await withSignedThinking(entry, (thinkingModel) => {
+        const init = {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ anthropic_version: 'vertex-2023-10-16', ...toAnthropicMessages(req, entry.id, { effort: entry.effort, thinkingModel }) }),
-        }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal }), req);
+        };
+        return callModel('anthropic', entry.id, { url, init }, { url: url.replace(/:rawPredict$/, ':streamRawPredict'), init: streamBody(init) }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
+      }, req);
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1348,8 +1353,9 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
       // A registered Anthropic-compatible vendor's models carry its endpoint (GAP-182).
       const base = (entry.endpoint ?? defaultBase).replace(/\/$/, '');
       const key = await resolveApiKey(opts, entry, 'ANTHROPIC_API_KEY', doFetch, `${base}/v1/messages`);
-      const { res, text } = await withSignedThinking(entry, (thinkingModel) =>
-        callProvider(`${base}/v1/messages`, {
+      const url = `${base}/v1/messages`;
+      const { res, text } = await withSignedThinking(entry, (thinkingModel) => {
+        const init: RequestInit = {
           method: 'POST',
           // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
           redirect: 'error',
@@ -1359,7 +1365,9 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
             'content-type': 'application/json',
           },
           body: JSON.stringify({ model: entry.id, ...toAnthropicMessages(req, entry.id, { effort: entry.effort, thinkingModel }) }),
-        }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal }), req);
+        };
+        return callModel('anthropic', entry.id, { url, init }, { url, init: streamBody(init) }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
+      }, req);
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1426,7 +1434,7 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
         ...(req.responseFormat === 'json' && caps.jsonMode === 'response_format' ? { response_format: { type: 'json_object' } } : {}),
         ...(isEffort(entry.effort) ? { reasoning_effort: openAiEffort(entry.effort, entry.provider) } : {}),
       };
-      const { res, text } = await callProvider(chatUrl, {
+      const init: RequestInit = {
         method: 'POST',
         // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
         redirect: 'error',
@@ -1435,7 +1443,8 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
-      }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
+      };
+      const { res, text } = await callModel('openai', entry.id, { url: chatUrl, init }, { url: chatUrl, init: streamBody(init, { stream_options: { include_usage: true } }) }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
       let json: unknown;
       try {
         json = JSON.parse(text);

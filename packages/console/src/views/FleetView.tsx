@@ -1,3 +1,4 @@
+import { ReadyPool } from '../components/ReadyPool.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { EmptyState } from '../components/EmptyState.js';
@@ -931,6 +932,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
         </div>
       )}
+
+      <ReadyPool />
     </div>
   );
 };

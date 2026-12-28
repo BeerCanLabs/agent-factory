@@ -20,6 +20,8 @@ export type CloudRunApi = {
     jobName: string,
     containerName: string,
     env: Array<{ name: string; value: string }>,
+    /** Longest the execution may last, when it is not the job's own limit. */
+    timeoutSeconds?: number,
   ): Promise<{ executionName: string }>;
   cancelExecution(executionName: string): Promise<void>;
   getExecution(executionName: string): Promise<CloudRunExecutionDesc | null>;
@@ -40,7 +42,7 @@ export function defaultCloudRunApi(opts: { projectId: string; region: string }):
   }
 
   return {
-    async runJob(jobName, containerName, env) {
+    async runJob(jobName, containerName, env, timeoutSeconds) {
       const t = await token();
       const fullJob = jobName.startsWith('projects/') ? jobName : `${parent}/jobs/${jobName}`;
       const res = await fetch(`https://run.googleapis.com/v2/${fullJob}:run`, {
@@ -51,6 +53,7 @@ export function defaultCloudRunApi(opts: { projectId: string; region: string }):
         },
         body: JSON.stringify({
           overrides: {
+            ...(timeoutSeconds ? { timeout: `${timeoutSeconds}s` } : {}),
             containerOverrides: [
               {
                 name: containerName,
@@ -113,6 +116,9 @@ export function defaultCloudRunApi(opts: { projectId: string; region: string }):
   };
 }
 
+/** RT7: a waiting container may wait for as long as a run token lasts and then do a whole run. */
+const READY_TIMEOUT_SECONDS = 12 * 3600;
+
 /**
  * Agents on GCP run as Cloud Run Job executions started from zero.
  * Secret values are never passed in `runJob` overrides (they are bound from Secret Manager on the
@@ -136,6 +142,7 @@ export function cloudRunRuntime(opts: {
 
   return {
     concurrentRuns: true,
+    readyContainers: true,
     running: (id) => runningFor(id).length > 0,
     async start(agent, _secrets, ctx) {
       const deployed = Boolean(agent.deployedCommit);
@@ -143,7 +150,7 @@ export function cloudRunRuntime(opts: {
       const jobName =
         mapped ??
         (deployed || agent.provider === 'cloud' || agent.provider === 'gcp'
-          ? `factory-agent-${agent.id}`
+          ? `factory-agent-${agent.computeId ?? agent.id}`
           : undefined);
       if (!jobName) throw new Error(`no Cloud Run Job mapped for ${agent.id}`);
 
@@ -155,7 +162,7 @@ export function cloudRunRuntime(opts: {
       let executionName: string;
       for (;;) {
         try {
-          ({ executionName } = await api.runJob(jobName, container, env));
+          ({ executionName } = await (ctx.ready ? api.runJob(jobName, container, env, READY_TIMEOUT_SECONDS) : api.runJob(jobName, container, env)));
           break;
         } catch (err) {
           if (!/failed \(429\)/.test(err instanceof Error ? err.message : '') || Date.now() + delayMs > until) throw err;
@@ -164,7 +171,7 @@ export function cloudRunRuntime(opts: {
           if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
         }
       }
-      running.set(executionName, agent.id);
+      if (!ctx.ready) running.set(executionName, agent.id);
       return { handle: executionName };
     },
     async stop(agent, handle) {

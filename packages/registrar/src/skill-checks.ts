@@ -701,6 +701,9 @@ try:
     tools = mod.tools()
 except BaseException: say(False, 'the skill could not be loaded', traceback.format_exc())
 if not isinstance(tools, list) or not tools or any(not isinstance(t, dict) for t in tools): say(False, 'tools() must return a list of dicts', type(tools).__name__)
+missing = [n for n in given['parallel'] if n not in [t.get('name') for t in tools]]
+if missing: say(False, 'parallelTools names a tool the skill does not have', ', '.join(missing))
+if not given['smoke']: say(True, '')
 action = given['action']; wanted = {action, action.replace('-', '_'), action.replace('_', '-')}
 tool = next((t for t in tools if t.get('name') in wanted), None)
 if tool is None or not callable(tool.get('handler')): say(False, 'smoke action %s is not a tool' % action, 'tools: ' + ', '.join(str(t.get('name')) for t in tools))
@@ -711,8 +714,9 @@ say(isinstance(out, str) and not out.startswith('error:'), 'the smoke action did
 
 def dry_run(root, python, manifest, run, failures):
     smoke = manifest.get('smoke') or {}
-    if smoke.get('dryRun') is not True: return
-    given = json.dumps({'entry': str(manifest.get('entry', '')), 'action': str(smoke.get('action', '')), 'input': smoke.get('input') or {}})
+    parallel = [str(n) for n in manifest.get('parallelTools') or []]
+    if smoke.get('dryRun') is not True and not parallel: return
+    given = json.dumps({'smoke': smoke.get('dryRun') is True, 'parallel': parallel, 'entry': str(manifest.get('entry', '')), 'action': str(smoke.get('action', '')), 'input': smoke.get('input') or {}})
     _, out = run([python, '-c', HARNESS], root, given, merge=False)
     try: said = json.loads(out.strip().splitlines()[-1])
     except Exception: said = {}

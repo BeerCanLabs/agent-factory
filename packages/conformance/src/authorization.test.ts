@@ -1235,6 +1235,8 @@ describe('Bouncer: one authorization rule', () => {
                   acc.protections.add('webhook-hmac');
                 } else if (callee.text === 'verifyConsentState' || callee.text === 'verifyOAuthState') {
                   acc.protections.add('oauth-state-pkce');
+                } else if (callee.text === 'answerReadyContainer') {
+                  acc.protections.add('container-secret');
                 } else if (callee.text === 'identify') {
                   acc.protections.add('identity-probe');
                 }
@@ -2145,6 +2147,7 @@ describe('Bouncer: one authorization rule', () => {
             }
             if (
               exc.protection === 'run-token' ||
+              exc.protection === 'container-secret' ||
               exc.protection === 'webhook-hmac' ||
               exc.protection === 'oauth-state-pkce' ||
               exc.protection === 'identity-probe'

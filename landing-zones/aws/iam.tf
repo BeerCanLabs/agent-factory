@@ -326,7 +326,7 @@ resource "aws_iam_role_policy" "control_plane" {
         Sid      = "AssumeAccountantRole"
         Effect   = "Allow"
         Action   = ["sts:AssumeRole"]
-        Resource = aws_iam_role.accountant.arn
+        Resource = [aws_iam_role.accountant.arn, aws_iam_role.memory_access.arn]
       },
       local.telemetry_statement,
     ]
@@ -547,6 +547,38 @@ resource "aws_iam_role_policy" "agent" {
         Action    = ["s3:ListBucket"]
         Resource  = aws_s3_bucket.mind.arn
         Condition = { StringLike = { "s3:prefix" = ["${each.key}/", "${each.key}/*"] } }
+      },
+    ]
+  })
+}
+
+# RT9: the control plane assumes this role with a session policy that names one folder of the mind bucket, and gives the
+# result to the container that works there (packages/property-manager/src/memory-access.ts). A team's folder is outside every
+# agent's own grant, so this is the only way to it.
+resource "aws_iam_role" "memory_access" {
+  name                 = "${local.name}-memory-access"
+  max_session_duration = 3600
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { AWS = aws_iam_role.control_plane.arn }, Action = "sts:AssumeRole" }]
+  })
+}
+
+resource "aws_iam_role_policy" "memory_access" {
+  name = "mind-objects"
+  role = aws_iam_role.memory_access.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+        Resource = "${aws_s3_bucket.mind.arn}/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.mind.arn
       },
     ]
   })

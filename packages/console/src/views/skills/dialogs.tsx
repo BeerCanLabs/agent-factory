@@ -6,6 +6,7 @@ import { Dialog } from '../../components/Dialog.js';
 import { failed, friendlyText } from '../../components/friendly-error.js';
 import { ErrorBanner } from '../../components/ErrorBanner.js';
 import { ActionsTable } from './ActionsTable.js';
+import { ParallelTools } from './ParallelTools.js';
 import { Requirements } from './Requirements.js';
 import { key, retireConfirmed, retireEffect, retireImpact, shortSha, sourceLinks } from './skills-model.js';
 import { adoptionApplyText, applyOf } from './agent-skills-model.js';
@@ -119,6 +120,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
             </p>
             <Requirements requires={v.manifest?.requires} />
             <ActionsTable actions={v.manifest?.actions} loading={!v.manifest} />
+            <ParallelTools names={v.manifest?.parallelTools} />
             <label className="block space-y-1">
               <span className={label}>Reason (optional)</span>
               <textarea className={`${input} h-20`} value={reason} maxLength={2000} onChange={(e) => setReason(e.target.value)} placeholder="e.g. reviewed at the pinned commit" />
