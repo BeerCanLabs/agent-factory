@@ -77,6 +77,8 @@ export type Run = {
   startedFrom?: 'warm' | 'pool';
   /** RT9: the team this run works for. Set by the control plane after it checked who asked and which teams the agent serves; never read from input. */
   teamId?: string;
+  /** RT9: set on the runs of an agent that serves teams. Runs of one lane take turns; runs of different lanes do not wait. Set by the factory. */
+  lane?: string;
 };
 
 export function isTerminal(state: RunState): boolean {

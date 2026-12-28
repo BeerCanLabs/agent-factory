@@ -81,6 +81,38 @@ for (const kind of ['folder', 's3', 'gcs'] as const) {
       assert.equal(await b.mind.save(), 'saved', 'the run that won goes on');
     });
 
+    it('AM6 RT9 the next run is given a copy that lost, until a saved notebook holds it, and the copy is kept', async () => {
+      const { objects, wake } = fresh();
+      const [a, b] = [await wake('run-a'), await wake('run-b')];
+      write(b.dir, 'b').close();
+      await b.mind.save();
+      write(a.dir, 'a').close();
+      assert.equal(await a.mind.save(), 'conflict');
+      const next = async (runId: string) => {
+        const dir = folder();
+        const mind = new Mind(kind === 'folder' ? { root: '' } : { root: '', uri: fake!.uri }, '', dir, { runId, objects, giveMerges: true });
+        await mind.load();
+        const at = join(dir, '.mind-merge');
+        return { dir, mind, at, given: existsSync(at) ? readdirSync(at) : [] };
+      };
+      const c = await next('run-c');
+      assert.equal(c.given.length, 1);
+      assert.match(c.given[0], /run-a$/);
+      assert.deepEqual(rows(join(c.at, c.given[0])), ['a']);
+      write(c.dir, 'c').close();
+      assert.equal(await c.mind.save(), 'saved');
+      assert.ok(![...(await unpack((await objects.get(SNAPSHOT_KEY)).body))].some((e) => e.name.startsWith('.mind-merge')), 'the copy is not part of the notebook');
+      const d = await next('run-d');
+      assert.deepEqual(d.given, c.given, 'the agent had not finished with it, so it is given again');
+      rmSync(join(d.at, d.given[0]), { recursive: true });
+      assert.equal(await d.mind.save(), 'saved', 'recorded even when nothing else changed');
+      assert.deepEqual((await next('run-e')).given, []);
+      assert.equal((await keysOf(objects, CONFLICTS_PREFIX)).length, 1, 'the copy stays in the store');
+      write(a.dir, 'a2').close();
+      assert.equal(await a.mind.save(), 'conflict');
+      assert.equal((await next('run-f')).given.length, 1, 'a copy that grew since is given again');
+    });
+
     it('AM6 two first saves at once: one wins and the other is kept', async () => {
       const { objects, wake } = fresh();
       const [a, b] = [await wake('a'), await wake('b')];

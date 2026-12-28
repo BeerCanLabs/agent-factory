@@ -307,6 +307,15 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "/data/groups"
       }
       env {
+        name  = "FACTORY_TEAMS_DIR"
+        value = "/data/teams"
+      }
+      env {
+        # RT9: only for the warning an admin gets before the project runs out of room.
+        name  = "FACTORY_CLOUD_TASK_LIMIT"
+        value = tostring(var.cloud_task_limit)
+      }
+      env {
         name  = "FACTORY_ADDONS_DIR"
         value = "/data/addons"
       }

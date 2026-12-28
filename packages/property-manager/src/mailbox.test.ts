@@ -51,7 +51,7 @@ describe('AM7 an accepted message survives a restart', () => {
   const text = (m: { payload: unknown } | undefined) => (m?.payload as { content?: string } | undefined)?.content;
 
   /** A factory over folders that outlive it. Calling it again is the restart. */
-  function world() {
+  function world(teams?: string[]) {
     const dir = mkdtempSync(join(tmpdir(), 'mailbox-'));
     const started: string[] = [];
     const boot = async () => {
@@ -59,7 +59,7 @@ describe('AM7 an accepted message survives a restart', () => {
       const state = {
         runs: new FileRunStore(join(dir, 'runs')), agents: new Map([['a', agent]]), idleTimers: new Map(), idleMs: 0, mailboxes: new Map(), ledger: new MemoryLedger(),
         mailboxStore: new FileMailboxStore(join(dir, 'mailboxes')), secretValues: new Set(), providers: [], spend: new SpendTracker(new MemoryLedger()),
-        policies: { has: () => false, get: () => ({}) }, registry: { update: () => undefined },
+        policies: { has: () => Boolean(teams), get: () => ({ teams }) }, registry: { update: () => undefined },
         runtime: { running: () => false, stop: async () => 0, deliver: async () => undefined, start: async (_a: unknown, _s: unknown, c: { runId: string }) => (started.push(c.runId), { handle: `h-${c.runId}` }) },
       } as unknown as PropertyManagerState;
       await restoreMailboxes(state);
@@ -85,6 +85,22 @@ describe('AM7 an accepted message survives a restart', () => {
     assert.equal(nextFromMailbox(after, run), undefined);
     w.end(after);
     assert.equal(nextFromMailbox(await w.boot(), run), undefined, 'confirmed, so gone');
+    w.done();
+  });
+
+  it('AM7 RT9 each conversation of an agent that serves teams keeps its own messages over a restart', async () => {
+    const w = world(['east', 'west']);
+    const before = await w.boot();
+    const [one, two] = ['east', 'west'].map((teamId) => before.runs.create({ agentId: 'a', state: 'WORKING', actor: 'x', trigger: 'conversation', taskHandle: 'h', teamId, lane: `c-${teamId}`, input: { content: 'first' } }));
+    deliverToMailbox(before, 'a', message('m1'), { agentId: 'a', teamId: 'east', lane: 'c-east' });
+    deliverToMailbox(before, 'a', message('m2'), { agentId: 'a', teamId: 'west', lane: 'c-west' });
+    w.end(before);
+    const after = await w.boot();
+    assert.equal(w.started.length, 0);
+    assert.equal(text(nextFromMailbox(after, two)), 'm2');
+    assert.equal(nextFromMailbox(after, two), undefined);
+    assert.equal(text(nextFromMailbox(after, one)), 'm1');
+    w.end(after);
     w.done();
   });
 

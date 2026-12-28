@@ -4,13 +4,14 @@
 import type { ScreenId } from '../components/Sidebar.js';
 import { MENU_SCREENS, SCREEN_NAMES, type MenuScreenId } from './screen-names.js';
 
-export type PeopleTab = 'people' | 'roles' | 'chat-accounts';
+export type PeopleTab = 'people' | 'roles' | 'teams' | 'chat-accounts';
 export type SecurityTab = 'sign-in' | 'sessions' | 'api-keys' | 'old-sign-in' | 'not-approved';
 export type ScreenTab = PeopleTab | SecurityTab;
 
 export const PEOPLE_TABS: ReadonlyArray<{ id: PeopleTab; label: string }> = [
   { id: 'people', label: 'People' },
   { id: 'roles', label: 'Roles' },
+  { id: 'teams', label: 'Teams' },
   { id: 'chat-accounts', label: SCREEN_NAMES.identities.label },
 ];
 

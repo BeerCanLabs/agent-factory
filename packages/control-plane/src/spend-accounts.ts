@@ -13,7 +13,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { SYSTEM, activeRun, createRun, deliverToMailbox, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
+import { SYSTEM, activeRun, createRun, deliverToMailbox, isTerminal, laneOf, runsSideBySide, type Run } from '@beercanlabs/factory-property-manager';
 import type { FactoryState } from './app.js';
 
 /** A plan's account: the plan PR the conductor's `budget-update` names. */
@@ -130,7 +130,7 @@ export async function chargeAccount(state: FactoryState, run: Run | undefined, c
   if (!run || !(costUsd > 0)) return;
   const acct = storeOf(state).accountOf(run.parentRunId ?? run.runId);
   if (!acct) return;
-  if (storeOf(state).charge(acct.key, costUsd, stepOf(state))) await reportAccount(state, acct.key);
+  if (storeOf(state).charge(acct.key, costUsd, stepOf(state))) await reportAccount(state, acct.key, run.teamId);
 }
 
 /**
@@ -147,11 +147,11 @@ export function settleOnEnd(state: FactoryState): (run: { runId: string; state: 
 /** A charged run ended: report what its plan has cost if that changed. */
 export async function settleRun(state: FactoryState, run: { runId: string }): Promise<void> {
   const acct = storeOf(state).accountOf(run.runId);
-  if (acct) await reportAccount(state, acct.key);
+  if (acct) await reportAccount(state, acct.key, state.runs.get(run.runId)?.teamId);
 }
 
 /** Wakes the account's owner with `budget-update`: into its live run's mailbox, or as a new run. */
-async function reportAccount(state: FactoryState, key: string): Promise<void> {
+async function reportAccount(state: FactoryState, key: string, teamId?: string): Promise<void> {
   const store = storeOf(state);
   const a = store.get(key);
   const m = a?.plan.match(PLAN_ACCOUNT);
@@ -164,11 +164,14 @@ async function reportAccount(state: FactoryState, key: string): Promise<void> {
     message: `Plan ${m[1]}#${m[2]} has cost $${spent.toFixed(2)} so far. Handle the event: ${JSON.stringify(event)}.`,
   };
   let delivered: 'mailbox' | 'run' | 'not_delivered' = 'not_delivered';
-  if (activeRun(state, a.owner)) {
-    deliverToMailbox(state, a.owner, input);
+  // RT9: the plan's work was one team's all along, and so is the news of it. News of one plan is heard in order.
+  const lane = runsSideBySide(state.policies, a.owner) ? laneOf(teamId, `plan:${a.plan}`) : undefined;
+  const live = activeRun(state, a.owner, lane);
+  if (live && live.teamId === teamId) {
+    deliverToMailbox(state, a.owner, input, live);
     delivered = 'mailbox';
   } else {
-    const out = await createRun(state, a.owner, { actor: SYSTEM.policy, trigger: 'spend', input });
+    const out = await createRun(state, a.owner, { actor: SYSTEM.policy, trigger: 'spend', input, ...(teamId ? { teamId } : {}), ...(lane ? { lane } : {}) });
     if (out.status < 300) delivered = 'run';
   }
   state.ledger.append({

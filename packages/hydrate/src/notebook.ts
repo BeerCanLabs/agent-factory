@@ -8,6 +8,8 @@
 export const NOTEBOOK_ROTATION = { maxBytes: 10 * 1024 * 1024, maxDays: 90 } as const;
 export const VOLUMES_DIR = 'volumes';
 export const VOLUME_REQUESTS_DIR = '.volume-requests';
+/** Copies that lost to another run's save, given back to the agent to bring together (RT9, AM6). */
+export const MIND_MERGE_DIR = '.mind-merge';
 const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isVolumeName = (name: string): boolean => VOLUME_NAME.test(name) && !name.includes('..');
 

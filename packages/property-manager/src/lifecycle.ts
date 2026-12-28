@@ -21,6 +21,9 @@ import type { Runtime } from './runtime.js';
 import { isHeldSecret } from './aws/gatekeeper-held.js';
 import type { MailboxStore, StoredMessage } from './mailbox-store.js';
 import type { ReadyContainers } from './ready.js';
+import { boxKey, laneOf, runsSideBySide } from './lanes.js';
+import { memoryFolder } from './memory-access.js';
+import { effectiveMindPrefix } from './mind-prefix.js';
 import { noteStartStages, stageSeconds, startStages } from './start-timing.js';
 
 export type Outcome<T> = { status: number; body: T | { error: string; [k: string]: unknown } };
@@ -43,6 +46,8 @@ export type PropertyManagerPolicies = {
     alwaysWarm?: boolean;
     /** §6.20 AS6: the add-ons the agent is granted, by name. */
     addons?: Record<string, unknown>;
+    /** RT9: the teams the agent serves. */
+    teams?: string[];
   };
   has(agentId: string): boolean;
   /** E1.4 (#295): drops a helper run's in-memory policy when the run ends. */
@@ -76,6 +81,8 @@ export type PropertyManagerState = {
   /** M6 (GAP-460): whether this agent may use this restricted catalog model. Absent: none may. */
   hasModelAccess?: (agentId: string, model: string) => boolean;
   providers: SecretProvider[];
+  /** RT9: the teams that exist. */
+  teams?: { has(teamId: string): boolean };
   secretValues: Set<string>;
   secretCache?: Map<string, { value: string; at: number }>;
   /**
@@ -105,7 +112,7 @@ export type PropertyManagerState = {
   maxRssMb?: number;
   crashLoopThreshold?: number;
   metrics?: FactoryMetrics;
-  /** In-memory mailboxes for running tasks to receive follow-up messages while warm. */
+  /** In-memory mailboxes for running tasks to receive follow-up messages while warm. Keyed by agent, or by agent and lane (`boxKey`). */
   mailboxes?: Map<string, MailboxQueue>;
   /** AM7: where accepted messages are kept until the agent confirms them. Unset: in memory only. */
   mailboxStore?: MailboxStore;
@@ -141,11 +148,16 @@ export type PropertyManagerState = {
 export type MailboxMessage = StoredMessage;
 
 export type MailboxQueue = {
+  /** RT9: the agent, lane and team it belongs to, when the agent runs jobs side by side. */
+  of?: Box & { teamId?: string };
   messages: MailboxMessage[];
   waiters: Array<(msg: MailboxMessage) => void>;
   /** AM7: handed to a run that has not asked for its next message yet, so not known to be handled. */
   handed?: MailboxMessage[];
 };
+
+/** Whose mailbox and timer: an agent's, or one lane's of an agent that runs jobs side by side. */
+export type Box = Pick<Run, 'agentId' | 'lane'>;
 
 const archetypeMissingNoted = new WeakMap<object, Set<string>>();
 
@@ -214,22 +226,26 @@ const SEEN_STORED = 50;
 /** A message whose run died is given to one more run, never to run after run. */
 const MAX_TRIES = 2;
 
-function keepMailbox(state: PropertyManagerState, agentId: string): void {
+function keepMailbox(state: PropertyManagerState, box: Box): void {
   const store = state.mailboxStore;
   if (!store) return;
-  const queue = state.mailboxes?.get(agentId);
+  const queue = state.mailboxes?.get(boxKey(box));
   const messages = [...(queue?.handed ?? []), ...(queue?.messages ?? [])];
-  const seen = [...(deliveredMessages.get(state)?.get(agentId) ?? [])].slice(-SEEN_STORED);
-  if (!messages.length && !seen.length) store.remove(agentId);
-  else store.save({ agentId, messages, seen });
+  // The accepted ids are the agent's, whatever the lane, and are kept in its own file.
+  const seen = box.lane ? [] : [...(deliveredMessages.get(state)?.get(box.agentId) ?? [])].slice(-SEEN_STORED);
+  if (!messages.length && !seen.length) store.remove(boxKey(box));
+  else store.save({ agentId: box.agentId, ...(box.lane ? { lane: box.lane } : {}), ...(queue?.of?.teamId ? { teamId: queue.of.teamId } : {}), messages, seen });
 }
 
-function mailboxOf(state: PropertyManagerState, agentId: string): MailboxQueue {
+function mailboxOf(state: PropertyManagerState, box: Box & { teamId?: string }): MailboxQueue {
   const boxes = (state.mailboxes ??= new Map());
-  let queue = boxes.get(agentId);
-  if (!queue) boxes.set(agentId, (queue = { messages: [], waiters: [] }));
+  let queue = boxes.get(boxKey(box));
+  if (!queue) boxes.set(boxKey(box), (queue = { messages: [], waiters: [], ...(box.lane ? { of: { agentId: box.agentId, lane: box.lane, ...(box.teamId ? { teamId: box.teamId } : {}) } } : {}) }));
   return queue;
 }
+
+/** The mailbox a run reads. */
+export const mailboxOfRun = (state: PropertyManagerState, run: Pick<Run, 'agentId' | 'lane' | 'teamId'>): MailboxQueue => mailboxOf(state, run);
 
 /** Marks a message as given to a run. It is kept until that run confirms it. */
 function handTo(queue: MailboxQueue, msg: MailboxMessage, runId: string | undefined): void {
@@ -242,24 +258,24 @@ function handTo(queue: MailboxQueue, msg: MailboxMessage, runId: string | undefi
  * AM7: a run asks for its next message, which confirms the ones it was given before. Returns the next one waiting, if any;
  * a run that then waits is given a later one through its waiter.
  */
-export function nextFromMailbox(state: PropertyManagerState, run: Pick<Run, 'agentId' | 'runId'>): MailboxMessage | undefined {
-  const queue = mailboxOf(state, run.agentId);
+export function nextFromMailbox(state: PropertyManagerState, run: Pick<Run, 'agentId' | 'runId' | 'lane' | 'teamId'>): MailboxMessage | undefined {
+  const queue = mailboxOf(state, run);
   const confirmed = queue.handed?.length ?? 0;
   queue.handed = [];
   const next = queue.messages.shift();
   if (next) handTo(queue, next, run.runId);
-  if (confirmed || next) keepMailbox(state, run.agentId);
+  if (confirmed || next) keepMailbox(state, run);
   return next;
 }
 
 /** AM7: a run has ended. What it was given and did not confirm was handled if it ended well; otherwise it waits for the next run. */
 function settleHanded(state: PropertyManagerState, run: Run): void {
-  const queue = state.mailboxes?.get(run.agentId);
+  const queue = state.mailboxes?.get(boxKey(run));
   if (!queue?.handed?.length) return;
   const back = run.state === 'DONE' ? [] : queue.handed.filter((m) => (m.tries ?? 0) < MAX_TRIES);
   queue.handed = [];
   queue.messages.unshift(...back.map(({ handedTo: _, ...m }) => m));
-  keepMailbox(state, run.agentId);
+  keepMailbox(state, run);
 }
 
 /**
@@ -270,10 +286,10 @@ export async function restoreMailboxes(state: PropertyManagerState): Promise<voi
   const boxes = state.mailboxStore?.load() ?? [];
   for (const box of boxes) {
     if (!state.agents.has(box.agentId)) {
-      state.mailboxStore!.remove(box.agentId);
+      state.mailboxStore!.remove(boxKey(box));
       continue;
     }
-    const queue = mailboxOf(state, box.agentId);
+    const queue = mailboxOf(state, box);
     for (const msg of box.messages) {
       const holder = msg.handedTo ? state.runs.get(msg.handedTo) : undefined;
       if (holder && !isTerminal(holder.state)) (queue.handed ??= []).push(msg);
@@ -282,27 +298,30 @@ export async function restoreMailboxes(state: PropertyManagerState): Promise<voi
     let byAgent = deliveredMessages.get(state);
     if (!byAgent) deliveredMessages.set(state, (byAgent = new Map()));
     byAgent.set(box.agentId, new Set([...box.seen, ...(byAgent.get(box.agentId) ?? [])]));
-    keepMailbox(state, box.agentId);
+    keepMailbox(state, box);
   }
   for (const box of boxes) {
-    await recoverUnreadMailbox(state, box.agentId).catch((err) => console.error(`[property-manager] ${box.agentId}: could not wake for a kept message: ${err instanceof Error ? err.message : String(err)}`));
+    await recoverUnreadMailbox(state, box).catch((err) => console.error(`[property-manager] ${box.agentId}: could not wake for a kept message: ${err instanceof Error ? err.message : String(err)}`));
   }
 }
 
-export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown) {
+/** `to`: the run that takes the message, for an agent that runs jobs side by side. Otherwise the agent's one run does. */
+export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown, to?: Pick<Run, 'agentId' | 'lane' | 'teamId'>) {
   if (alreadyAccepted(state, agentId, payload)) return;
-  const queue = mailboxOf(state, agentId);
+  const box = to?.lane ? to : { agentId };
+  const queue = mailboxOf(state, box);
   const msg: MailboxMessage = {
     id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
     payload,
   };
-  const run = activeRun(state, agentId);
+  const run = activeRun(state, agentId, box.lane);
   const waiter = queue.waiters.shift();
   if (waiter && state.mailboxStore) handTo(queue, msg, run?.runId);
   else if (!waiter) queue.messages.push(msg);
   // Kept before anyone is told it was accepted, and before the agent can answer it.
-  keepMailbox(state, agentId);
+  keepMailbox(state, box);
+  if (box.lane) keepMailbox(state, { agentId });
   waiter?.(msg);
   if (run) {
     scheduleTimeout(state, run);
@@ -341,12 +360,13 @@ async function notifyGatekeeperIngress(state: PropertyManagerState, agentId: str
   }
 }
 
-function record(state: PropertyManagerState, run: Pick<Run, 'agentId' | 'runId'> & { trigger?: string }, action: string, actor: string) {
+function record(state: PropertyManagerState, run: Pick<Run, 'agentId' | 'runId' | 'teamId'> & { trigger?: string }, action: string, actor: string) {
   state.ledger.append({
     timestamp: new Date().toISOString(),
     agentId: run.agentId,
     runId: run.runId,
     ...(run.trigger ? { trigger: run.trigger } : {}),
+    ...(run.teamId ? { teamId: run.teamId } : {}),
     type: 'action',
     action,
     actor,
@@ -354,9 +374,11 @@ function record(state: PropertyManagerState, run: Pick<Run, 'agentId' | 'runId'>
 }
 
 /** Per-state count of runs currently tearing down in `finishRun` before the next queued run transitions to `STARTING` (#345). */
+/* Keyed as the mailboxes are, so a lane's teardown holds back only that lane. */
 const finishingCounts = new WeakMap<PropertyManagerState, Map<string, number>>();
 
-function markFinishing(state: PropertyManagerState, agentId: string, delta: 1 | -1): void {
+function markFinishing(state: PropertyManagerState, box: Box, delta: 1 | -1): void {
+  const agentId = boxKey(box);
   let map = finishingCounts.get(state);
   if (!map) {
     map = new Map();
@@ -367,12 +389,39 @@ function markFinishing(state: PropertyManagerState, agentId: string, delta: 1 | 
   else map.set(agentId, next);
 }
 
-function isFinishing(state: PropertyManagerState, agentId: string): boolean {
-  return (finishingCounts.get(state)?.get(agentId) ?? 0) > 0;
+function isFinishing(state: PropertyManagerState, box: Box): boolean {
+  return (finishingCounts.get(state)?.get(boxKey(box)) ?? 0) > 0;
 }
 
-export function activeRun(state: PropertyManagerState, agentId: string): Run | undefined {
-  return state.runs.list({ agentId, active: true }).find((r) => r.state !== 'QUEUED');
+/** A live run of the agent; with a lane, that lane's. An agent that serves teams may have many: see `liveRuns`. */
+export function activeRun(state: PropertyManagerState, agentId: string, lane?: string): Run | undefined {
+  return liveRuns(state, agentId).find((r) => lane === undefined || r.lane === lane);
+}
+
+export function liveRuns(state: PropertyManagerState, agentId: string): Run[] {
+  return state.runs.list({ agentId, active: true }).filter((r) => r.state !== 'QUEUED');
+}
+
+/** RT9: a run waits for the run its lane has, or, for an agent that runs one job at a time, for any. */
+function mustWait(state: PropertyManagerState, box: Box): boolean {
+  return Boolean(activeRun(state, box.agentId, box.lane)) || isFinishing(state, box);
+}
+
+/** Starts what waited and no longer has to, oldest first: one run per lane, or one in all for an agent without lanes. */
+async function startQueued(state: PropertyManagerState, agentId: string): Promise<void> {
+  const agent = state.agents.get(agentId);
+  if (!agent || agent.ephemeral || agent.state === 'PAUSED' || agent.state === 'ISOLATED') return;
+  const starts: Promise<unknown>[] = [];
+  for (const next of state.runs.list({ agentId, active: true })) {
+    if (next.state !== 'QUEUED' || mustWait(state, next)) continue;
+    // startRun marks the run STARTING before it waits for anything, so the next in this lane sees it.
+    starts.push(
+      startRun(state, next).catch((err) => {
+        console.error(`[property-manager] failed to start queued run ${next.runId}: ${err instanceof Error ? err.message : String(err)}`);
+      }),
+    );
+  }
+  await Promise.all(starts);
 }
 
 const SECRET_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -429,7 +478,7 @@ export const START_ALLOWANCE_MS = 5 * 60_000;
 export function scheduleTimeout(state: PropertyManagerState, run: Run) {
   if (run.trigger === 'smoke') return;
   if (!state.idleTimers) return;
-  const prev = state.idleTimers.get(run.agentId);
+  const prev = state.idleTimers.get(boxKey(run));
   if (prev) clearTimeout(prev);
   const agent = state.agents.get(run.agentId);
   const declaredWarmDownMs = (agent?.warmDownSeconds && agent.warmDownSeconds > 0)
@@ -466,14 +515,14 @@ export function scheduleTimeout(state: PropertyManagerState, run: Run) {
     if (cur && !isTerminal(cur.state)) void finishRun(state, run.runId, 'TIMED_OUT', { actor: SYSTEM.idle });
   }, timeoutMs);
   t.unref?.();
-  state.idleTimers.set(run.agentId, t);
+  state.idleTimers.set(boxKey(run), t);
 }
 
 /** Park a live run. The task keeps running; the gatekeeper-egress refuses its egress until unblocked. */
 export function blockRun(state: PropertyManagerState, runId: string, to: 'BLOCKED_BUDGET_EXCEEDED' | 'BLOCKED_FOR_HUMAN' | 'BLOCKED_UNHEALTHY', actor: string) {
   const run = state.runs.get(runId);
   if (!run || isTerminal(run.state) || run.state === to) return run;
-  const timer = state.idleTimers.get(run.agentId);
+  const timer = state.idleTimers.get(boxKey(run));
   if (timer) clearTimeout(timer);
   const next = state.runs.update(runId, { state: to });
   record(state, next, to, actor);
@@ -511,6 +560,12 @@ export type CreateRunOptions = {
    * body. The parent agent is read from that run's record, so a caller cannot name it.
    */
   parentRunId?: string;
+  /** RT9: the team this run is for. Server code only, after it has checked that the caller may act for the team. */
+  teamId?: string;
+  /** RT9: the conversation this turn belongs to (`conversationOf`), so an agent that runs jobs side by side answers it in order. */
+  conversation?: string;
+  /** RT9: the lane of the run this one follows (a decision on its question, a helper it started). */
+  lane?: string;
 };
 
 /** Whether the agent may spend now, before any run exists (so perRun does not apply). Undefined: it carries no budget of its own. */
@@ -554,6 +609,11 @@ export function agentStanding(state: PropertyManagerState, agent: AgentRecord, m
   });
 }
 
+/** RT9: this agent serves this team, by its own policy, and the team exists. A helper's team is its parent's. */
+function servesTeam(state: PropertyManagerState, agentId: string, teamId: string): boolean {
+  return state.policies.has(agentId) && (state.policies.get(agentId).teams ?? []).includes(teamId) && state.teams?.has(teamId) === true;
+}
+
 /** The single entry point for waking an agent: manual, webhook, cron, event route, gatekeeper-ingress. */
 export async function createRun(state: PropertyManagerState, agentId: string, opts: CreateRunOptions): Promise<Outcome<Run>> {
   const agent = state.agents.get(agentId);
@@ -561,6 +621,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
   if (agent.state === 'PAUSED' || agent.state === 'ISOLATED') {
     return { status: 409, body: { error: `agent_${agent.state.toLowerCase()}` } };
   }
+  if (opts.teamId !== undefined && !servesTeam(state, agentId, opts.teamId)) return { status: 403, body: { error: 'agent_does_not_serve_team' } };
   if (opts.callbackUrl) {
     const bad = checkCallbackUrl(opts.callbackUrl, state.callbacks);
     if (bad) return { status: 400, body: { error: bad } };
@@ -651,7 +712,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     if (msgId) {
       const existing = state.runs.list({ agentId }).find((r) => {
         const rInput = r.input as Record<string, any> | undefined;
-        return rInput && rInput.messageId === msgId;
+        return rInput && rInput.messageId === msgId && r.teamId === opts.teamId;
       });
       if (existing) {
         return { status: 200, body: existing };
@@ -687,6 +748,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
       ...(opts.requestedBy && !isSmoke ? { requestedBy: opts.requestedBy } : {}),
       ...(opts.caller && !isSmoke ? { caller: opts.caller } : {}),
       missing: bound.missing,
+      ...(opts.teamId ? { teamId: opts.teamId } : {}),
       ...parent,
     });
     record(state, run, 'PRE_FLIGHT_MISSING_SECRET', opts.actor);
@@ -694,11 +756,13 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     return { status: 412, body: { error: 'unbound_secrets', missing: bound.missing, runId: run.runId } };
   }
 
-  const hasQueued = state.runs.list({ agentId, active: true }).some((r) => r.state === 'QUEUED');
+  const lane = runsSideBySide(state.policies, agentId) ? (opts.lane ?? laneOf(opts.teamId, opts.conversation)) : undefined;
+  const box: Box = { agentId, ...(lane ? { lane } : {}) };
+  const hasQueued = state.runs.list({ agentId, active: true }).some((r) => r.state === 'QUEUED' && (!lane || r.lane === lane));
   // #759: an activation check is not ordinary queued work. On a runtime where every task is its own compute it starts
   // at once beside a busy agent's own run, instead of waiting behind that agent's queue until its 120 s timeout.
   const smokeBesideBusy = isSmoke && state.runtime.concurrentRuns === true;
-  const busy = !smokeBesideBusy && (Boolean(activeRun(state, agentId)) || isFinishing(state, agentId) || hasQueued);
+  const busy = !smokeBesideBusy && (mustWait(state, box) || hasQueued);
   const run = state.runs.create({
     agentId,
     state: 'QUEUED',
@@ -709,11 +773,13 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     ...(opts.requestedBy && !isSmoke ? { requestedBy: opts.requestedBy } : {}),
     ...(opts.caller && !isSmoke ? { caller: opts.caller } : {}),
     ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.teamId ? { teamId: opts.teamId } : {}),
+    ...(lane ? { lane } : {}),
     ...parent,
   });
   record(state, run, 'RUN_QUEUED', opts.actor);
   if (busy) {
-    const queue = state.mailboxes?.get(agentId);
+    const queue = state.mailboxes?.get(boxKey(box));
     if (queue && queue.waiters.length > 0 && queue.messages.length === 0) {
       while (queue.waiters.length > 0) {
         const w = queue.waiters.shift();
@@ -751,12 +817,8 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       record(state, failed, 'PRE_FLIGHT_MISSING_SECRET', SYSTEM.runtime);
       ended(state, failed);
       void fireCallback(state, failed);
-      const nextQueued = state.runs.list({ agentId: agent.id, active: true }).find((r) => r.state === 'QUEUED');
-      if (nextQueued && agent.state !== 'PAUSED' && agent.state !== 'ISOLATED' && !activeRun(state, agent.id)) {
-        await startRun(state, nextQueued).catch((err) => {
-          console.error(`[property-manager] failed to start queued run ${nextQueued.runId}: ${err instanceof Error ? err.message : String(err)}`);
-        });
-      } else if (run.trigger !== 'smoke') {
+      await startQueued(state, agent.id);
+      if (run.trigger !== 'smoke' && !activeRun(state, agent.id)) {
         if (agent.state === 'WORKING') {
           agent.state = 'SLEEPING';
           registryOf(state).update(agent);
@@ -774,7 +836,10 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
   // In flight from here: the notification and the token mint can take seconds, and the reconciler must not reap the run.
   let runToken = '';
   let runEnv: Record<string, string>;
+  let memoryPrefix: string | undefined;
   try {
+    // RT9: it may have waited in the queue since the check.
+    if (run.teamId && !servesTeam(state, agent.id, run.teamId)) throw new Error('the agent no longer works for this team');
     await notifyGatekeeperIngress(state, agent.id, 'starting', run.trigger);
     runToken = state.runTokens?.mint ? await state.runTokens.mint(run) : '';
     // CL6: a later log read redacts this token. It is not stored on the run record.
@@ -796,6 +861,7 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
     // FACTORY_MEMORY=false, so a sync AccessDenied cannot fail the worker.
     // AM3 (GAP-463): an activation check may run beside the agent's own run, so it has no access to the mind store.
     const memoryDisabled = Boolean(agent.ephemeral) || run.trigger === 'smoke';
+    memoryPrefix = run.teamId && !memoryDisabled ? memoryFolder(effectiveMindPrefix(agent), run.teamId) : undefined;
     // GAP-255: an admin's non-secret deployment settings for this agent, first, so nothing the factory sets is replaced,
     // and never under the name of a secret bound for this run (every runtime lays runEnv over the secrets).
     const policyEnv = Object.fromEntries(
@@ -809,6 +875,9 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       ...(effectiveModel ? { FACTORY_MODEL: effectiveModel } : {}),
       ...(archetype ? { FACTORY_MEMORY_ARCHETYPE: archetype } : {}),
       ...(memoryDisabled ? { FACTORY_MEMORY: 'false' } : {}),
+      // RT9: only this team's folder, opened with access limited to it.
+      ...(run.teamId ? { FACTORY_TEAM_ID: run.teamId } : {}),
+      ...(memoryPrefix ? { MEMORY_PREFIX: memoryPrefix, FACTORY_MEMORY_ACCESS: 'run' } : {}),
       // AM3: the factory-wide notebook rotation policy and where closed volumes go.
       ...notebookEnv(),
       ...(state.gatekeeperEgressUrl ? { FACTORY_GATEKEEPER_EGRESS_URL: state.gatekeeperEgressUrl } : {}),
@@ -834,10 +903,15 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       const now = state.runs.get(run.runId);
       return !now || now.state !== 'STARTING' || agent.state === 'PAUSED' || agent.state === 'ISOLATED';
     };
+    let toldNoRoom = false;
+    const noRoom = () => {
+      if (!toldNoRoom) record(state, run, 'START_FOUND_NO_ROOM', SYSTEM.runtime);
+      toldNoRoom = true;
+    };
     noteStartStages(state, run.runId, { launchRequested: new Date().toISOString() });
     // RT7, SK4: a container that is already waiting for this agent, or a new one.
     const ready = await state.ready?.take(agent, run, runEnv, env);
-    const { handle } = ready ?? (await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned }));
+    const { handle } = ready ?? (await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned, noRoom, ...(memoryPrefix ? { memoryPrefix } : {}), ...(run.lane ? { sideBySide: true } : {}) }));
     if (abandoned()) {
       await state.runtime.stop(agent, handle).catch((e) => console.warn(`could not stop the abandoned task of run ${run.runId}: ${e instanceof Error ? e.message : e}`));
       const now = state.runs.get(run.runId);
@@ -925,7 +999,7 @@ export async function finishRun(
     return cur;
   }
   const agent = state.agents.get(cur.agentId);
-  markFinishing(state, cur.agentId, 1);
+  markFinishing(state, cur, 1);
   let done: Run;
   try {
     done = state.runs.update(runId, {
@@ -945,15 +1019,17 @@ export async function finishRun(
     }
 
     // #759: an activation check that ends beside the agent's own run must not touch that run's idle timer or mailbox.
+    // Nor must a run that only waited in the queue behind it.
     const besideOwnRun =
-      cur.trigger === 'smoke' && state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.runId !== runId && r.trigger !== 'smoke');
+      (cur.trigger === 'smoke' || cur.state === 'QUEUED') &&
+      state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.runId !== runId && r.trigger !== 'smoke' && r.lane === cur.lane && (cur.trigger === 'smoke' || r.state !== 'QUEUED'));
     if (state.idleTimers && !besideOwnRun) {
-      const timer = state.idleTimers.get(done.agentId);
+      const timer = state.idleTimers.get(boxKey(done));
       if (timer) clearTimeout(timer);
-      state.idleTimers.delete(done.agentId);
+      state.idleTimers.delete(boxKey(done));
     }
 
-    const queue = besideOwnRun ? undefined : state.mailboxes?.get(done.agentId);
+    const queue = besideOwnRun ? undefined : state.mailboxes?.get(boxKey(done));
     if (!besideOwnRun) settleHanded(state, done);
     if (queue) {
       while (queue.waiters.length > 0) {
@@ -1004,7 +1080,8 @@ export async function finishRun(
         !agent.ephemeral &&
         agent.state !== 'PAUSED' &&
         agent.state !== 'ISOLATED' &&
-        state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.state === 'QUEUED' && r.trigger !== 'smoke'),
+        // RT9: nor while the agent has other jobs under way.
+        state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.trigger !== 'smoke' && (r.state === 'QUEUED' || r.lane !== undefined)),
       );
       if (agent && !agent.ephemeral && !willStartNext) {
         if (agent.state === 'WORKING') {
@@ -1022,17 +1099,17 @@ export async function finishRun(
       void fireCallback(state, done);
     }
   } finally {
-    markFinishing(state, cur.agentId, -1);
+    markFinishing(state, cur, -1);
   }
 
-  const next = state.runs.list({ agentId: done.agentId, active: true }).find((r) => r.state === 'QUEUED');
-  if (next && agent && !agent.ephemeral && agent.state !== 'PAUSED' && agent.state !== 'ISOLATED' && !activeRun(state, done.agentId)) {
-    await startRun(state, next).catch((err) => {
-      console.error(`[property-manager] failed to start queued run ${next.runId}: ${err instanceof Error ? err.message : String(err)}`);
-    });
-  }
+  await startQueued(state, done.agentId);
   // GAP-410: a turn accepted onto the run that just ended must be processed by a new run when nobody is left to read the mailbox.
-  await recoverUnreadMailbox(state, done.agentId);
+  await recoverUnreadMailbox(state, done);
+  // A lane that is over leaves nothing behind.
+  const box = done.lane ? state.mailboxes?.get(boxKey(done)) : undefined;
+  if (box && !box.messages.length && !box.handed?.length && !box.waiters.length && !state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.lane === done.lane)) {
+    state.mailboxes!.delete(boxKey(done));
+  }
   return done;
 }
 
@@ -1052,18 +1129,19 @@ function leftoverFactoryKind(payload: unknown): 'conversation-request' | 'approv
 }
 
 /** Starts a new conversation run for mailbox turns left behind when a run ends without reading them. */
-async function recoverUnreadMailbox(state: PropertyManagerState, agentId: string): Promise<void> {
+async function recoverUnreadMailbox(state: PropertyManagerState, box: Box): Promise<void> {
+  const { agentId } = box;
   const agent = state.agents.get(agentId);
   if (!agent || agent.ephemeral || agent.state === 'PAUSED' || agent.state === 'ISOLATED') return;
-  if (activeRun(state, agentId)) return;
-  const queue = state.mailboxes?.get(agentId);
+  if (activeRun(state, agentId, box.lane)) return;
+  const queue = state.mailboxes?.get(boxKey(box));
   if (!queue || queue.messages.length === 0) return;
   const next = queue.messages[0];
   const payload = next?.payload;
   if (payload == null) {
     queue.messages.shift();
-    keepMailbox(state, agentId);
-    await recoverUnreadMailbox(state, agentId);
+    keepMailbox(state, box);
+    await recoverUnreadMailbox(state, box);
     return;
   }
   const caller = leftoverCaller(payload);
@@ -1075,12 +1153,14 @@ async function recoverUnreadMailbox(state: PropertyManagerState, agentId: string
     factoryTurn: true,
     ...(factoryKind ? { factoryKind } : {}),
     ...(caller ? { caller } : {}),
+    ...(box.lane ? { lane: box.lane } : {}),
+    ...(queue.of?.teamId ? { teamId: queue.of.teamId } : {}),
   });
   if (out.status < 300) {
     // By identity: the run may already have read on.
     const at = queue.messages.indexOf(next);
     if (at >= 0) queue.messages.splice(at, 1);
-    keepMailbox(state, agentId);
+    keepMailbox(state, box);
   }
 }
 
@@ -1104,6 +1184,13 @@ async function fireCallback(state: PropertyManagerState, run: Run) {
   if (!outcome.ok) console.error(`[control-plane] callback for ${run.runId}: ${outcome.error ?? outcome.status}`);
 }
 
+/** Ends every run an agent has, however many there are. The waiting ones first, so none starts as another ends. */
+export async function cancelRuns(state: PropertyManagerState, agentId: string, actor: string, error: string): Promise<void> {
+  const runs = state.runs.list({ agentId, active: true });
+  for (const run of runs.filter((r) => r.state === 'QUEUED')) await finishRun(state, run.runId, 'CANCELLED', { actor, error });
+  await Promise.all(runs.filter((r) => r.state !== 'QUEUED').map((run) => finishRun(state, run.runId, 'CANCELLED', { actor, error })));
+}
+
 /**
  * Recovery for an agent that is stuck: ends every run it still has (a stopped container, a result that never arrived,
  * a run left blocked), stops the task, tells the ingress it is offline, and puts the agent back to SLEEPING. It does
@@ -1116,9 +1203,7 @@ export async function resetAgent(state: PropertyManagerState, id: string, actor:
   if (agent.state !== 'WORKING' && agent.state !== 'SLEEPING' && agent.state !== 'ERROR') {
     return { status: 409, body: { error: `agent_${String(agent.state).toLowerCase()}` } as any };
   }
-  for (const run of state.runs.list({ agentId: id, active: true })) {
-    await finishRun(state, run.runId, 'CANCELLED', { actor, error: `reset by ${actor}` });
-  }
+  await cancelRuns(state, id, actor, `reset by ${actor}`);
   agent.state = 'SLEEPING';
   await notifyGatekeeperIngress(state, id, 'offline');
   state.ledger.append({ timestamp: new Date().toISOString(), agentId: id, type: 'action', action: 'AGENT_RESET', actor });
@@ -1165,10 +1250,7 @@ export async function applyKillSwitch(
   registryOf(state).update(agent);
   // RT7: a paused or isolated agent keeps no container waiting; a resumed one has it again.
   void state.ready?.tick();
-  if (command === 'RESUME' && !activeRun(state, id)) {
-    const next = state.runs.list({ agentId: id, active: true }).find((r) => r.state === 'QUEUED');
-    if (next) await startRun(state, next);
-  }
+  if (command === 'RESUME') await startQueued(state, id);
   if (command === 'RESUME') {
     try {
       state.onAgentResumed?.(id);
@@ -1212,7 +1294,8 @@ export async function haltUnhealthy(state: PropertyManagerState, runId: string, 
     } catch (err) {
       console.error(`[control-plane] halt ${run.agentId}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    agent.state = 'ERROR';
+    // RT9: one job in trouble says nothing about the others.
+    if (!liveRuns(state, agent.id).some((r) => r.runId !== runId)) agent.state = 'ERROR';
   }
   blockRun(state, runId, 'BLOCKED_UNHEALTHY', SYSTEM.health);
   state.runs.update(runId, { error: reason });
@@ -1329,7 +1412,7 @@ async function reconcilePass(state: PropertyManagerState): Promise<void> {
     } else if (s.state === 'running') {
       const agent = state.agents.get(run.agentId);
       if (agent && agent.state === 'SLEEPING') agent.state = 'WORKING';
-      if (!state.idleTimers.has(run.agentId)) {
+      if (!state.idleTimers.has(boxKey(run))) {
         scheduleTimeout(state, run);
       }
     } else if (s.state === 'unknown') {

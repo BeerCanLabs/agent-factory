@@ -11,12 +11,14 @@ import { logAsKeyStartupNotice } from './as-discovery.js';
 import {
   configBackendFromEnv,
   GroupStore,
+  TeamStore,
   loadCatalog,
   loadDynamicRegistry,
   mergeAgents,
   registryOf,
   VersionedConfigStore,
 } from '@beercanlabs/factory-registrar';
+import { cloudTaskLimit } from './capacity.js';
 import { createFactoryServer, createProbeServer, FactoryState, privateHealthProbeConfigured, relinkVendorModels } from './app.js';
 import { sdkAwsCli } from './aws/sdk-cli.js';
 import { sdkS3Reader } from './aws/s3-reader.js';
@@ -26,7 +28,7 @@ import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { grantExistingAgentsOnce } from './action-grants.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, ReadyContainers, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { liveRuns, activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, ReadyContainers, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { ReadyPoolSettings, readyPool } from './ready-pool.js';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
@@ -358,6 +360,7 @@ const modelAccess = new ModelAccessStore(join(DATA_DIR, 'models', 'access.json')
 
 const GROUPS_DIR = process.env.FACTORY_GROUPS_DIR || join(DATA_DIR, 'groups');
 const groups = await GroupStore.open(GROUPS_DIR);
+const teams = new TeamStore(process.env.FACTORY_TEAMS_DIR || join(DATA_DIR, 'teams'));
 const principals = await PrincipalStore.open(
   docBackendFromUri<PrincipalsDoc>(process.env.FACTORY_PRINCIPALS_STORE_URI, join(DATA_DIR, 'auth', 'principals'), awsCli),
 );
@@ -419,6 +422,7 @@ const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_
 const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
   agents: new Map(allAgents.map((a) => [a.id, a])),
   groups,
+  teams,
   principals,
   grants,
   speakAs,
@@ -455,6 +459,7 @@ const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
   // #605: whether the private probe listener opened above is configured. Health returns the boolean only.
   privateHealthProbe: probeEnabled,
   maxRssMb: parseInt(process.env.FACTORY_MAX_RSS_MB || '0', 10),
+  cloudTaskLimit: cloudTaskLimit(process.env.FACTORY_CLOUD_TASK_LIMIT),
   crashLoopThreshold: parseInt(process.env.FACTORY_CRASH_LOOP_THRESHOLD || '3', 10),
   auth: authFromEnv(),
   keys,
@@ -936,7 +941,8 @@ if (process.env.FACTORY_CRON !== '0') {
     fire: (request) => {
       if (request.kind === 'cartridge') {
         // Skipping a cartridge cron while the agent is running is the Property Manager's rule, not the Timekeeper's.
-        if (activeRun(state, request.agentId)) return;
+        // RT9: an agent that runs jobs side by side is held up only by its own last cron.
+        if (liveRuns(state, request.agentId).some((r) => !r.lane || r.trigger === 'cron')) return;
         if (request.late) lateRow('SCHEDULE_CAUGHT_UP', request);
         void createRun(state, request.agentId, { actor: SYSTEM.scheduler, trigger: 'cron' });
         return;

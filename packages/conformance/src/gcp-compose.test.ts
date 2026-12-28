@@ -69,7 +69,7 @@ describe('R1 Google Cloud state is durable (GAP-491)', () => {
     const temporary = [...cp.matchAll(/name\s*=\s*"(\w+)"\s*value\s*=\s*"\/tmp\//g)].map((m) => m[1]).sort();
     assert.deepEqual(temporary, ['FACTORY_LEDGER_PATH', 'MEMORY_EPHEMERAL_DIR', 'MEMORY_STORE_DIR']);
     assert.match(cp, /name\s*=\s*"FACTORY_DATA_DIR"\s*value\s*=\s*"\/data"/);
-    for (const name of ['FACTORY_GROUPS_DIR', 'FACTORY_ADDONS_DIR']) assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"\\s*value\\s*=\\s*"/data/`), name);
+    for (const name of ['FACTORY_GROUPS_DIR', 'FACTORY_TEAMS_DIR', 'FACTORY_ADDONS_DIR']) assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"\\s*value\\s*=\\s*"/data/`), name);
   });
   it('checkpoints ship every 10 seconds', () => {
     assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_CHECKPOINT_SECONDS"\s*value\s*=\s*"10"/);
