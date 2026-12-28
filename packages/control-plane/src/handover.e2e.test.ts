@@ -91,7 +91,7 @@ type Instance = { child: ChildProcess; port: number; token: string; dir: string;
 type Answer = { status: number; body: any };
 
 /** A factory whose instances are started one after another, and a client that goes to the newest one that serves. */
-async function factory() {
+async function factory(ttlMs = TTL_MS) {
   const root = mkdtempSync(join(tmpdir(), 'handover-'));
   const data = join(root, 'data');
   mkdirSync(data);
@@ -108,7 +108,7 @@ async function factory() {
       env: {
         PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', PORT: String(port), FACTORY_TOKEN: TOKEN, FACTORY_SPAWN_WORKERS: '0', AGENTS_ROOT: AGENTS,
         FACTORY_LEDGER_PATH: join(dir, 'ledger.jsonl'), MEMORY_STORE_DIR: join(dir, 'mind'), MEMORY_EPHEMERAL_DIR: join(dir, 'ephemeral'), FACTORY_DATA_DIR: data,
-        GCS_API_ENDPOINT: store.url, GOOGLE_OAUTH_ACCESS_TOKEN: token, K_REVISION: release, FACTORY_LEDGER_LEASE_TTL_MS: String(TTL_MS), FACTORY_LEDGER_CHECKPOINT_SECONDS: '10',
+        GCS_API_ENDPOINT: store.url, GOOGLE_OAUTH_ACCESS_TOKEN: token, K_REVISION: release, FACTORY_LEDGER_LEASE_TTL_MS: String(ttlMs), FACTORY_LEDGER_CHECKPOINT_SECONDS: '10',
         FACTORY_LEDGER_WORM_URI: 'gcs://worm/ledger', FACTORY_LEDGER_LEASE_URI: 'gcs://state/lease/ledger.json', FACTORY_DATA_STORE_URI: 'gcs://state', FACTORY_RUNS_STORE_URI: 'gcs://state/runs',
         FACTORY_CONFIG_STORE_URI: 'gcs://config/configs', FACTORY_PRINCIPALS_STORE_URI: uri('principals'), FACTORY_GRANTS_STORE_URI: uri('grants'), FACTORY_KEYS_STORE_URI: uri('keys'),
         FACTORY_SESSIONS_STORE_URI: uri('sessions'), FACTORY_REVOCATION_STORE_URI: uri('revocations'), FACTORY_MCP_OAUTH_STORE_URI: uri('mcp-oauth'),
@@ -234,7 +234,7 @@ describe('LG1 the next control plane loads while the old one serves', () => {
   });
 
   it('LG1 a waiting instance serves nothing and writes nothing until it holds the lease', { timeout: 120_000 }, async () => {
-    const f = await factory();
+    const f = await factory(120_000); // longer than the test: the lease must not lapse while the next one loads
     try {
       const a = await f.start();
       await until(a.up, a.log);
