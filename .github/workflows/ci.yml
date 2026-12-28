@@ -1,40 +1,82 @@
 name: ci
+# One run per pull request head, and one per push to main (DESIGN_AUTHORITY.md §6.21 BR5).
 on:
   push:
+    branches: [main]
   pull_request:
   # Nightly on main: rebuilds every image and refreshes the shared build cache, so a change outside this repository
-  # (a base image, a package registry) is caught within a day, and daytime builds reuse fresh layers.
+  # (a base image, a package registry, a new advisory) is caught within a day, and daytime builds reuse fresh layers.
   schedule:
     - cron: '17 7 * * *'
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its run. Runs on main and nightly runs always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  # The test suite in parts that run at the same time. .github/scripts/run-tests.mjs works them out from the same lists
+  # `npm test` and `terraform test` use, and its test fails when a part is missing here.
+  parts:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [packages, control-plane-1, control-plane-2, scripts, terraform-aws-1, terraform-aws-2, terraform-gcp-1]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      # npm ci installs exactly the lockfile and never rewrites it (GAP-172).
-      - run: npm ci
-      # Terraform for the landing-zone mock-provider tests. main.tf only needs >= 1.10.0, but the
+      # The packages part has conformance and installer tests that run Terraform too. main.tf only needs >= 1.10.0, but the
       # tftest files use override_during (added in Terraform 1.11), so CI must run 1.11 or newer.
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: 1.12.x
-      - name: Landing zone terraform test
+      # npm ci installs exactly the lockfile and never rewrites it (GAP-172).
+      - run: npm ci
+        if: ${{ !startsWith(matrix.part, 'terraform-') }}
+      - run: npm run build
+        if: ${{ !startsWith(matrix.part, 'terraform-') }}
+      - run: node .github/scripts/run-tests.mjs "$PART"
+        env:
+          PART: ${{ matrix.part }}
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      # BR2: a new high or critical advisory in a production dependency fails the build, on a pull request or nightly.
+      - name: Production dependency audit
         run: |
-          terraform -chdir=landing-zones/aws init -backend=false -input=false
-          terraform -chdir=landing-zones/aws test
+          node --test .github/scripts/audit-production.test.mjs
+          node .github/scripts/audit-production.mjs
+      - run: node --test .github/scripts/run-tests.test.mjs
       # Every count-gated (existing_vpc_id) resource needs a moved block, or default-mode plans destroy it.
       - name: Moved-block check
         run: |
           bash scripts/tests/check-moved-blocks.test.sh
           bash scripts/check-moved-blocks.sh
-      - run: npm test
+      - run: npm run build
       - run: npm run validate
       - run: (cd agents/examples/starter-python && python3 -m unittest discover -s tests)
       - run: (cd agents/staff/factory-manager && python3 -m unittest discover -s tests)
@@ -43,15 +85,27 @@ jobs:
       - run: (cd agents/staff/personal-trainer && python3 -m unittest discover -s tests)
       - run: (cd runtimes/agent-runtime && python3 -m unittest discover -s tests)
 
+  test:
+    # The required check: it passes only when every part and every check passed.
+    if: always()
+    needs: [parts, checks]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$PARTS" = success && test "$CHECKS" = success
+        env:
+          PARTS: ${{ needs.parts.result }}
+          CHECKS: ${{ needs.checks.result }}
+
   no-org-identifiers:
     # Pull requests may add only the example account (123456789012) and example.* hosts: no organization account ids,
     # ARNs, internal hostnames or VPC ids. Scans the lines the PR adds.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Script tests
         run: bash scripts/tests/check-no-org-identifiers.test.sh
       - name: Scan added lines
@@ -67,9 +121,10 @@ jobs:
     # Runs alongside `test` (GAP-172); both are required to merge.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       # Console UI changes run independently of kernel container proof (GAP-187, TSK-255, TSK-256).
       - name: Check changed paths
         id: check_paths
@@ -105,11 +160,11 @@ jobs:
             echo "Changes include non-console files (${NON_CONSOLE//$'\n'/, }). Running kernel container proof."
             echo "skip_proof=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         if: steps.check_paths.outputs.skip_proof != 'true'
         id: buildx
       # Exposes the Actions cache service to the build commands below.
-      - uses: crazy-max/ghaction-github-runtime@v3
+      - uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3.1.0
         if: steps.check_paths.outputs.skip_proof != 'true'
       # Build every production image from this clean checkout, exactly as a deploy does, before anything
       # (npm install, builds) can leave artifacts behind. A deploy must never be the first place one fails.
@@ -135,7 +190,7 @@ jobs:
               ${c:+--build-arg CARTRIDGE=$c} "${cache[@]}" .
             echo "::endgroup::"
           done
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: steps.check_paths.outputs.skip_proof != 'true'
         with:
           node-version: '22'

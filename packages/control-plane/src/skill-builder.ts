@@ -20,8 +20,9 @@
  * | propose_system   | `systems.propose`                                     | 201 `{ ok, bound: false, ... }` |
  * | discover_external| `systems.read` (and `systems.propose` to queue a miss)| 200 `{ ok, snippet }`           |
  *
- * SK1 (GAP-464): both package operations read the package and never run it. `dryRun: { ran: false, message }` says so on
- * every accepted package. `validate_package` never writes the registry or the package store. A failure is
+ * SK1 (GAP-464, TSK-641): both package operations read the package and never run it here. `validate_package` starts its dry
+ * run in the isolated test stage and answers at once; validating the same package again reads the result. `dryRun:
+ * { ran, state, message }` says which on every accepted package. `validate_package` never writes the registry or the package store. A failure is
  * `{ ok: false, error, diagnostics: [{ rule, message, path?, line?, stderr? }] }`.
  * `register_package` registers the version for the caller, `pending`, and starts the factory's isolated skill checker
  * (`startSkillChecks`). It can be approved only once those checks have passed, and `attach_skill` takes approved versions only. `propose_system` stores `status: "proposed"` and does not approve an egress route.
@@ -45,6 +46,7 @@ import {
   canAdopt,
   skillVisibleTo,
   summarizeSkill,
+  type SkillCheckOutcome,
   type SkillVersionRecord,
 } from '@beercanlabs/factory-registrar';
 import { resolveHumanCaller } from './agent-builder.js';
@@ -52,7 +54,7 @@ import { delegatedOpsOf } from './agent-creation.js';
 import { confirmationGate } from './delegated-actions.js';
 import { agentKindOf, checkOwnsAnyAgent, effectiveGrantsForActor, json, readJson, type FactoryState } from './app.js';
 import { configOf, ledgerVersion, ownersOf } from './config-store.js';
-import { skillPackageStore, skillRegistry, startSkillChecks } from './skills.js';
+import { packageTester, skillPackageStore, skillRegistry, startSkillChecks } from './skills.js';
 import { systemsStore } from './systems.js';
 
 const MAX_PACKAGE_BYTES = 5 * 1024 * 1024;
@@ -254,10 +256,68 @@ export type PackageValidation =
   | { ok: false; diagnostics: SkillDiagnostic[] };
 
 /** What a caller is told about the dry run, so an accepted package is never taken for one that ran. */
-const DRY_RUN_NOT_RUN = {
+type DryRunReport = { ran: boolean; state: 'not_available' | 'running' | 'busy' | 'passed'; message: string };
+
+const NOT_AVAILABLE: DryRunReport = {
   ran: false,
-  message: 'Static checks only: the package was not run here, so its dry run and tests have not been checked. The factory\'s isolated skill checker runs its tests after registration.',
-} as const;
+  state: 'not_available',
+  message: 'Static checks only: the package was not run here, so its dry run and tests have not been checked. The factory\'s isolated skill checker runs them after registration.',
+};
+const RUNNING: DryRunReport = {
+  ran: false,
+  state: 'running',
+  message: 'Static checks passed. The tests and dry run are running in the factory\'s isolated test stage and take a few minutes. Validate the same package again to read the result. Do not say it passed until then.',
+};
+const BUSY: DryRunReport = { ran: false, state: 'busy', message: 'Static checks passed. Other dry runs of yours are still running, so this one has not started. Validate the same package again when they have finished.' };
+const PASSED: DryRunReport = { ran: true, state: 'passed', message: 'The tests and dry run passed in the factory\'s isolated test stage. Registration checks the package again.' };
+
+type DryRun = { actor: string; outcome?: SkillCheckOutcome };
+const MAX_DRY_RUNS_PER_CALLER = 2;
+const MAX_DRY_RUNS_KEPT = 200;
+/** Dry runs by package hash. In memory: after a restart, validating again starts one again. */
+const dryRuns = new WeakMap<FactoryState, Map<string, DryRun>>();
+
+/**
+ * SK1, §6.8 L3: the dry run of a package that passed the static checks. It runs in the test stage, never here. The first
+ * call starts it and later calls with the same package read it, so no request waits for a build.
+ */
+async function dryRunOf(state: FactoryState, actor: string, sha256: string, buffer: Buffer, manifest: SkillManifest): Promise<DryRunReport | { failures: string[] }> {
+  const tester = await packageTester(state);
+  if (!tester) return NOT_AVAILABLE;
+  const runs = dryRuns.get(state) ?? new Map<string, DryRun>();
+  dryRuns.set(state, runs);
+  const known = runs.get(sha256);
+  if (known) {
+    if (!known.outcome) return RUNNING;
+    if (known.outcome.passed) return PASSED;
+    // A run that could not finish says nothing about the package: the next call tries again.
+    if (known.outcome.failures.every((f) => f.startsWith('checks:'))) {
+      runs.delete(sha256);
+      return { ran: false, state: 'not_available', message: `Static checks passed, but the dry run could not be run (${known.outcome.failures[0]}). Validate the same package again to retry.` };
+    }
+    return { failures: known.outcome.failures };
+  }
+  if ([...runs.values()].filter((r) => !r.outcome && r.actor === actor).length >= MAX_DRY_RUNS_PER_CALLER) return BUSY;
+  const run: DryRun = { actor };
+  runs.set(sha256, run);
+  for (const [key, old] of runs) {
+    if (runs.size <= MAX_DRY_RUNS_KEPT) break;
+    if (old.outcome) runs.delete(key);
+  }
+  void tester
+    .start({ buffer, manifest })
+    .then((id) => tester.result(id, manifest))
+    .catch((err): SkillCheckOutcome => ({ passed: false, failures: [`checks: the dry run could not be run (${err instanceof Error ? err.message : String(err)})`] }))
+    .then((outcome) => { run.outcome = outcome; });
+  return RUNNING;
+}
+
+/** A dry-run failure as a diagnostic, in the form every other refusal has. */
+function dryRunDiagnostic(failure: string): SkillDiagnostic {
+  const kind = failure.split(':', 1)[0];
+  const rule = kind === 'dry run' ? 'SK1.smoke' : kind === 'tests' ? 'SK1.tests' : `SK1.${kind.replace(/\W+/g, '-')}`;
+  return diagnostic(rule, failure, { stderr: failure });
+}
 
 /** The files `entry` may name: a path, or a module (`pkg.mod` is `pkg/mod.py` or `pkg/mod/__init__.py`). */
 function entryPresent(entry: string, paths: ReadonlySet<string>): boolean {
@@ -488,7 +548,12 @@ export async function handleSkillBuilder(
     // #962: a delegated registration needs the person's confirmation first; an invalid package is refused before asking.
     if (op === 'register_package' && !confirmationGate(state, run, 'skills.build', 'register_package', body, caller, res)) return;
     if (op === 'validate_package') {
-      json(res, 200, { ok: true, valid: true, id: checked.manifest.id, version: checked.manifest.version, sha256: checked.sha256, dryRun: DRY_RUN_NOT_RUN });
+      const dryRun = await dryRunOf(state, caller.actor, checked.sha256, decoded.buffer, checked.manifest);
+      if ('failures' in dryRun) {
+        json(res, 422, { ok: false, error: 'package_invalid', message: 'the skill package was not admitted', diagnostics: dryRun.failures.map(dryRunDiagnostic) });
+        return;
+      }
+      json(res, 200, { ok: true, valid: true, id: checked.manifest.id, version: checked.manifest.version, sha256: checked.sha256, dryRun });
       return;
     }
     const registry = skillRegistry(state);
@@ -550,7 +615,7 @@ export async function handleSkillBuilder(
         packageHash: current.packageHash,
         owner: current.owner,
       },
-      dryRun: DRY_RUN_NOT_RUN,
+      dryRun: NOT_AVAILABLE,
       message: started.error
         ? `Registered, but its checks have not started: ${started.message ?? started.error}. It cannot be approved or attached until they pass.`
         : 'Registered. The factory is checking it; it can be attached once those checks pass and it is approved.',
@@ -588,11 +653,6 @@ export async function handleSkillBuilder(
     if (!check.ok) {
       const status = check.error === 'skill_private' ? 403 : check.error === 'not_found' ? 404 : 422;
       json(res, status, { ok: false, error: check.error === 'skill_private' ? 'forbidden' : check.error, message: check.message });
-      return;
-    }
-    // SK1 (GAP-464): through the Skill Builder a version also waits for a person's approval, not only for its checks (A7).
-    if (check.record.status !== 'approved') {
-      json(res, 422, { ok: false, error: 'skill_not_approved', message: `skill ${skillId}@${version} is ${check.record.status}; it can be attached once a person has approved it` });
       return;
     }
     const current = state.configs.current(agentId)?.skills ?? [];

@@ -76,7 +76,7 @@ agent runtimes:
 |---|---|---|
 | compose | One container on its own internal network, beside the control plane only (Docker API); the image is pulled by digest | A named volume per add-on |
 | AWS | An ECS service in the agent subnets (no internet route, E6) in the add-on security group, open only to the console and control plane, named `factory-addon-<name>.<namespace>` in Cloud Map. The image must be in a registry the agent subnets reach (the factory's ECR). Needs the agents and services in one VPC. | An EFS access point per add-on on the add-on file system; a purge deletes the access point and a reinstall starts in a fresh directory |
-| GCP | A Cloud Run service with internal ingress only | A Cloud Storage volume per add-on |
+| GCP | A Cloud Run service with internal ingress only, under an account of its own, open only to the console and control plane, with no route but the factory API | A Cloud Storage folder per add-on, which only its account may use |
 
 The control plane reconciles: on start it brings every recorded add-on to its recorded image (marking it `failed`
 and unrouted when it cannot), and reads health at `/<name><healthPath>` (`/<name>/healthz` by default).

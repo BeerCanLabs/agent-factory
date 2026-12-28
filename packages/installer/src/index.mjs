@@ -19,12 +19,10 @@ import { firstAdminState, needsSetupCode, recordDone, recordMinted, setupPageUrl
 import { mintInstallerCode, readSetupCode, recordSetupCode, setupCodeReadCommands, setupCodeTtlHours, writeSetupCode, SETUP_CODE_TTL_MAX_HOURS, SETUP_CODE_TTL_MIN_HOURS } from './setup-code.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
-import { verifyMinisign } from '@beercanlabs/factory-release-feed';
-import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 import { applyTierToRecord, formatCostScreen, formatTechnicalDetails, isTier, parseTier, parseWafProvider, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, tiersFor, validateTierFields, CLOUDFLARE_LABEL, tierChoiceLabel, overrideChoices } from './tiers.mjs';
 import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV, rememberTunnelId, tunnelCnameTarget, configureTunnelRouting, tunnelIngressConfig, verifyTunnelEditToken, tunnelEditTokenMissingError, TUNNEL_EDIT_TOKEN_HINT } from './cloudflare-edge.mjs';
 import { createPrompter } from './prompt.mjs';
-import { ensureInstallRelease } from './release.mjs';
+import { ensureInstallRelease, readUpgradeManifest, refuseDowngrade } from './release.mjs';
 
 const PLAN_ONLY_GCP_PROJECT = 'planonly-gcp';
 const PLAN_ONLY_MANAGED_ZONE = 'planonly-zone';
@@ -36,7 +34,8 @@ export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on 
   factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--refresh-ingress] [--skip-first-admin] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
                    --answers is a machine-generated schema_version 1 payload, not a hand-authored file
   factory plan     --deployment <id> [--module-dir <dir>] [--no-lock]   fails if a stateful resource would be destroyed/replaced
-  factory upgrade  --deployment <id> --release <manifest.json|https URL> [--yes]
+  factory upgrade  --deployment <id> --release <manifest.json|https URL> [--allow-downgrade] [--yes]
+                   an older release than the deployment runs is refused without --allow-downgrade
   factory status   --deployment <id>                                    private-network conformance + data-intact checks
   factory teardown --deployment <id> [--yes] [--destroy-data]           keeps EFS, secrets, ECR, buckets, tfstate unless --destroy-data
   factory config show|validate|set <key.path> <json|string>|sync-ssm|pull-ssm --deployment <id>
@@ -49,7 +48,7 @@ const OPTS = {
   deployment: { type: 'string' }, answers: { type: 'string' }, yes: { type: 'boolean' }, 'plan-only': { type: 'boolean' },
   'images-from-running': { type: 'boolean' }, 'from-running': { type: 'boolean' }, 'module-dir': { type: 'string' },
   'sync-ssm': { type: 'boolean' }, 'no-lock': { type: 'boolean' }, release: { type: 'string' }, 'destroy-data': { type: 'boolean' },
-  'ttl-hours': { type: 'string' },
+  'ttl-hours': { type: 'string' }, 'allow-downgrade': { type: 'boolean' },
   'refresh-ingress': { type: 'boolean' }, 'skip-first-admin': { type: 'boolean' }, check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
 };
 
@@ -664,7 +663,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     }
     rec.release ??= {};
     rec.release.module_path ??= GCP_MODULE_PATH;
-    await ensureInstallRelease(rec, { moduleDir: o['module-dir'], fetchImpl, say });
+    await ensureInstallRelease(rec, { moduleDir: o['module-dir'], fetchImpl, say, cliVersion: version, allowDowngrade: o['allow-downgrade'] });
     let dir;
     try {
       dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
@@ -740,9 +739,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say(`images: ${r.copied.length} copied, ${r.skipped.length} already present.`);
   }
 
-  function serviceKeysStep(rec, { apply }) {
+  function serviceKeysStep(rec, { apply, moduleDir }) {
     if (rec.cloud === 'gcp') return;
-    ensureServiceKeys(rec, { apply, env: awsEnv(rec), say });
+    ensureServiceKeys(rec, { apply, env: awsEnv(rec), say, moduleDir });
     saveRecord(rec);
   }
 
@@ -761,11 +760,11 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     await ensureCertificate(rec, dns, { write: create && !o['plan-only'] });
     const tf = await ensureTerraform({ say });
     if (create && mirror) ensureStateBucket(rec);
-    await ensureInstallRelease(rec, { moduleDir: o['module-dir'], fetchImpl, say });
+    await ensureInstallRelease(rec, { moduleDir: o['module-dir'], fetchImpl, say, cliVersion: version, allowDowngrade: o['allow-downgrade'] });
     const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
     if (!rec.release?.module_url && !o['module-dir']) say('Using the landing-zone module that ships with this checkout.');
     await init(tf, rec, dir, { localState: planOnly });
-    serviceKeysStep(rec, { apply: mirror });
+    serviceKeysStep(rec, { apply: mirror, moduleDir: dir });
     // mirror is false exactly when nothing will be applied (factory plan, --plan-only).
     writeTfvars(dir, toTfvars(rec, { planOnly: !mirror }));
     if (mirror) await mirrorStep(rec, tf, dir);
@@ -1015,11 +1014,8 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   async function upgrade() {
     const rec = loadRecord(needId());
     if (!o.release) throw new Error('--release <manifest> is required');
-    const body = /^https:\/\//.test(o.release) ? Buffer.from(await (await fetch(o.release)).arrayBuffer()) : readFileSync(o.release);
-    const sig = /^https:\/\//.test(o.release) ? Buffer.from(await (await fetch(`${o.release}.minisig`)).arrayBuffer()).toString() : (existsSync(`${o.release}.minisig`) ? readFileSync(`${o.release}.minisig`, 'utf8') : '');
-    if (!RELEASE_PUBLIC_KEYS.length || !sig) throw new Error('release manifest must be signed by an embedded release key');
-    verifyMinisign(body, sig, RELEASE_PUBLIC_KEYS);
-    const m = JSON.parse(body.toString('utf8'));
+    const m = await readUpgradeManifest(o.release, { fetchImpl });
+    refuseDowngrade(rec, m, { allow: o['allow-downgrade'] });
     rec.release = { version: m.version, module_url: m.module_url, module_sha256: m.module_sha256, module_path: m.module_paths?.[rec.cloud] || m.module_path || (rec.cloud === 'gcp' ? GCP_MODULE_PATH : 'landing-zones/aws') };
     rec.images = { ...(rec.images || {}), ...m.images };
     saveRecord(rec);

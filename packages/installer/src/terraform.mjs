@@ -9,6 +9,18 @@ import { awsEnv, stateBucket } from './aws.mjs';
 export const MIN_TERRAFORM = '1.10.0';
 export const PINNED_TERRAFORM = '1.10.5';
 
+/**
+ * sha256 of terraform_<version>_<os>_<arch>.zip, from HashiCorp's SHA256SUMS for this version, whose signature was checked
+ * when these were written. Pinned here so a download is not verified by the site it came from (BR4).
+ */
+export const TERRAFORM_SHA256 = {
+  darwin_amd64: '4164db242076c7e99ac6aec67bc42b366925b97267e3883edaca4e4e408b082e',
+  darwin_arm64: '51910553dae21dab7f5f55912129602fd902e68a6b6d84b326a556a3e140b98b',
+  linux_amd64: '0566a24f5332098b15716ebc394be503f4094acba5ba529bf5eb0698ed5e2a90',
+  linux_arm64: '0ca5d6977c7c46bfa4bbe030030b911e897cf0cb72bff5525fb76c10f1c3409a',
+  windows_amd64: '4e2c6b7232aa30026baf9fe575f1bf4006c2a0cbbcdcbd244573dc188b439239',
+};
+
 /** Resource types whose destroy or replace loses data. A plan touching one of these is refused. */
 export const STATEFUL_TYPES = new Set([
   'aws_efs_file_system', 'aws_efs_access_point', 'aws_efs_mount_target',
@@ -25,32 +37,32 @@ const KEEP_ON_TEARDOWN = /^(aws_s3_bucket|aws_efs_|aws_secretsmanager_|aws_ecr_|
 const ver = (s) => s.split('.').map(Number);
 const geq = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return true; };
 
-/** Terraform on PATH (>= 1.10), else a pinned build downloaded from releases.hashicorp.com and checked against SHA256SUMS. */
-export async function ensureTerraform({ say = console.log } = {}) {
+/** Terraform on PATH (>= 1.10), else a pinned build downloaded from releases.hashicorp.com and checked against TERRAFORM_SHA256. */
+export async function ensureTerraform({ say = console.log, fetchImpl = globalThis.fetch, runImpl = run, platform = process.platform, arch: cpu = process.arch, sha256 = TERRAFORM_SHA256, chmod = chmodSync } = {}) {
   for (const bin of ['terraform', join(HOME, 'bin', 'terraform')]) {
     try {
-      const v = JSON.parse(run(bin, ['version', '-json']).out).terraform_version;
+      const v = JSON.parse(runImpl(bin, ['version', '-json']).out).terraform_version;
       if (geq(v, MIN_TERRAFORM)) return bin;
       say(`terraform ${v} at ${bin} is older than ${MIN_TERRAFORM}`);
     } catch { /* not there */ }
   }
-  const os = process.platform === 'win32' ? 'windows' : process.platform;
-  const arch = process.arch === 'x64' ? 'amd64' : process.arch;
+  const os = platform === 'win32' ? 'windows' : platform;
+  const arch = cpu === 'x64' ? 'amd64' : cpu;
+  const want = sha256[`${os}_${arch}`];
+  if (!want) throw new Error(`no pinned terraform build for ${os}/${arch}; install terraform ${MIN_TERRAFORM} or newer and put it on PATH`);
   const name = `terraform_${PINNED_TERRAFORM}_${os}_${arch}.zip`;
-  const base = `https://releases.hashicorp.com/terraform/${PINNED_TERRAFORM}`;
   say(`installing terraform ${PINNED_TERRAFORM} into ${join(HOME, 'bin')}`);
-  const [zip, sums] = await Promise.all([fetch(`${base}/${name}`), fetch(`${base}/terraform_${PINNED_TERRAFORM}_SHA256SUMS`)]);
-  if (!zip.ok || !sums.ok) throw new Error('could not download terraform');
+  const zip = await fetchImpl(`https://releases.hashicorp.com/terraform/${PINNED_TERRAFORM}/${name}`);
+  if (!zip.ok) throw new Error(`could not download terraform: HTTP ${zip.status}`);
   const buf = Buffer.from(await zip.arrayBuffer());
-  const want = (await sums.text()).split('\n').find((l) => l.endsWith(`  ${name}`))?.split(' ')[0];
-  if (createHash('sha256').update(buf).digest('hex') !== want) throw new Error('terraform download failed its SHA256SUMS check');
+  if (createHash('sha256').update(buf).digest('hex') !== want) throw new Error('terraform download failed its pinned sha256 check');
   mkdirSync(join(HOME, 'bin'), { recursive: true });
   const z = join(HOME, 'bin', name);
   writeFileSync(z, buf);
-  run('unzip', ['-o', '-q', z, 'terraform', '-d', join(HOME, 'bin')]);
+  runImpl('unzip', ['-o', '-q', z, 'terraform', '-d', join(HOME, 'bin')]);
   rmSync(z);
-  const bin = join(HOME, 'bin', process.platform === 'win32' ? 'terraform.exe' : 'terraform');
-  chmodSync(bin, 0o755);
+  const bin = join(HOME, 'bin', platform === 'win32' ? 'terraform.exe' : 'terraform');
+  chmod(bin, 0o755);
   return bin;
 }
 

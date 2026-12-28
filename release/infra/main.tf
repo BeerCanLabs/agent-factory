@@ -1,5 +1,6 @@
 # Release infrastructure for the factory (agent-factory #864): public image repositories on Amazon ECR Public, a
-# private bucket for build artifacts, and the `factory-release` CodeBuild project that runs release/buildspec.yml.
+# private bucket for build artifacts, and two CodeBuild projects: `factory-release` builds (release/buildspec.yml) and
+# `factory-release-sign` signs and publishes (release/sign-buildspec.yml). Only the second can read the signing key (BR3).
 # Operated by a human or a release agent with their own AWS credentials; it is not part of an adopter's landing zone.
 # No account id, alias, connection arn or secret is written here: all of them come in as variables (release/infra/README.md).
 terraform {
@@ -29,7 +30,8 @@ locals {
     "factory-console"            = "console_image"
     "factory-agent-runtime"      = "shared_runtime_image"
   }
-  project = "factory-release"
+  project      = "factory-release"
+  sign_project = "factory-release-sign"
 }
 
 data "aws_secretsmanager_secret" "signing_key" {
@@ -119,27 +121,19 @@ data "aws_iam_policy_document" "release" {
     resources = [for r in aws_ecrpublic_repository.image : r.arn]
   }
   statement {
-    sid       = "SigningKey"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [data.aws_secretsmanager_secret.signing_key.arn]
+    sid       = "ArtifactsBucket"
+    actions   = ["s3:GetBucketAcl", "s3:GetBucketLocation"]
+    resources = [aws_s3_bucket.artifacts.arn]
   }
   statement {
-    sid       = "Artifacts"
-    actions   = ["s3:PutObject", "s3:GetBucketAcl", "s3:GetBucketLocation"]
-    resources = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]
+    sid       = "StoreUnsignedOutput"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/releases/*"]
   }
   statement {
     sid       = "SourceConnection"
     actions   = ["codeconnections:GetConnection", "codeconnections:GetConnectionToken", "codeconnections:UseConnection"]
     resources = [var.github_connection_arn]
-  }
-  dynamic "statement" {
-    for_each = var.github_token_secret_arn == "" ? [] : [1]
-    content {
-      sid       = "OptionalGitHubToken"
-      actions   = ["secretsmanager:GetSecretValue"]
-      resources = [var.github_token_secret_arn]
-    }
   }
 }
 
@@ -151,7 +145,7 @@ resource "aws_iam_role_policy" "release" {
 
 resource "aws_codebuild_project" "release" {
   name          = local.project
-  description   = "Builds the factory release: public images by digest, signed manifest, module tarball and CLI packages (#864)."
+  description   = "Builds the factory release: public images by digest and CLI packages (#864). Holds no signing key."
   service_role  = aws_iam_role.release.arn
   build_timeout = 60
 
@@ -184,14 +178,6 @@ resource "aws_codebuild_project" "release" {
       name  = "RELEASE_VERSION"
       value = var.default_release_version
     }
-    dynamic "environment_variable" {
-      for_each = var.github_token_secret_arn == "" ? [] : [1]
-      content {
-        name  = "GH_TOKEN"
-        value = var.github_token_secret_arn
-        type  = "SECRETS_MANAGER"
-      }
-    }
   }
 
   artifacts {
@@ -207,6 +193,122 @@ resource "aws_codebuild_project" "release" {
     cloudwatch_logs {
       status     = "ENABLED"
       group_name = "/aws/codebuild/${local.project}"
+    }
+  }
+}
+
+# ---- sign and publish ------------------------------------------------------------------------------------------------
+
+resource "aws_iam_role" "sign" {
+  name               = local.sign_project
+  assume_role_policy = data.aws_iam_policy_document.assume.json
+}
+
+data "aws_iam_policy_document" "sign" {
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["arn:aws:logs:us-east-1:*:log-group:/aws/codebuild/${local.sign_project}", "arn:aws:logs:us-east-1:*:log-group:/aws/codebuild/${local.sign_project}:*"]
+  }
+  statement {
+    sid       = "SigningKey"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [data.aws_secretsmanager_secret.signing_key.arn]
+  }
+  statement {
+    sid       = "ArtifactsBucket"
+    actions   = ["s3:GetBucketAcl", "s3:GetBucketLocation", "s3:ListBucket"]
+    resources = [aws_s3_bucket.artifacts.arn]
+  }
+  statement {
+    sid       = "ReadUnsignedOutput"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/releases/*"]
+  }
+  statement {
+    sid       = "StoreSignedOutput"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/signed/*"]
+  }
+  statement {
+    sid       = "SourceConnection"
+    actions   = ["codeconnections:GetConnection", "codeconnections:GetConnectionToken", "codeconnections:UseConnection"]
+    resources = [var.github_connection_arn]
+  }
+  dynamic "statement" {
+    for_each = var.github_token_secret_arn == "" ? [] : [1]
+    content {
+      sid       = "OptionalGitHubToken"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [var.github_token_secret_arn]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "sign" {
+  name   = local.sign_project
+  role   = aws_iam_role.sign.id
+  policy = data.aws_iam_policy_document.sign.json
+}
+
+resource "aws_codebuild_project" "sign" {
+  name          = local.sign_project
+  description   = "Signs and publishes what factory-release built. Installs no packages and runs no build (BR3)."
+  service_role  = aws_iam_role.sign.arn
+  build_timeout = 15
+
+  source {
+    type            = "GITHUB"
+    location        = "https://github.com/${var.repository}.git"
+    git_clone_depth = 1
+    buildspec       = "release/sign-buildspec.yml"
+    auth {
+      type     = "CODECONNECTIONS"
+      resource = var.github_connection_arn
+    }
+  }
+
+  environment {
+    type                        = "LINUX_CONTAINER"
+    image                       = "aws/codebuild/standard:7.0"
+    compute_type                = "BUILD_GENERAL1_SMALL"
+    privileged_mode             = false
+    image_pull_credentials_type = "CODEBUILD"
+    environment_variable {
+      name  = "REPO"
+      value = var.repository
+    }
+    environment_variable {
+      name  = "ARTIFACTS_BUCKET"
+      value = aws_s3_bucket.artifacts.bucket
+    }
+    environment_variable {
+      name  = "RELEASE_VERSION"
+      value = var.default_release_version
+    }
+    dynamic "environment_variable" {
+      for_each = var.github_token_secret_arn == "" ? [] : [1]
+      content {
+        name  = "GH_TOKEN"
+        value = var.github_token_secret_arn
+        type  = "SECRETS_MANAGER"
+      }
+    }
+  }
+
+  artifacts {
+    type                = "S3"
+    location            = aws_s3_bucket.artifacts.bucket
+    path                = "signed"
+    namespace_type      = "BUILD_ID"
+    packaging           = "NONE"
+    encryption_disabled = false
+  }
+
+  logs_config {
+    cloudwatch_logs {
+      status     = "ENABLED"
+      group_name = "/aws/codebuild/${local.sign_project}"
     }
   }
 }

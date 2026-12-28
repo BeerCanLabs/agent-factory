@@ -1383,7 +1383,7 @@ describe('TSK-278 Slice 4: Publishing workflow, adoption rules, retirement, and 
     assert.equal(regRes2.body.published, true);
   });
 
-  it('adoption rules: private skills restricted to owner/group; published skills adoptable by all (H7, A7, A12, H10)', async () => {
+  it('SK1 adoption rules: a person approves each version first; then private skills go to owner/group and published skills to all (GAP-465, A12, H10)', async () => {
     // 1. Alice registers private-skill 1.0.0
     const pkg = makeValidPackage('private-skill', '1.0.0');
     const regRes = await call(port, '/api/v1/registry/skills', 'POST', ALICE, pkg);
@@ -1397,6 +1397,15 @@ describe('TSK-278 Slice 4: Publishing workflow, adoption rules, retirement, and 
     const bobAdoptPriv = await call(port, '/api/v1/agents/bob-agent/skills', 'POST', BOB, { skillId: 'private-skill', version: '1.0.0' });
     assert.equal(bobAdoptPriv.status, 403);
     assert.equal(bobAdoptPriv.body.error, 'skill_private');
+
+    // SK1 (GAP-465): checks passed, and pub-skill published, but nobody has approved either version yet.
+    for (const [agent, token, skillId] of [['alice-agent', ALICE, 'private-skill'], ['bob-agent', BOB, 'pub-skill']] as const) {
+      const early = await call(port, `/api/v1/agents/${agent}/skills`, 'POST', token, { skillId, version: '1.0.0' });
+      assert.deepEqual([early.status, early.body.error], [409, 'skill_not_approved'], skillId);
+      const own = await call(port, `/api/v1/registry/skills/${skillId}/versions/1.0.0/approve`, 'POST', ALICE, {});
+      assert.equal(own.status, 403, 'an owner without the right to approve skills cannot approve their own');
+      assert.equal((await call(port, `/api/v1/registry/skills/${skillId}/versions/1.0.0/approve`, 'POST', ADMIN, {})).status, 200);
+    }
 
     // 3. Alice adopts private-skill on alice-agent -> 201 requested, then admin approves -> 200
     const aliceAdopt = await call(port, '/api/v1/agents/alice-agent/skills', 'POST', ALICE, { skillId: 'private-skill', version: '1.0.0' });

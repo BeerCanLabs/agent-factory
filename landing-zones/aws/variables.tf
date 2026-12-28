@@ -371,7 +371,7 @@ variable "trace_prompts" {
 
 variable "otel_collector_image" {
   type    = string
-  default = "public.ecr.aws/aws-observability/aws-otel-collector:v0.43.3"
+  default = "public.ecr.aws/aws-observability/aws-otel-collector@sha256:8aa9ea5f67b8d318f7d6af24677e3c70f7098bc0631147cb5fa91addbe980b06" # v0.43.3
 }
 
 variable "garrison_image" {

@@ -19,6 +19,24 @@ variable "control_plane_image" {
   default     = ""
 }
 
+variable "control_plane_cpu" {
+  type        = string
+  description = "CPU limit for the control-plane Cloud Run service."
+  default     = "2000m"
+}
+
+variable "control_plane_memory" {
+  type        = string
+  description = "Memory limit for the control-plane Cloud Run service."
+  default     = "4Gi"
+}
+
+variable "control_plane_max_old_space_mb" {
+  type        = number
+  description = "Node.js V8 --max-old-space-size heap limit (MiB) for the control-plane process."
+  default     = 3072
+}
+
 variable "gatekeeper_egress_image" {
   type    = string
   default = ""
@@ -332,3 +350,140 @@ variable "factory_login_allowed_origins" {
   type        = list(string)
   default     = []
 }
+
+variable "agent_identity_project_id" {
+  description = "Project that holds the agents' service accounts and nothing else (S1). The control plane administers accounts there and nowhere else. Its organization policy must allow its accounts to be used from another project (iam.disableCrossProjectServiceAccountUsage not enforced). The installer creates it."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.agent_identity_project_id)) && var.agent_identity_project_id != var.project_id
+    error_message = "agent_identity_project_id must be a valid project id, and not the factory's own project."
+  }
+}
+
+variable "lock_ledger_retention" {
+  description = "Permanently lock the ledger bucket's retention. IRREVERSIBLE: nobody, Google support included, can shorten it, and the bucket and project cannot be deleted until every object has aged out. Off unless you choose it."
+  type        = bool
+  default     = false
+}
+
+variable "log_retention_days" {
+  description = "How long Cloud Logging keeps the project's logs. 30 days carry no storage charge."
+  type        = number
+  default     = 30
+  validation {
+    condition     = var.log_retention_days >= 1 && var.log_retention_days <= 3650
+    error_message = "log_retention_days must be between 1 and 3650."
+  }
+}
+
+variable "console_min_instances" {
+  description = "Console instances kept warm: 1 answers at once, 0 costs nothing while idle and starts on the first request."
+  type        = number
+  default     = 1
+  validation {
+    condition     = contains([0, 1], var.console_min_instances)
+    error_message = "console_min_instances must be 0 or 1."
+  }
+}
+
+variable "perimeter" {
+  description = "Service perimeter that limits agents to this factory's Google-hosted services (E6). Needs an organization: access_policy_id is its Access Context Manager policy number, and operators are the identities (user:..., serviceAccount:...) that install the factory from outside. Null (default): no perimeter, and the installer warns."
+  type = object({
+    access_policy_id = string
+    mode             = optional(string, "dry_run")
+    operators        = list(string)
+  })
+  default = null
+  validation {
+    condition     = var.perimeter == null ? true : contains(["dry_run", "enforced"], var.perimeter.mode) && can(regex("^[0-9]+$", var.perimeter.access_policy_id)) && length(var.perimeter.operators) > 0
+    error_message = "perimeter needs a numeric access_policy_id, mode dry_run or enforced, and at least one operator (without one, nobody could run Terraform again)."
+  }
+}
+
+variable "perimeter_services" {
+  description = "Google services the perimeter protects."
+  type        = list(string)
+  default = [
+    "storage.googleapis.com", "run.googleapis.com", "secretmanager.googleapis.com", "artifactregistry.googleapis.com",
+    "bigquery.googleapis.com", "pubsub.googleapis.com", "cloudbuild.googleapis.com", "logging.googleapis.com",
+    "aiplatform.googleapis.com", "cloudfunctions.googleapis.com", "firestore.googleapis.com", "spanner.googleapis.com",
+    "bigtable.googleapis.com", "sqladmin.googleapis.com", "cloudkms.googleapis.com", "compute.googleapis.com",
+    "iam.googleapis.com", "iamcredentials.googleapis.com", "monitoring.googleapis.com",
+  ]
+}
+
+variable "proxy_cidr" {
+  description = "Range for the internal load balancer's proxies. Used only with a perimeter."
+  type        = string
+  default     = "10.0.4.0/24"
+}
+
+variable "gatekeeper_private_hosts" {
+  description = "Private systems agents may reach through gatekeeper-egress, by name: host or host:port (E1). Every other private address is refused. Never an IP address, a wildcard, or a link-local or metadata name."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for h in var.gatekeeper_private_hosts : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$", h)) && !can(regex("^[0-9.]+(:[0-9]+)?$", h)) && !startswith(h, "metadata")])
+    error_message = "gatekeeper_private_hosts takes host names, optionally with a port: no IP address, wildcard or metadata name."
+  }
+}
+variable "shared_runtime_image" {
+  description = "Shared agent runtime container image URI pinned for configuration-hosted agents (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "shared_runtime_commit" {
+  description = "Full 40-character commit SHA corresponding to shared_runtime_image (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "shared_runtime_repo" {
+  description = "Git repository URL corresponding to shared_runtime_image (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "repository_agent_ids" {
+  description = "Comma-separated agent IDs allowed to be admitted from a git repository (CF6)."
+  type        = string
+  default     = ""
+}
+
+variable "console_extra_hostnames" {
+  description = "Additional hostnames routed to the console Cloud Run service (e.g. a legacy dashboard alias)."
+  type        = list(string)
+  default     = []
+}
+
+variable "extra_service_hostnames" {
+  description = "Map of additional front-door hostnames to existing Cloud Run v2 service names in var.region behind Cloud Armor."
+  type        = map(string)
+  default     = {}
+}
+
+variable "buzz_relay_url" {
+  description = "Optional Buzz Tier 2 relay WebSocket URL (ws:// or wss://) for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_groups" {
+  description = "Optional comma-separated NIP-29 group IDs for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_max_a2a_hops" {
+  description = "Maximum agent-to-agent reply hops for Buzz group chat."
+  type        = number
+  default     = 6
+}
+
+variable "buzz_invite_code_secret_name" {
+  description = "Optional Secret Manager secret name holding BUZZ_INVITE_CODE for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+

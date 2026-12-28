@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { run as exec } from './exec.mjs';
 import { normalizeIngress } from './ingress.mjs';
 import { bootstrapTfvars } from './first-admin.mjs';
-import { gcpTierVars } from './tiers.mjs';
+import { gcpTierVars, isTier, resolveGcpKnobs, resolveWafChoice } from './tiers.mjs';
 
 export const GCP_MODULE_PATH = 'landing-zones/gcp';
 
@@ -18,6 +18,30 @@ const PLAN_ONLY_IMAGE_DIGEST = `sha256:${'0'.repeat(64)}`;
 /** Stand-in digest-pinned image for a plan-only Terraform plan. Never written to the deployment record. */
 export function planOnlyGcpImage(name) {
   return `plan-only.invalid/factory-${String(name).replace(/_/g, '-')}@${PLAN_ONLY_IMAGE_DIGEST}`;
+}
+
+/**
+ * What the module always deploys. A tier or override that asks for something else is refused (undeliverableGcpChoices).
+ * The load balancer with Cloud Armor is the only way in (A1), and gatekeeper-ingress holds connections between requests.
+ */
+export const GCP_ALWAYS = { enable_load_balancer: true, enable_cloud_armor: true, ingress_cpu_idle: false, enable_cloudflare_tunnel: false };
+
+/** Choices in the record that the Google Cloud module cannot deliver, in words. Empty: the record can be installed. */
+export function undeliverableGcpChoices(rec) {
+  if (!isTier(rec.tier)) return [];
+  const out = [];
+  const o = rec.tier_overrides || {};
+  const knobs = resolveGcpKnobs(rec);
+  if (rec.tier === 'starter') out.push('the Starter tier (choose standard or enterprise)');
+  if (resolveWafChoice(rec) === 'cloudflare') out.push('the Cloudflare tunnel (choose waf_provider cloud_native)');
+  if (rec.tier !== 'starter' && resolveWafChoice(rec) !== 'cloudflare' && (!knobs.enable_load_balancer || !knobs.enable_cloud_armor)) out.push('an install without the load balancer and Cloud Armor (they are the only way in)');
+  if (o.ingress_cpu_idle === true || o.ingressAlwaysCpu === false) out.push('gatekeeper-ingress billed only per request (it holds connections between requests)');
+  return out;
+}
+
+/** Settings the tier resolves that the shared tier variables do not carry. */
+function gcpTierExtras(rec) {
+  return isTier(rec.tier) ? { log_retention_days: resolveGcpKnobs(rec).logging === 'deep' ? 365 : 30 } : {};
 }
 
 /** Shared deployment record -> the GCP provider's config. No secret values: secrets stay references. */
@@ -38,6 +62,11 @@ export function toProviderConfig(rec, { planOnly = false } = {}) {
       region: g.region || 'us-central1',
       zone_suffix: g.zone_suffix || '',
       create_project: g.create_project === true,
+      ...(g.agent_identity_project_id ? { agent_identity_project_id: g.agent_identity_project_id } : {}),
+      lock_ledger_retention: g.lock_ledger_retention === true,
+      acknowledge_permanent_ledger_lock: g.acknowledge_permanent_ledger_lock === true,
+      ...(g.gatekeeper_private_hosts ? { gatekeeper_private_hosts: g.gatekeeper_private_hosts } : {}),
+      ...(g.perimeter ? { perimeter: g.perimeter } : {}),
       ...(g.billing_account ? { billing_account: g.billing_account } : {}),
       ...(g.project_name ? { project_name: g.project_name } : {}),
     },
@@ -57,9 +86,14 @@ export function toProviderConfig(rec, { planOnly = false } = {}) {
     // External OIDC is opt-in and needs both values (the control plane refuses to start with only one). A fresh
     // install signs in through the factory's own auth host and the first-run setup code, same as AWS.
     oidc: { issuer: id.oidc_issuer || '', audience: id.oidc_audience || '' },
-    release: { version: rec.release?.version || 'mirror', images },
+    release: {
+      version: rec.release?.version || 'mirror',
+      images,
+      ...(img.shared_runtime_image ? { shared_runtime: { image: img.shared_runtime_image, digest: img.shared_runtime_digest, commit: img.shared_runtime_commit, repo: img.shared_runtime_repo } } : {}),
+    },
     secrets: rec.secrets || {},
     ...gcpTierVars(rec),
+    ...gcpTierExtras(rec),
   };
 }
 
@@ -135,6 +169,13 @@ export function gcloudConnected() {
 
 /** plan (action 'plan') or apply (action 'apply'). Throws STATEFUL_DESTROY-style errors from the provider guard. */
 export async function gcpTerraform(rec, moduleDir, { action, yes, planOnly = false }) {
+  const undeliverable = undeliverableGcpChoices(rec);
+  if (undeliverable.length) {
+    const why = `This deployment asks for something not available on Google Cloud:\n  ${undeliverable.join('\n  ')}`;
+    // A preview creates nothing, so it goes on and says so; anything that can lead to an install stops here.
+    if (!planOnly) throw new Error(why);
+    console.warn(`WARNING: ${why}\n  This preview shows the module without it. An install will be refused.`);
+  }
   const p = await loadProvider(moduleDir);
   const cfg = toProviderConfig(rec, { planOnly });
   const errs = p.validate(cfg);

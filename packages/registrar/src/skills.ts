@@ -458,7 +458,7 @@ export class SkillRegistry {
 export function summarizeSkill(registry: SkillRegistry, id: string): SkillSummary | undefined {
   const versions = registry.versions(id);
   if (!versions.length) return undefined;
-  const approved = versions.filter((v) => v.status !== 'rejected' && (v.status === 'approved' || v.tests === 'passed') && !v.retired);
+  const approved = versions.filter((v) => v.status === 'approved' && !v.retired);
   const latestApproved = approved.at(-1);
   const shown = latestApproved ?? versions.at(-1)!;
   const humanOwner = versions.find((v) => v.owner)?.owner;
@@ -529,6 +529,8 @@ export type AdoptRefusal = 'not_found' | 'skill_private' | 'skill_retired' | 'sk
 export type AdoptCheck = { ok: true; record: SkillVersionRecord } | { ok: false; error: AdoptRefusal; message: string };
 
 export type AdoptContext = {
+  /** The skill versions this agent already has: it keeps exactly these without a new approval (SK1, GAP-465). */
+  current?: ReadonlyArray<{ id: string; version: string }>;
   agentOwners?: readonly string[];
   userGroups?: readonly string[];
   /**
@@ -540,7 +542,9 @@ export type AdoptContext = {
 
 /**
  * H7, H8, H10, A7, A12, D26: may this agent be given this skill version?
- * Checks guardrails (tests passed or legacy approved, unretired),
+ * SK1 (GAP-465): only a version a person has approved, or the exact version the agent already has. This suspends the part
+ * of H7, H9 and A7 that accepts passed checks alone, until the isolated dry run is in place and the user restores it.
+ * Checks that the version is approved and unretired,
  * and adoption rule (published, owner agent, owner human user controlling personal/team agent, or assigned group member).
  */
 export function canAdopt(
@@ -554,11 +558,15 @@ export function canAdopt(
   if (!rec) return { ok: false, error: 'not_found', message: `skill ${id}@${version} is not registered` };
   if (rec.retired) return { ok: false, error: 'skill_retired', message: `skill ${id} is retired (SK6)` };
 
-  // Guardrails gate (A7): tests passed, or legacy approved status
-  const passed = rec.status !== 'rejected' && (rec.status === 'approved' || rec.tests === 'passed');
-  if (!passed) {
-    return { ok: false, error: 'skill_not_approved', message: `skill ${id}@${version} is ${rec.status}; only a version that passed checks can be adopted (A7)` };
-  }
+  const notApproved: AdoptCheck = {
+    ok: false,
+    error: 'skill_not_approved',
+    message: `skill ${id}@${version} is ${rec.status}; an agent can be given it once its checks have passed and a person has approved it (SK1)`,
+  };
+  if (rec.status === 'rejected' || (rec.status !== 'approved' && rec.tests !== 'passed')) return notApproved;
+  // Eligibility is answered first: whoever may not have this skill is told only that it is private.
+  const kept = ctx?.current?.some((s) => s.id === id && s.version === version) === true;
+  const eligible: AdoptCheck = rec.status === 'approved' || kept ? { ok: true, record: rec } : notApproved;
 
   // Adoption eligibility (A12, H7, H8, H10, D26):
   // 1. Published skill is adoptable by any agent (H8, D26)
@@ -573,22 +581,22 @@ export function canAdopt(
       (rec.status === 'approved'
         ? !effectivePublishCheckOwner || effectivePublishCheckOwner.startsWith('token:admin') || effectivePublishCheckOwner === 'admin'
         : !effectivePublishCheckOwner));
-  if (isPublished) return { ok: true, record: rec };
+  if (isPublished) return eligible;
 
   // 2. Legacy agent-owned private skill (SK1, SK3)
-  if (legacyAgentOwner && legacyAgentOwner === agentId) return { ok: true, record: rec };
+  if (legacyAgentOwner && legacyAgentOwner === agentId) return eligible;
 
   // 3. Human user owner matches one of the agent's authority holders: personal content-owner or team accountable-lead (H7, A12, D26)
   const humanOwner = resolvedOwner !== undefined ? resolvedOwner : rec.owner;
   if (humanOwner && ctx?.agentOwners) {
     const isOwner = ctx.agentOwners.some((o) => o.toLowerCase() === humanOwner.toLowerCase());
-    if (isOwner) return { ok: true, record: rec };
+    if (isOwner) return eligible;
   }
 
   // 4. Assigned to a group the agent's authority holder belongs to (H5, A12)
   if (rec.groupId && ctx?.userGroups) {
     const isGroupMember = ctx.userGroups.some((g) => g.toLowerCase() === rec.groupId!.toLowerCase());
-    if (isGroupMember) return { ok: true, record: rec };
+    if (isGroupMember) return eligible;
   }
 
   return {
@@ -610,13 +618,13 @@ export type AvailableSkill = {
 };
 
 /**
- * The skills an agent could be given now: the latest usable, unretired version of each published skill,
+ * The skills an agent could be given now: the latest approved, unretired version of each published skill,
  * and of each skill adoptable by the agent under A12.
  */
 export function availableTo(registry: SkillRegistry, agentId: string, ctx?: AdoptContext): AvailableSkill[] {
   const out: AvailableSkill[] = [];
   for (const id of registry.ids()) {
-    const latest = registry.versions(id).filter((v) => v.status !== 'rejected' && (v.status === 'approved' || v.tests === 'passed') && !v.retired).at(-1);
+    const latest = registry.versions(id).filter((v) => v.status === 'approved' && !v.retired).at(-1);
     if (!latest || !canAdopt(registry, agentId, id, latest.version, ctx).ok) continue;
     const owner = ownerOf(latest) ?? latest.owner;
     out.push({

@@ -11,8 +11,8 @@ AWS CodeBuild is a fully managed build service that compiles source code, runs t
 **Architecture Flow:**
 1. **API Invocation:** `POST /api/v1/registry/agents` receives a GitHub URL.
 2. **Trigger Build:** The Factory's Control Plane (via AWS SDK) calls `StartBuild` on a pre-provisioned generic AWS CodeBuild project, passing the GitHub URL and target ECR repository/tag as environment variables (or source overrides).
-3. **Build Execution:** CodeBuild pulls the source code, executes the `docker build`, and pushes the resulting image to Amazon ECR.
-4. **Completion:** CodeBuild emits events to EventBridge on success/failure, which the Control Plane consumes to update the agent's deployment status.
+3. **Build Execution:** three builds fetch the source, build and test it, and publish the image to Amazon ECR (see Stages below).
+4. **Completion:** the control plane polls each build and updates the agent's deployment status.
 
 **Pros:**
 - **Security:** Fully isolated, ephemeral build environments. No privileged containers required in the Control Plane.
@@ -28,39 +28,17 @@ Running the Docker daemon inside an ECS container (where the Factory runs) to bu
 - **Fargate Incompatibility:** AWS Fargate does not support `privileged` containers. You would be forced to use ECS on EC2, increasing operational overhead.
 - **Resource Contention:** Builds can be highly CPU/memory intensive, potentially starving the Control Plane API processes if run on the same compute nodes.
 
-## ECR Authentication & IAM Configuration
+## Stages and identities
 
-Using AWS CodeBuild simplifies authentication. You do not need to manually manage long-lived ECR credentials or `docker login` commands. Authentication is handled natively via AWS IAM.
+Admission is three CodeBuild builds, each with its own role (DESIGN_AUTHORITY.md §6.8 L3; `landing-zones/aws/codebuild.tf`):
 
-1. **CodeBuild Service Role:** Create an IAM role for the CodeBuild project with the following ECR permissions to push images:
-   ```json
-   {
-     "Version": "2012-10-17",
-     "Statement": [
-       {
-         "Effect": "Allow",
-         "Action": [
-           "ecr:GetAuthorizationToken",
-           "ecr:BatchCheckLayerAvailability",
-           "ecr:GetDownloadUrlForLayer",
-           "ecr:GetRepositoryPolicy",
-           "ecr:DescribeRepositories",
-           "ecr:ListImages",
-           "ecr:DescribeImages",
-           "ecr:BatchGetImage",
-           "ecr:InitiateLayerUpload",
-           "ecr:UploadLayerPart",
-           "ecr:CompleteLayerUpload",
-           "ecr:PutImage"
-         ],
-         "Resource": "*"
-       }
-     ]
-   }
-   ```
-   *(Note: Resource can be restricted to specific ECR repository ARNs for tighter security).*
+| Stage | Project | May | Runs submitted code |
+|---|---|---|---|
+| Fetch | `factory-agent-fetcher` | read the source token and skill packages, store the source | no |
+| Test | `factory-agent-builder` | write its own log | yes: the Dockerfile and the tests |
+| Publish | `factory-agent-publisher` | read the stored image, push to `factory-dynamic-agents` | no |
 
-2. **Control Plane Role:** The Factory Control Plane needs `codebuild:StartBuild` permission to initiate the builds, and `events:PutRule` / `sqs:ReceiveMessage` depending on how EventBridge responses are processed.
+The control plane starts them in turn (`codebuild.ts`). The test stage gets a link to its own source and a link that stores its image once (`handoff.ts`). A tag is written once, and the control plane reads the digest from the registry (`image-digest.ts`). Skill checks follow the same split: `factory-skill-checker` reads a skill, `factory-skill-tester` runs it.
 
 ## Recommendation Summary
 For a secure, scalable, and cloud-native PaaS architecture on AWS, **AWS CodeBuild** is the definitive choice for on-the-fly container builds. It avoids the severe security implications and infrastructure limitations of DinD, maintains compatibility with serverless compute (Fargate), and integrates securely and natively with Amazon ECR via IAM roles.

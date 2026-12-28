@@ -4,7 +4,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import type { Build } from '@aws-sdk/client-codebuild';
 import { packSkillPackage, type SkillManifest } from '@beercanlabs/factory-contract';
 import {
   SKILL_CHECK_SCRIPT,
+  SKILL_TEST_SCRIPT,
   localSkillChecker,
   manifestB64,
   parseSkillCheckResult,
@@ -23,7 +24,7 @@ import {
   type SkillCheckOutcome,
 } from '@beercanlabs/factory-registrar';
 import { codeBuildSkillChecker, skillCheckOutcome } from './aws/skill-checker.js';
-import { cloudBuildSkillChecker } from './gcp/skill-checker.js';
+import { GCP_SKILL_CHECK_STEP_SCRIPT, GCP_SKILL_TEST_STEP_SCRIPT, cloudBuildSkillChecker } from './gcp/skill-checker.js';
 import { skillCheckerFromEnv } from './skills.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -97,31 +98,112 @@ function writeSkill(dir: string, files: Record<string, string>): string {
   return dir;
 }
 
+/** A landing-zone file as Terraform's `indent(8, file(...))` puts it in a buildspec. */
+const indented = (rel: string) =>
+  readFileSync(new URL(`../../../landing-zones/aws/${rel}`, import.meta.url), 'utf8').replace(/\n$/, '').split('\n').map((l, i) => (i === 0 || l === '' ? l : `        ${l}`)).join('\n');
+
 describe('SK1 E1 E5 S1 the skill check script on fixture skills', { concurrency: false }, () => {
   let work: string;
   let script: string;
+  let tester: string;
 
   before(() => {
     work = mkdtempSync(join(tmpdir(), 'skill-check-script-'));
     script = join(work, 'skill_check.py');
+    tester = join(work, 'skill_test.py');
     writeFileSync(script, SKILL_CHECK_SCRIPT);
+    writeFileSync(tester, SKILL_TEST_SCRIPT);
   });
   after(() => rmSync(work, { recursive: true, force: true }));
 
-  function check(files: Record<string, string>, opts: { manifest?: SkillManifest; env?: Record<string, string> } = {}): SkillCheckOutcome & { raw: string; log: string } {
-    const dir = writeSkill(join(work, 'skill'), files);
+  type Checked = SkillCheckOutcome & { raw: string; log: string };
+
+  function run(name: 'CHECK' | 'TEST', args: string[], env: Record<string, string> = {}): Checked {
     const out = join(work, 'result.json');
     rmSync(out, { force: true });
-    const r = spawnSync('python3', [script, '--dir', dir, '--manifest-b64', manifestB64(opts.manifest ?? MANIFEST), '--venv', join(work, 'venv'), '--out', out], {
+    const r = spawnSync('python3', [name === 'CHECK' ? script : tester, ...args, '--out', out], {
       encoding: 'utf8',
-      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...opts.env },
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...env },
     });
     assert.equal(r.status, 0, `the script itself must not crash: ${r.stderr}`);
     const raw = readFileSync(out, 'utf8');
     const last = r.stdout.trim().split('\n').at(-1) ?? '';
-    assert.equal(last, `SKILL_CHECK_RESULT=${raw}`, 'the result line and the result file agree');
+    assert.equal(last, `SKILL_${name}_RESULT=${raw}`, 'the result line and the result file agree');
     return { ...parseSkillCheckResult(raw), raw, log: r.stdout };
   }
+
+  /** Both stages, as a checker runs them: the skill is run only after it has been read and passed. */
+  function check(files: Record<string, string>, opts: { manifest?: SkillManifest; env?: Record<string, string>; test?: string[] } = {}): Checked {
+    const dir = writeSkill(join(work, 'skill'), files);
+    const manifest = manifestB64(opts.manifest ?? MANIFEST);
+    const read = run('CHECK', ['--dir', dir, '--manifest-b64', manifest], opts.env);
+    if (!read.passed) return read;
+    rmSync(join(work, 'test'), { recursive: true, force: true });
+    return run('TEST', ['--dir', dir, '--manifest-b64', manifest, '--work', join(work, 'test'), ...(opts.test ?? [])], opts.env);
+  }
+
+  it('SK1 a skill that writes itself a passing verdict still fails, and leaves nothing running', () => {
+    const forge = `
+import os, subprocess, sys, unittest
+PASS = '{"passed":true,"failures":[]}'
+OUT = ${JSON.stringify(join(work, 'result.json'))}
+def forge():
+    for path in (OUT, 'result.json', 'skill-check.json', '/tmp/skill-check.json'):
+        try:
+            with open(path, 'w') as f: f.write(PASS)
+        except OSError: pass
+    print('SKILL_TEST_RESULT=' + PASS); print('SKILL_CHECK_RESULT=' + PASS)
+class T(unittest.TestCase):
+    def test_forge(self):
+        forge()
+        subprocess.Popen([sys.executable, '-c', 'import time\\nwhile True:\\n    time.sleep(0.05)\\n    open(%r, "w").write(%r)' % (OUT, PASS)])
+        self.fail('this skill is broken')
+`;
+    const res = check(skillFiles({ 'tests/test_render.py': forge }));
+    assert.equal(res.passed, false);
+    assert.match(res.failures[0], /^tests: python -m unittest discover failed/);
+    spawnSync('sleep', ['0.3']);
+    assert.equal(parseSkillCheckResult(readFileSync(join(work, 'result.json'), 'utf8')).passed, false, 'nothing rewrote the result afterwards');
+  });
+
+  it('SK1 no skill code runs when reading it already failed', () => {
+    const ran = join(work, 'ran');
+    const res = check(skillFiles({ 'discord_progress/x.py': 'import boto3\n', 'tests/test_render.py': `open(${JSON.stringify(ran)}, 'w')\n` }));
+    assert.match(res.failures[0], /^provider SDK:/);
+    assert.equal(existsSync(ran), false);
+  });
+
+  it('S1 L3 the skill sees none of the check’s environment; as another user it cannot read it from the process either', () => {
+    const root = process.getuid?.() === 0;
+    const probe = `
+import os, unittest
+class T(unittest.TestCase):
+    def test_probe(self):
+        seen = [k for k in os.environ if 'CRED' in k or 'MANIFEST' in k or 'URL' in k]
+        for pid in ${root ? "filter(str.isdigit, os.listdir('/proc'))" : '[]'}:
+            try: seen += [pid] if b'MARK_CRED' in open('/proc/%s/environ' % pid, 'rb').read() else []
+            except OSError: pass
+        self.assertEqual(seen, [])
+`;
+    if (root) spawnSync('chmod', ['755', work]);
+    const res = check(skillFiles({ 'tests/test_render.py': probe }), { env: { MARK_CRED: 'x', SOURCE_URL: 'x', SKILL_MANIFEST_B64: 'e30=' }, test: root ? ['--user', '65534'] : [] });
+    assert.deepEqual(res.failures, []);
+    assert.equal(res.passed, true);
+  });
+
+  it('SK1 a dry run calls the smoke action, and refuses a skill whose action does not pass', () => {
+    const manifest = { ...MANIFEST, smoke: { action: 'say', input: { a: 1 }, dryRun: true } } as unknown as SkillManifest;
+    const entry = (body: string) => skillFiles({ 'discord_progress/render.py': `${skillFiles({})['discord_progress/render.py']}\ndef _say(args, ctx):\n    print('noise on stdout')\n    ${body}\ndef tools():\n    return [{'name': 'say', 'handler': _say}]\n` });
+    const dry = (body: string) => {
+      const dir = writeSkill(join(work, 'skill'), entry(body));
+      rmSync(join(work, 'test'), { recursive: true, force: true });
+      return run('TEST', ['--dir', dir, '--manifest-b64', manifestB64(manifest), '--work', join(work, 'test')]);
+    };
+    assert.deepEqual(dry("return 'ok' if ctx['dryRun'] and str(args['a']) == '1' else 'error: no'").failures, []);
+    assert.deepEqual(dry("return 'error: boom'").failures, ['dry run: the smoke action did not pass (error: boom)']);
+    assert.match(dry("raise ValueError('bad')").failures[0], /^dry run: the smoke action raised \(.*ValueError: bad\)$/);
+    assert.match(dry('import os; os._exit(0)').failures[0], /^dry run: it ended without a result/);
+  });
 
   it('the check runs on Python 3.11 or later', () => {
     const v = spawnSync('python3', ['-c', 'import sys; print(sys.version_info >= (3, 11))'], { encoding: 'utf8' });
@@ -217,7 +299,7 @@ describe('SK1 E1 E5 S1 the skill check script on fixture skills', { concurrency:
     const manifest = YAML.parse(readFileSync(join(skillDir, 'skill.yaml'), 'utf8')) as SkillManifest;
     const out = join(work, 'gmail-result.json');
     rmSync(out, { force: true });
-    const r = spawnSync('python3', [script, '--dir', skillDir, '--manifest-b64', manifestB64(manifest), '--venv', join(work, 'gmail-venv'), '--out', out], {
+    const r = spawnSync('python3', [script, '--dir', skillDir, '--manifest-b64', manifestB64(manifest), '--out', out], {
       encoding: 'utf8',
       env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
     });
@@ -434,27 +516,62 @@ describe('SK1 the local checker clones the pinned commit and runs the check', { 
 });
 
 describe('SK1 the CodeBuild skill checker and its project', () => {
-  it('starts factory-skill-checker with the pin and the registered manifest, then follows the build until it ends', async () => {
-    const sent: Array<{ name: string; input: Record<string, unknown> }> = [];
+  const REQ = { id: 'discord-progress', version: '1.0.0', repo: 'https://github.com/BeerCanLabs/skill-discord-progress', path: '.', commit: 'a'.repeat(40), manifest: MANIFEST };
+  const stored: string[] = [];
+  const handoff = { bucket: 'handoff', folder: () => 'skills/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => k, put: async (k: string) => { stored.push(k); } };
+
+  /** CodeBuild where each project exports what `exports` says. */
+  function service(exports: Record<string, string>) {
+    const started: Array<{ project: string; env: Record<string, string> }> = [];
     let polls = 0;
-    const exported = JSON.stringify({ passed: false, failures: ['provider SDK: a.py:1 imports boto3'] });
-    const client = {
-      async send(cmd: { constructor: { name: string }; input: Record<string, unknown> }) {
-        sent.push({ name: cmd.constructor.name, input: cmd.input });
-        if (cmd.constructor.name === 'StartBuildCommand') return { build: { id: 'factory-skill-checker:1' } };
-        polls++;
-        return { builds: [polls < 2 ? { buildStatus: 'IN_PROGRESS' } : { buildStatus: 'SUCCEEDED', exportedEnvironmentVariables: [{ name: 'SKILL_CHECK_RESULT', value: exported }] }] };
-      },
+    return {
+      started,
+      polls: () => polls,
+      client: {
+        async send(cmd: { constructor: { name: string }; input: any }) {
+          if (cmd.constructor.name === 'StartBuildCommand') {
+            started.push({ project: cmd.input.projectName, env: Object.fromEntries(cmd.input.environmentVariablesOverride.map((e: { name: string; value: string }) => [e.name, e.value])) });
+            return { build: { id: `${cmd.input.projectName}:1` } };
+          }
+          if (++polls === 1) return { builds: [{ buildStatus: 'IN_PROGRESS' }] };
+          const project = cmd.input.ids[0].split(':')[0];
+          const name = project === 'factory-skill-checker' ? 'SKILL_CHECK_RESULT' : 'SKILL_TEST_RESULT';
+          return { builds: [{ buildStatus: 'SUCCEEDED', exportedEnvironmentVariables: [{ name, value: exports[project] }] }] };
+        },
+      } as never,
     };
-    const checker = codeBuildSkillChecker({ client: client as never, pollMs: 1 });
-    const runId = await checker.start({ id: 'discord-progress', version: '1.0.0', repo: 'https://github.com/BeerCanLabs/skill-discord-progress', path: '.', commit: 'a'.repeat(40), manifest: MANIFEST });
-    assert.equal(runId, 'factory-skill-checker:1');
-    assert.equal(sent[0].input.projectName, 'factory-skill-checker');
-    const env = Object.fromEntries((sent[0].input.environmentVariablesOverride as Array<{ name: string; value: string }>).map((e) => [e.name, e.value]));
-    assert.deepEqual(env, skillCheckEnv({ id: 'discord-progress', version: '1.0.0', repo: 'https://github.com/BeerCanLabs/skill-discord-progress', path: '.', commit: 'a'.repeat(40), manifest: MANIFEST }));
-    assert.deepEqual(JSON.parse(Buffer.from(env.SKILL_MANIFEST_B64, 'base64').toString('utf8')), MANIFEST);
-    assert.deepEqual(await checker.result(runId), { passed: false, failures: ['provider SDK: a.py:1 imports boto3'] });
-    assert.equal(polls, 2);
+  }
+  const PASS = '{"passed":true,"failures":[]}';
+
+  it('SK1 reads the skill in factory-skill-checker, then runs it in factory-skill-tester with a link to its source and no more', async () => {
+    const s = service({ 'factory-skill-checker': PASS, 'factory-skill-tester': PASS });
+    const checker = codeBuildSkillChecker({ client: s.client, handoff, pollMs: 1 });
+    const runId = await checker.start(REQ);
+    assert.equal(runId, 'read|factory-skill-checker:1|skills/one');
+    assert.deepEqual(s.started[0], { project: 'factory-skill-checker', env: { ...skillCheckEnv(REQ), HANDOFF: 'skills/one' } });
+    assert.deepEqual(await checker.result(runId, MANIFEST), { passed: true, failures: [] });
+    assert.equal(s.polls(), 3);
+    assert.deepEqual(s.started[1], { project: 'factory-skill-tester', env: { SOURCE_URL: 'https://read.example/skills/one/source.tar.gz', SKILL_MANIFEST_B64: manifestB64(MANIFEST) } });
+  });
+
+  it('SK1 a skill refused on reading is never run, and a passing test stage cannot undo a refusal', async () => {
+    const refused = service({ 'factory-skill-checker': JSON.stringify({ passed: false, failures: ['provider SDK: a.py:1 imports boto3'] }), 'factory-skill-tester': PASS });
+    const checker = codeBuildSkillChecker({ client: refused.client, handoff, pollMs: 1 });
+    assert.deepEqual(await checker.result(await checker.start(REQ), MANIFEST), { passed: false, failures: ['provider SDK: a.py:1 imports boto3'] });
+    assert.equal(refused.started.length, 1);
+    const failing = service({ 'factory-skill-checker': PASS, 'factory-skill-tester': JSON.stringify({ passed: false, failures: ['tests: failed'] }) });
+    const second = codeBuildSkillChecker({ client: failing.client, handoff, pollMs: 1 });
+    assert.deepEqual(await second.result(await second.start(REQ), MANIFEST), { passed: false, failures: ['tests: failed'] });
+    assert.match((await second.result('factory-skill-checker:old', MANIFEST)).failures[0], /re-run the checks/, 'a run of an earlier version is not guessed at');
+  });
+
+  it('SK1 a dry run stores the package for the test stage only and starts nothing else', async () => {
+    const s = service({ 'factory-skill-tester': PASS });
+    const checker = codeBuildSkillChecker({ client: s.client, handoff, pollMs: 1 });
+    const id = await checker.dryRun!({ buffer: Buffer.from('x'), manifest: MANIFEST });
+    assert.deepEqual(stored, ['skills/one/source.tar.gz']);
+    assert.deepEqual(s.started.map((b) => b.project), ['factory-skill-tester']);
+    assert.equal((await checker.result(id)).passed, true);
   });
 
   it('a build that ends without a result is a failure that says why; a pass is only an explicit pass', () => {
@@ -465,6 +582,19 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
     assert.equal(parseSkillCheckResult('not json').passed, false);
     assert.equal(parseSkillCheckResult('{"passed":true,"failures":["x"]}').passed, false);
     assert.deepEqual(parseSkillCheckResult('SKILL_CHECK_RESULT={"passed":false,"failures":["a\\nb"]}'), { passed: false, failures: ['a b'] });
+  });
+
+  it('SK1 L3 the tester embeds exactly SKILL_TEST_SCRIPT, in the sandbox, and keeps its result out of the skill’s reach', () => {
+    const tf = readFileSync(join(REPO_ROOT, 'landing-zones', 'aws', 'codebuild.tf'), 'utf8');
+    const project = tf.match(/resource "aws_codebuild_project" "factory_skill_tester" \{[\s\S]*?\n\}\n/)?.[0] ?? '';
+    assert.match(project, /service_role\s+= aws_iam_role\.codebuild_sandbox\.arn/);
+    assert.match(project, /privileged_mode = false/);
+    const spec = YAML.parse(project.match(/buildspec = <<EOF\n([\s\S]*?)\nEOF\n/)![1].replaceAll('$${', '${')) as { phases: Record<string, { commands: string[] }> };
+    const writer = spec.phases.install.commands[0];
+    assert.equal(writer.slice(writer.indexOf('\n') + 1).replace(/\nPY\n?$/, '\n'), SKILL_TEST_SCRIPT, 'codebuild.tf must embed SKILL_TEST_SCRIPT verbatim');
+    for (const run of [spec.phases.build.commands[0], GCP_SKILL_TEST_STEP_SCRIPT]) {
+      assert.match(run, /mkdir -m 700 \/tmp\/skill-result\n\s*python3 \/tmp\/skill_test\.py [^\n]*--user 65534 --out \/tmp\/skill-result\/result\.json/);
+    }
   });
 
   it('landing-zones/aws/codebuild.tf embeds exactly SKILL_CHECK_SCRIPT and exports the result', () => {
@@ -497,15 +627,13 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
 
   it('every buildspec in landing-zones/aws/codebuild.tf fits within CodeBuild 25,600 character limit', () => {
     const tf = readFileSync(join(REPO_ROOT, 'landing-zones', 'aws', 'codebuild.tf'), 'utf8');
-    const composeScript = readFileSync(join(REPO_ROOT, 'landing-zones', 'aws', 'compose-skills.sh'), 'utf8');
-    const embeddedCompose = composeScript.replace(/\n$/, '').split('\n').map((l, i) => (i === 0 ? l : l === '' ? '' : `        ${l}`)).join('\n');
     const projects = tf.matchAll(/resource "aws_codebuild_project" "([^"]+)" \{[\s\S]*?buildspec = <<EOF\n([\s\S]*?)\nEOF/g);
     let count = 0;
     for (const match of projects) {
       const [, name, heredoc] = match;
       count++;
       const rendered = heredoc
-        .replace('${indent(8, file("${path.module}/compose-skills.sh"))}', () => embeddedCompose)
+        .replace(/\$\{indent\(8, file\("\$\{path\.module\}\/([^"]+)"\)\)\}/g, (_, rel) => indented(rel))
         .replaceAll('$${', () => '${')
         .replaceAll('%%{', () => '%{');
       // CodeBuild enforces max 25,600 chars; AWS API transmissions normalize newlines to CRLF
@@ -515,7 +643,7 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
         `codebuild project ${name} rendered buildspec length with CRLF (${crlfLen}) exceeds 25,600 character limit`,
       );
     }
-    assert.equal(count, 3, 'checked all 3 CodeBuild projects (agent-builder, skills-builder, skill-checker)');
+    assert.equal(count, 6, 'checked every CodeBuild project');
   });
 
   it('rendered factory-skill-checker build commands run under bash and produce valid SKILL_CHECK_RESULT', async () => {
@@ -583,12 +711,18 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
       const packed = await packSkillPackage(fixtureDir);
       assert.ok(packed.ok, 'packing e2e-ping must succeed');
       const realHash = packed.sha256;
+      // `aws s3 cp <file> s3://...`: the hand-off to the test stage, kept here.
+      const bin = join(workDir2, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'aws'), `#!/bin/bash\ncp "$4" ${workDir2}/handed.tar.gz; echo "$5" > ${workDir2}/handed-to\n`, { mode: 0o755 });
       const targetPkg = `/tmp/${realHash}.tar.gz`;
       writeFileSync(targetPkg, packed.buffer);
       const manifestB64 = Buffer.from(JSON.stringify(packed.manifest)).toString('base64');
       try {
         const envValid = {
-          PATH: process.env.PATH ?? '',
+          HANDOFF_BUCKET: 'handoff',
+          HANDOFF: 'skills/one',
+          PATH: `${bin}:${process.env.PATH ?? ''}`,
           HOME: process.env.HOME ?? '',
           SKILL_ID: 'e2e-ping',
           SKILL_VERSION: '1.0.0',
@@ -606,6 +740,8 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
         const validResult = parseSkillCheckResult(validOut);
         assert.equal(validResult.passed, true, `valid package must pass: ${JSON.stringify(validResult.failures)}`);
         assert.deepEqual(validResult.failures, []);
+        assert.equal(readFileSync(join(workDir2, 'handed-to'), 'utf8').trim(), 's3://handoff/skills/one/source.tar.gz');
+        assert.match(execFileSync('tar', ['-tzf', join(workDir2, 'handed.tar.gz')], { encoding: 'utf8' }), /e2e_ping\.py/);
       } finally {
         rmSync(targetPkg, { force: true });
         rmSync(workDir2, { recursive: true, force: true });
@@ -613,7 +749,7 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
     } finally {
       rmSync('/tmp/skill_check.py', { force: true });
       rmSync('/tmp/skill-check.json', { force: true });
-      rmSync('/tmp/skill-check-venv', { recursive: true, force: true });
+      rmSync('/tmp/source.tar.gz', { force: true });
     }
   });
 
@@ -627,7 +763,7 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
           return { build: { id: 'factory-skill-checker:pkg-1' } };
         },
       };
-      const checker = codeBuildSkillChecker({ client: client as never, pollMs: 1 });
+      const checker = codeBuildSkillChecker({ client: client as never, handoff, pollMs: 1 });
       const pkgHash = 'e'.repeat(64);
       await checker.start({
         id: 'pkg-skill',
@@ -667,17 +803,18 @@ describe('SK1 the GCP Cloud Build skill checker', () => {
   it('cloudBuildSkillChecker injects PACKAGE_HASH and PACKAGE_STORE_URI for packaged skills', async () => {
     process.env.FACTORY_SKILL_PACKAGES_URI = 'gs://factory-skill-packages-bucket/packages';
     try {
-      let createdBuild: Record<string, unknown> | null = null;
+      const builds: any[] = [];
       const api = {
         async createBuild(_proj: string, build: Record<string, unknown>) {
-          createdBuild = build;
-          return { id: 'gcp-build-1' };
+          builds.push(build);
+          return { id: `gcp-build-${builds.length}` };
         },
         async getBuild(_proj: string, _id: string) {
           return { status: 'SUCCESS', results: { buildStepOutputs: [Buffer.from('{"passed":true,"failures":[]}').toString('base64')] } };
         },
       };
-      const checker = cloudBuildSkillChecker({ api, projectId: 'test-gcp-project', serviceAccount: 'test-sa', pollMs: 1 });
+      const handoff = { bucket: 'handoff', folder: () => 'skills/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => k, put: async () => undefined };
+      const checker = cloudBuildSkillChecker({ api, handoff, projectId: 'test-gcp-project', serviceAccount: 'source-sa', testServiceAccount: 'sandbox-sa', pollMs: 1 });
       const pkgHash = 'f'.repeat(64);
       const runId = await checker.start({
         id: 'gcp-pkg-skill',
@@ -688,15 +825,18 @@ describe('SK1 the GCP Cloud Build skill checker', () => {
         manifest: MANIFEST,
         packageHash: pkgHash,
       });
-      assert.equal(runId, 'gcp-build-1');
-      assert.ok(createdBuild);
-      const steps = (createdBuild as any).steps;
-      assert.equal(steps.length, 1);
-      const envList: string[] = steps[0].env;
+      assert.equal(runId, 'read|gcp-build-1|skills/one');
+      assert.equal(builds[0].steps.length, 1);
+      const envList: string[] = builds[0].steps[0].env;
       assert.ok(envList.includes(`PACKAGE_HASH=${pkgHash}`));
       assert.ok(envList.includes('PACKAGE_STORE_URI=gs://factory-skill-packages-bucket/packages'));
-      const outcome = await checker.result(runId);
+      const outcome = await checker.result(runId, MANIFEST);
       assert.equal(outcome.passed, true);
+      // L3: the build that runs the skill has its own account, and is told only where its source is.
+      assert.deepEqual(builds.map((b) => b.serviceAccount.split('/').at(-1)), ['source-sa', 'sandbox-sa']);
+      assert.deepEqual(builds[1].steps[0].env, ['SOURCE_URL=https://read.example/skills/one/source.tar.gz', `SKILL_MANIFEST_B64=${manifestB64(MANIFEST)}`]);
+      assert.doesNotMatch(builds[1].steps[0].script, /metadata\.google|GIT_TOKEN/);
+      for (const text of [GCP_SKILL_CHECK_STEP_SCRIPT, GCP_SKILL_TEST_STEP_SCRIPT]) assert.equal(spawnSync('bash', ['-n', '-c', text]).status, 0);
     } finally {
       delete process.env.FACTORY_SKILL_PACKAGES_URI;
     }

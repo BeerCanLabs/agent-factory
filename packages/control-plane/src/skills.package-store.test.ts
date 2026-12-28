@@ -2,7 +2,7 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SkillManifest } from '@beercanlabs/factory-contract';
@@ -173,6 +173,26 @@ describe('skill package store follows FACTORY_SKILL_PACKAGES_URI', () => {
     } finally {
       if (prev === undefined) delete process.env.FACTORY_SKILL_PACKAGES_URI;
       else process.env.FACTORY_SKILL_PACKAGES_URI = prev;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('R1 skills live in the data directory', () => {
+  it('R1 packages follow FACTORY_DATA_DIR, which may be apart from the ledger', async () => {
+    const root = tmpRoot();
+    const names = ['FACTORY_DATA_DIR', 'FACTORY_LEDGER_PATH', 'FACTORY_SKILL_PACKAGES_DIR', 'FACTORY_SKILLS_DIR', 'FACTORY_SKILL_PACKAGES_URI'];
+    const saved = names.map((n) => [n, process.env[n]] as const);
+    for (const n of names) delete process.env[n];
+    try {
+      process.env.FACTORY_DATA_DIR = join(root, 'state');
+      process.env.FACTORY_LEDGER_PATH = join(root, 'local', 'ledger.jsonl');
+      const buf = Buffer.from('a package');
+      await skillPackageStore({} as FactoryState).put(shaOf(buf), buf);
+      assert.ok(existsSync(join(root, 'state', 'skill-packages')), 'in the data directory');
+      assert.ok(!existsSync(join(root, 'local')), 'and not beside the ledger');
+    } finally {
+      for (const [n, v] of saved) if (v === undefined) delete process.env[n]; else process.env[n] = v;
       rmSync(root, { recursive: true, force: true });
     }
   });

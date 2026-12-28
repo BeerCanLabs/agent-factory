@@ -87,8 +87,8 @@ describe('R1 finished runs are archived, never deleted', () => {
       writeFileSync(join(dir, 'broken.json'), '{');
       const store = await FileRunStore.open(dir);
       assert.equal(store.list().length, 5);
-      assert.equal(store.archive(new Date(T)), 2);
-      assert.equal(store.archive(new Date(T)), 0);
+      assert.equal(await store.archive(new Date(T)), 2);
+      assert.equal(await store.archive(new Date(T)), 0);
       for (const s of [store, await FileRunStore.open(dir), new FileRunStore(dir)]) {
         assert.deepEqual(s.list().map((r) => r.runId).sort(), stay.map((r) => r.runId).sort());
         for (const r of [...old, ...stay]) assert.deepEqual(s.get(r.runId), r);
@@ -100,7 +100,7 @@ describe('R1 finished runs are archived, never deleted', () => {
       // A move cut short leaves the document beside its archived copy; the next one finishes it.
       writeFileSync(join(dir, `${old[0].runId}.json`), JSON.stringify(old[0]));
       const again = await FileRunStore.open(dir);
-      assert.equal(again.archive(new Date(T)), 1);
+      assert.equal(await again.archive(new Date(T)), 1);
       assert.deepEqual(again.get(old[0].runId), old[0]);
       again.update(old[0].runId, { result: 'late' });
       assert.equal((await FileRunStore.open(dir)).get(old[0].runId)?.result, 'late');

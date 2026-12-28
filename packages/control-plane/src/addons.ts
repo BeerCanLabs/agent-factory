@@ -117,7 +117,8 @@ async function probe(state: FactoryState, host: AddonHost, record: AddonRecord):
   if (!st.running || !('address' in st) || !st.address) return { state: 'failed', health: st.detail ?? 'not running' };
   const fetchImpl = state.addonFetch ?? fetch;
   try {
-    const res = await fetchImpl(`${st.address}${record.path}${record.healthPath ?? '/healthz'}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const url = `${st.address}${record.path}${record.healthPath ?? '/healthz'}`;
+    const res = await fetchImpl(url, { method: 'GET', headers: await host.callHeaders?.(url), redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     return res.status < 500 ? { state: 'running', health: 'ok' } : { state: 'failed', health: `HTTP ${res.status}` };
   } catch {
     return { state: 'starting', health: 'not answering yet' };

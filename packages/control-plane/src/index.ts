@@ -25,7 +25,7 @@ import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -400,18 +400,17 @@ const providers = providersFromEnv();
 const asKeys = await loadAsKeySetFromEnv(process.env, providers);
 logAsKeyStartupNotice(process.env, asKeys);
 
-// R1: finished runs older than a month move to monthly archives, now and once a day.
-const runStore = await FileRunStore.open(RUNS_DIR);
-const archiveRuns = () => {
+// R1: finished runs older than a month move to monthly archives, once the factory answers and then once a day.
+const runStore = await FileRunStore.open(RUNS_DIR, { gcsUri: process.env.FACTORY_RUNS_STORE_URI });
+startupMark('runs-store');
+const archiveRuns = async () => {
   try {
-    const moved = runStore.archive();
+    const moved = await runStore.archive();
     if (moved) console.log(`[control-plane] archived ${moved} finished run(s)`);
   } catch (err) {
     console.error(`[control-plane] finished runs were not archived: ${err instanceof Error ? err.message : String(err)}`);
   }
 };
-archiveRuns();
-setInterval(archiveRuns, 86_400_000).unref();
 
 const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'), awsCli);
 
@@ -535,6 +534,29 @@ const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
           logGroup: process.env.FACTORY_LOG_GROUP || '',
           region: process.env.AWS_REGION || 'us-east-1',
           family: process.env.FACTORY_ADDON_FAMILY || 'factory',
+        }),
+      }
+    : {}),
+  // §6.20 (TSK-517 / TSK-561): on GCP the landing zone configures Cloud Run v2 add-on services.
+  ...(process.env.FACTORY_ADDONS !== 'off' && process.env.FACTORY_ADDON_HOST === 'cloudrun'
+    ? {
+        addonHost: cloudRunAddonHost({
+          api: gcpCloudRunAddonApi({
+            projectId: process.env.FACTORY_GCP_PROJECT || '',
+            region: process.env.FACTORY_GCP_REGION || 'us-central1',
+          }),
+          projectId: process.env.FACTORY_GCP_PROJECT || '',
+          projectNumber: process.env.FACTORY_GCP_PROJECT_NUMBER || '',
+          region: process.env.FACTORY_GCP_REGION || 'us-central1',
+          servicePrefix: process.env.FACTORY_ADDON_FAMILY || 'factory-prod',
+          identities: {
+            ensure: async (name) => (await import('@beercanlabs/factory-property-manager/gcp/iam')).provisionAddonServiceAccount(name, process.env.FACTORY_ADDON_DATA_BUCKET || ''),
+            remove: async (name) => (await import('@beercanlabs/factory-property-manager/gcp/iam')).deleteAddonServiceAccount(name, process.env.FACTORY_ADDON_DATA_BUCKET || ''),
+          },
+          identityToken: googleIdentityToken,
+          vpcNetwork: process.env.FACTORY_GCP_VPC_NETWORK || '',
+          subnet: process.env.FACTORY_GCP_SERVICES_SUBNET || '',
+          dataBucket: process.env.FACTORY_ADDON_DATA_BUCKET || '',
         }),
       }
     : {}),
@@ -824,6 +846,8 @@ server.listen(PORT, '0.0.0.0', () => {
   factoryReady = true;
   startupMark('listening');
   console.log(`[control-plane] startup (ms since process start): ${startupMarks.join(', ')}`);
+  void archiveRuns();
+  setInterval(archiveRuns, 86_400_000).unref();
 });
 
 // LG1: a starting instance asked for the lease. Stop taking requests, ship the last rows, free the lease, then stand by:

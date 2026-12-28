@@ -25,20 +25,28 @@ locals {
         # Factory VPC traffic (callers on services/agents subnets) must return via nic1, not the edge NIC.
         ip route replace ${var.vpc_supernet} via ${local.gw_factory_gw} dev eth1 || true
         %{endif}
+        # Container-Optimized OS refuses incoming connections unless its own firewall is opened too. The VPC rule
+        # (gatekeeper_egress_in) still decides which subnets get here. iptables may be busy while the machine starts.
+        for i in $(seq 1 30); do
+          iptables -C INPUT -p tcp --dport 8081 -s ${var.vpc_supernet} -j ACCEPT 2>/dev/null && break
+          iptables -I INPUT 1 -p tcp --dport 8081 -s ${var.vpc_supernet} -j ACCEPT 2>/dev/null && break
+          sleep 2
+        done
         TOKEN=$(curl -sf -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token | sed -nE 's/.*"access_token":"([^"]+)".*/\1/p')
         umask 077
         : > /run/gw.env
-        for s in FACTORY_GATEKEEPER_EGRESS_TOKEN FACTORY_RUN_TOKEN_KEY; do
+        for s in FACTORY_GATEKEEPER_EGRESS_TOKEN; do
           v=$(curl -sf -H "Authorization: Bearer $TOKEN" "https://secretmanager.googleapis.com/v1/projects/${var.project_id}/secrets/${local.secrets_prefix}$s/versions/latest:access" | sed -nE 's/.*"data": *"([^"]+)".*/\1/p' | base64 -d)
           printf '%s=%s\n' "$s" "$v" >> /run/gw.env
         done
         HOME=/var/lib/factory docker-credential-gcr configure-docker --registries=${var.region}-docker.pkg.dev
         HOME=/var/lib/factory docker pull ${var.gatekeeper_egress_image}
         docker rm -f gatekeeper-egress 2>/dev/null || true
-        HOME=/var/lib/factory exec docker run --name gatekeeper-egress --network host --env-file /run/gw.env \
+        HOME=/var/lib/factory exec docker run --name gatekeeper-egress --stop-timeout 35 --network host --env-file /run/gw.env \
           -e PORT=8081 -e FACTORY_URL=${local.control_plane_url} -e FACTORY_GCP_PROJECT=${var.project_id} -e FACTORY_GCP_REGION=${var.region} \
           -e FACTORY_SECRETS_GCP_PROJECT=${var.project_id} -e FACTORY_SECRETS_GCP_PREFIX=${local.secrets_prefix} \
           -e FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS=${join(",", var.provider_secret_names)} \
+          -e FACTORY_RUN_TOKEN_ALG=ES256 -e FACTORY_SHUTDOWN_GRACE_MS=20000 -e FACTORY_GATEKEEPER_PRIVATE_HOSTS=${join(",", var.gatekeeper_private_hosts)} \
           -e FACTORY_GCP_BILLING_PROJECT=${var.gcp_billing_project} \
           -e FACTORY_TRACE_PROMPTS=${var.trace_prompts ? "on" : "off"} -e FACTORY_TRACE_DIR=/tmp/traces \
           -e FACTORY_GATEKEEPER_EGRESS_ROUTES -e FACTORY_MODEL_CATALOG -e FACTORY_DEFAULT_MODEL -e FACTORY_PRICES \
@@ -54,6 +62,8 @@ locals {
         ExecStart=/bin/bash /var/lib/factory/start.sh
         Restart=always
         RestartSec=5
+        # Calls in progress get 20 s to end, then the last ledger rows are written.
+        TimeoutStopSec=40
     - path: /var/lib/factory/json.env
       permissions: "0600"
       content: |

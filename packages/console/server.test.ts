@@ -897,6 +897,23 @@ describe('§6.20 AS3 add-on front door', () => {
     assert.equal(addonSeen.length, 0);
   });
 
+  it('AS3: names itself to an add-on that asks for it, and passes on no such claim from a browser', async () => {
+    const at = 'http://127.0.0.1:{port}';
+    const asked: string[] = [];
+    const locked = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${(cp.address() as { port: number }).port}`, addonUpstream: at, addonIdentity: async (origin) => { asked.push(origin); return 'console-token'; } });
+    const lockedPort = await listen(locked);
+    try {
+      addonSeen.length = 0;
+      const headers = { 'x-serverless-authorization': 'Bearer forged' };
+      await fetch(`http://127.0.0.1:${lockedPort}/fleet`, { method: 'POST', body: 'hello', headers });
+      await fetch(`http://127.0.0.1:${port}/fleet`, { headers });
+      assert.deepEqual(addonSeen.map((r) => r.headers['x-serverless-authorization']), ['Bearer console-token', undefined]);
+      assert.match(asked[0]!, /^http:\/\/127\.0\.0\.1:\d+$/);
+    } finally {
+      locked.close();
+    }
+  });
+
   it('caches the route list', async () => {
     const before = routesCalls;
     await fetch(`http://127.0.0.1:${port}/fleet`);

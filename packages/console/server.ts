@@ -71,6 +71,11 @@ export type ConsoleOptions = {
    * (`FACTORY_CONSOLE_ADDON_UPSTREAM`, e.g. `http://factory-addon-{name}:{port}`). Unset: no add-on is proxied.
    */
   addonUpstream?: string;
+  /**
+   * AS3: names the console to an add-on that is open only to callers it knows: a signed token for that one address
+   * (`FACTORY_CONSOLE_ADDON_IDENTITY=google`). Unset: the add-on's network decides who may call.
+   */
+  addonIdentity?: (origin: string) => Promise<string>;
   /** How long the add-on route list from the control plane is cached. Default 15 seconds. */
   addonRoutesTtlMs?: number;
 };
@@ -85,6 +90,23 @@ export function addonNameOf(pathname: string): string | undefined {
   return ADDON_SEGMENT.exec(pathname)?.[1];
 }
 
+/** Tokens from the metadata server that name this service's account to one address. Google signs them for an hour; each is used for 50 minutes. */
+export function googleIdentity(fetchFn: typeof fetch = fetch, now: () => number = Date.now): (origin: string) => Promise<string> {
+  const held = new Map<string, { token: string; until: number }>();
+  return async (origin) => {
+    const have = held.get(origin);
+    if (have && have.until > now()) return have.token;
+    const res = await fetchFn(`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(origin)}`, {
+      headers: { 'Metadata-Flavor': 'Google' },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) throw new Error(`identity token request failed (${res.status})`);
+    const token = (await res.text()).trim();
+    held.set(origin, { token, until: now() + 50 * 60_000 });
+    return token;
+  };
+}
+
 /** AS3: an add-on never receives a factory credential: no Authorization, no Access assertion, no factory cookie. */
 export function stripFactoryCredentials(headers: http.OutgoingHttpHeaders): void {
   delete headers.authorization;
@@ -92,6 +114,7 @@ export function stripFactoryCredentials(headers: http.OutgoingHttpHeaders): void
   delete headers['cf-access-jwt-assertion'];
   // §6.20 AS6: only the gatekeeper-egress says which agent is calling an add-on. `_` too: some servers read it as `-`.
   for (const h of Object.keys(headers)) if (h.toLowerCase().replace(/_/g, '-') === 'x-factory-agent-assertion') delete headers[h];
+  delete headers['x-serverless-authorization'];
   const raw = headers.cookie;
   if (raw === undefined) return;
   const kept = (Array.isArray(raw) ? raw.join('; ') : String(raw))
@@ -380,12 +403,19 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     return addonInflight;
   }
 
-  function proxyAddon(req: http.IncomingMessage, res: http.ServerResponse, target: URL, name: string) {
+  async function proxyAddon(req: http.IncomingMessage, res: http.ServerResponse, target: URL, name: string) {
     // AS3 (GAP-525): a service worker would stay in the browser, on the factory's own address, after the add-on is gone.
     if (req.headers['service-worker'] !== undefined) return sendJsonError(res, 403, 'addon_service_worker_refused', 'An add-on cannot register a service worker on the factory address');
     const headers = forwardHeaders(req, target);
     stripFactoryCredentials(headers);
     headers['x-forwarded-proto'] = req.headers['x-forwarded-proto'] ?? 'http';
+    if (opts.addonIdentity) {
+      try {
+        headers['x-serverless-authorization'] = `Bearer ${await opts.addonIdentity(target.origin)}`;
+      } catch {
+        return sendJsonError(res, 502, 'addon_unreachable', 'The add-on service is not answering');
+      }
+    }
     const proxyReq = transportOf(target).request(target, { method: req.method, headers }, (proxyRes) => {
       proxyRes.on('error', () => res.destroy());
       const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
@@ -638,7 +668,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       const url = parseUrlSafe(req.url, CONSOLE_LOCAL);
       const target = url && resolveAddonTarget(addonUpstream, route, url.pathname, url.search);
       if (!target) return sendJsonError(res, 400, 'bad_request', 'Invalid add-on path');
-      proxyAddon(req, res, target, route.name);
+      return proxyAddon(req, res, target, route.name);
     });
   });
 
@@ -1048,6 +1078,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     environmentLabel: resolveEnvironmentLabel(),
     overworld: overworldEnabled(),
     addonUpstream: process.env.FACTORY_CONSOLE_ADDON_UPSTREAM,
+    addonIdentity: process.env.FACTORY_CONSOLE_ADDON_IDENTITY === 'google' ? googleIdentity() : undefined,
   }).listen(PORT, '0.0.0.0', () => {
     console.log(`[factory-console] Listening on http://0.0.0.0:${PORT}`);
     console.log(`[factory-console] Control Plane target: ${CP_URL}`);

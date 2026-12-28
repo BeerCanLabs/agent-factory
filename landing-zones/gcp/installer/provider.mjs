@@ -7,18 +7,20 @@
 //   node provider.mjs plan  --deployment acme-gcp-dev [--module <dir>]
 //   node provider.mjs apply --deployment acme-gcp-dev [--module <dir>] [--yes]
 import { spawnSync } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 
 export const EGRESS_MODES = ['dual_homed', 'nat', 'none'];
 export const INGRESS_MODES = ['cloudflare', 'cidrs', 'open'];
 export const GENERATED_SECRETS = [
   'FACTORY_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_GATEKEEPER_EGRESS_TOKEN',
-  'FACTORY_RUN_TOKEN_KEY', 'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
+  'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
 ];
+// P-256 private keys, made once like the tokens above. Only the control plane may read them (S1).
+export const GENERATED_SIGNING_KEYS = ['FACTORY_AS_SIGNING_KEY'];
 // The gatekeepers sign in to the control plane with these as machine keys (service:gatekeeper-egress / -ingress). The
 // control plane registers their hashes at start (FACTORY_SEED_KEY_*, packages/control-plane/src/service-key-seed.ts),
 // which only accepts `fk_` + 32 or more characters. A secret carries the label key-format=fk once its value has that
@@ -31,6 +33,8 @@ export const REQUIRED_APIS = [
   'compute.googleapis.com', 'run.googleapis.com', 'artifactregistry.googleapis.com', 'secretmanager.googleapis.com',
   'storage.googleapis.com', 'iam.googleapis.com', 'dns.googleapis.com', 'certificatemanager.googleapis.com',
 ];
+// Tier settings this module implements, by variable name. The installer refuses any other choice (gcp.mjs).
+export const TIER_SETTINGS = ['gatekeeper_egress_machine_type', 'ledger_retention_days', 'log_retention_days', 'console_min_instances'];
 // Resource types whose deletion or replacement loses agent data or identity. A plan touching them fails.
 export const STATEFUL_TYPES = new Set([
   'google_storage_bucket', 'google_artifact_registry_repository', 'google_secret_manager_secret',
@@ -57,6 +61,12 @@ export function deploymentId(cfg) {
   return id;
 }
 
+/** The project for agent identities (S1). When the record names none: the factory project's id plus "-agents", within 30 characters. */
+export function identityProject(cfg) {
+  const g = cfg.gcp ?? {};
+  return g.agent_identity_project_id || `${String(g.project_id ?? '').slice(0, 23).replace(/-+$/, '')}-agents`;
+}
+
 export function validate(cfg) {
   const errs = [];
   try { deploymentId(cfg); } catch (e) { errs.push(e.message); }
@@ -64,6 +74,11 @@ export function validate(cfg) {
   if (cfg.cloud !== 'gcp') errs.push('cloud must be "gcp"');
   if (Boolean(cfg.oidc?.issuer) !== Boolean(cfg.oidc?.audience)) errs.push('oidc.issuer and oidc.audience go together: set both for an external IdP, or neither');
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.project_id ?? '')) errs.push('gcp.project_id must be a valid 6-30 char project id');
+  // S1: the control plane administers agent accounts in this project, so it must hold nothing else.
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(identityProject(cfg))) errs.push('gcp.agent_identity_project_id must be a valid 6-30 char project id (a project that holds only agent identities)');
+  else if (identityProject(cfg) === g.project_id) errs.push('gcp.agent_identity_project_id must not be the factory\'s own project');
+  if (g.lock_ledger_retention === true && g.acknowledge_permanent_ledger_lock !== true) errs.push('gcp.lock_ledger_retention can never be undone; it requires acknowledge_permanent_ledger_lock: true');
+  if (g.perimeter && !(/^[0-9]+$/.test(String(g.perimeter.access_policy_id ?? '')) && ['dry_run', 'enforced'].includes(g.perimeter.mode ?? 'dry_run') && g.perimeter.operators?.length)) errs.push('gcp.perimeter needs a numeric access_policy_id, mode dry_run or enforced, and at least one operator identity');
   if (g.create_project && !/^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$/.test(g.billing_account ?? '')) errs.push('gcp.billing_account is required to create a project');
   if (!cfg.base_domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cfg.base_domain)) errs.push('base_domain is required');
   for (const [k, h] of Object.entries(cfg.hostnames ?? {}).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x, i) => [`${k}[${i}]`, x]) : [[k, v]]))) {
@@ -86,6 +101,13 @@ export function validate(cfg) {
   for (const n of PLATFORM_IMAGES.filter((n) => n !== 'console')) {
     if (!/@sha256:[0-9a-f]{64}$/.test(cfg.release?.images?.[n] ?? '')) errs.push(`release.images.${n} must be pinned by digest`);
   }
+  // RT1, L4: the runtime is copied by the digest the release was signed with, and an agent record names its commit.
+  const rt = cfg.release?.shared_runtime;
+  if (rt) {
+    if (!/^[^\s@]+$/.test(rt.image ?? '')) errs.push('release.shared_runtime.image (shared_runtime_image) must be an image reference with its commit tag');
+    if (!/^sha256:[0-9a-f]{64}$/.test(rt.digest ?? '')) errs.push('release.shared_runtime.digest (shared_runtime_digest) is missing: the release does not say which runtime image it was signed with');
+    if (!/^[0-9a-f]{40}$/.test(rt.commit ?? '')) errs.push('release.shared_runtime.commit (shared_runtime_commit) must be the full commit the runtime was built from');
+  }
   (function walk(o, path) {
     for (const [k, v] of Object.entries(o ?? {})) {
       if (v && typeof v === 'object') walk(v, `${path}${k}.`);
@@ -93,6 +115,16 @@ export function validate(cfg) {
     }
   })(cfg, '');
   return errs;
+}
+
+/** What the operator should know before applying. None of these stops an install. */
+export function warnings(cfg) {
+  const out = [];
+  const p = cfg.gcp?.perimeter;
+  if (!p) out.push('No service perimeter: agents can reach Google-hosted services outside this factory (E6). It needs a Google Cloud organization; set gcp.perimeter (see the module README).');
+  else if ((p.mode ?? 'dry_run') === 'dry_run') out.push('The service perimeter is in dry_run mode: it logs violations and blocks nothing. Set gcp.perimeter.mode to enforced once the log is clean (E6).');
+  if (cfg.gcp?.lock_ledger_retention) out.push('The ledger bucket\'s retention will be locked permanently. Nobody can undo this, and the project cannot be deleted until every ledger object has aged out.');
+  return out;
 }
 
 export function registry(cfg) {
@@ -108,7 +140,21 @@ export function mirroredImage(cfg, name) {
   return `${registry(cfg)}/${name.replace(/_/g, '-')}${digest}`;
 }
 
+const RUNTIME_REPOSITORY = 'factory-agent-runtime';
+
+/** Every image the deployment runs: its name in the deployment's registry, where the release published it, and its digest. */
+export function mirrorPlan(cfg) {
+  const out = PLATFORM_IMAGES.filter((n) => cfg.release?.images?.[n]).map((n) => {
+    const source = cfg.release.images[n];
+    return { name: n.replace(/_/g, '-'), source, digest: source.slice(source.indexOf('@') + 1) };
+  });
+  const rt = cfg.release?.shared_runtime;
+  if (rt) out.push({ name: RUNTIME_REPOSITORY, source: `${rt.image.replace(/:[^:/]+$/, '')}@${rt.digest}`, digest: rt.digest });
+  return out;
+}
+
 export function toTfvars(cfg) {
+  const rt = cfg.release?.shared_runtime;
   const g = cfg.gcp;
   return {
     project_id: g.project_id,
@@ -127,6 +173,15 @@ export function toTfvars(cfg) {
     dns_project_id: cfg.dns?.project_id ?? '',
     egress_mode: cfg.egress_mode ?? 'dual_homed',
     acknowledge_no_egress: cfg.acknowledge_no_egress === true,
+    agent_identity_project_id: identityProject(cfg),
+    shared_runtime_image: rt ? `${registry(cfg)}/${RUNTIME_REPOSITORY}@${rt.digest}` : '',
+    shared_runtime_commit: rt?.commit ?? '',
+    shared_runtime_repo: rt?.repo ?? '',
+    lock_ledger_retention: g.lock_ledger_retention === true,
+    gatekeeper_private_hosts: g.gatekeeper_private_hosts ?? [],
+    ...(g.perimeter ? { perimeter: { access_policy_id: String(g.perimeter.access_policy_id), mode: g.perimeter.mode ?? 'dry_run', operators: g.perimeter.operators } } : {}),
+    // Tier settings. Left out when the record has no tier, so the module's own defaults apply.
+    ...Object.fromEntries(TIER_SETTINGS.filter((k) => cfg[k] !== undefined).map((k) => [k, cfg[k]])),
     ingress_mode: cfg.ingress_mode ?? ((cfg.ingress_cidrs ?? []).length ? 'cidrs' : undefined),
     ingress_cidrs: cfg.ingress_mode === 'open' ? [] : (cfg.ingress_cidrs ?? []),
     admin_emails: (cfg.admin_emails ?? []).join(','),
@@ -178,6 +233,46 @@ function run(cmd, args, opts = {}) {
 }
 const ok = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
 
+const which = (bin) => String(spawnSync('which', [bin], { encoding: 'utf8' }).stdout ?? '').trim().split('\n')[0];
+
+/** crane signs in through docker-credential-gcloud, which is installed beside gcloud and often is not on PATH. */
+function findCredentialHelper() {
+  if (which('docker-credential-gcloud') || !which('gcloud')) return;
+  const dir = dirname(realpathSync(which('gcloud')));
+  if (existsSync(join(dir, 'docker-credential-gcloud'))) process.env.PATH = `${process.env.PATH ?? ''}${delimiter}${dir}`;
+}
+
+/**
+ * Cloud Run works as an agent account of the project. A teardown can leave that account deleted, and then every new
+ * service is refused. Creates it again when the project has no live one.
+ */
+export function ensureCloudRunServiceAgent(project) {
+  const policy = run('gcloud', ['projects', 'get-iam-policy', project, '--format=json'], { capture: true, allowFail: true });
+  let bindings;
+  try { bindings = JSON.parse(policy.stdout).bindings ?? []; } catch { return; } // not ours to read: Terraform reports what is missing
+  const live = /^serviceAccount:service-\d+@serverless-robot-prod\.iam\.gserviceaccount\.com$/;
+  if (bindings.some((b) => b.role === 'roles/run.serviceAgent' && b.members?.some((m) => live.test(m)))) return;
+  console.log('Cloud Run has no live service agent in this project: creating it.');
+  run('gcloud', ['beta', 'services', 'identity', 'create', '--service=run.googleapis.com', `--project=${project}`], { allowFail: true });
+}
+
+const newSigningKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+/** The project that holds only agent identities (S1). Created with the factory project; it runs nothing, so it needs no billing. */
+function ensureIdentityProject(cfg) {
+  const p = identityProject(cfg);
+  if (!ok('gcloud', ['projects', 'describe', p])) {
+    if (!cfg.gcp.create_project) throw new Error(`Agent identity project ${p} not found and gcp.create_project is false. Create it, or name an existing empty project in gcp.agent_identity_project_id`);
+    run('gcloud', ['projects', 'create', p, '--name=Agent Factory agents']);
+  }
+  run('gcloud', ['services', 'enable', 'iam.googleapis.com', `--project=${p}`]);
+  // Unset means enforced: Google blocks use of an account from another project by default.
+  const policy = run('gcloud', ['resource-manager', 'org-policies', 'describe', 'iam.disableCrossProjectServiceAccountUsage', '--effective', `--project=${p}`, '--format=json'], { capture: true, allowFail: true });
+  let allowed = false;
+  try { const b = JSON.parse(policy.stdout).booleanPolicy; allowed = Boolean(b) && b.enforced !== true; } catch { /* unreadable: warn below */ }
+  if (!allowed) console.warn(`WARNING: ${p} may not allow its accounts to be used from another project, and agents would not start. An organization policy administrator must run:\n  gcloud resource-manager org-policies disable-enforce iam.disableCrossProjectServiceAccountUsage --project=${p}`);
+}
+
 export function preflight(cfg, { planOnly = false } = {}) {
   const bins = planOnly ? ['gcloud', 'terraform'] : ['gcloud', 'terraform', 'crane'];
   for (const bin of bins) if (!ok('which', [bin])) throw new Error(`${bin} not found on PATH (brew install --cask google-cloud-sdk; brew install terraform crane)`);
@@ -194,7 +289,9 @@ export function preflight(cfg, { planOnly = false } = {}) {
     run('gcloud', ['billing', 'projects', 'link', p, `--billing-account=${cfg.gcp.billing_account}`]);
   }
   if (planOnly) return;
+  ensureIdentityProject(cfg);
   run('gcloud', ['services', 'enable', ...REQUIRED_APIS, `--project=${p}`]);
+  ensureCloudRunServiceAgent(p);
   const b = stateBucket(cfg);
   if (!ok('gcloud', ['storage', 'buckets', 'describe', `gs://${b}`, `--project=${p}`])) {
     run('gcloud', ['storage', 'buckets', 'create', `gs://${b}`, `--project=${p}`, `--location=${cfg.gcp.region ?? 'us-central1'}`, '--uniform-bucket-level-access', '--public-access-prevention']);
@@ -202,7 +299,7 @@ export function preflight(cfg, { planOnly = false } = {}) {
   }
   // Generated platform secrets: created once, value never printed or written to disk.
   const prefix = `factory-${cfg.environment ?? 'dev'}-`;
-  for (const s of GENERATED_SECRETS) {
+  for (const s of [...GENERATED_SECRETS, ...GENERATED_SIGNING_KEYS]) {
     const id = prefix + s;
     const isKey = SERVICE_KEY_SECRETS.includes(s);
     // Seeded once: skip only when an enabled version exists, so a run that created the secret but failed before
@@ -219,7 +316,7 @@ export function preflight(cfg, { planOnly = false } = {}) {
       const l = run('gcloud', ['secrets', 'describe', id, `--project=${p}`, '--format=value(labels.key-format)'], { capture: true });
       if (l.stdout.trim() === 'fk') continue;
     }
-    run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: (isKey ? 'fk_' : '') + randomBytes(32).toString('base64url') });
+    run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: GENERATED_SIGNING_KEYS.includes(s) ? newSigningKey() : (isKey ? 'fk_' : '') + randomBytes(32).toString('base64url') });
     if (isKey) run('gcloud', ['secrets', 'update', id, `--project=${p}`, `--update-labels=${SERVICE_KEY_LABEL}`]);
   }
 }
@@ -252,11 +349,11 @@ export function mirrorImages(cfg) {
   // The platform repo itself is Terraform-owned (google_artifact_registry_repository.platform).
   const region = cfg.gcp.region ?? 'us-central1';
   run('gcloud', ['auth', 'configure-docker', `${region}-docker.pkg.dev`, '--quiet']);
-  for (const n of PLATFORM_IMAGES) {
-    const src = cfg.release?.images?.[n];
-    if (!src) continue;
-    const dst = `${registry(cfg)}/${n.replace(/_/g, '-')}:${cfg.release.version ?? 'mirror'}-${src.slice(-12)}`;
-    run('crane', ['copy', src, dst]);
+  findCredentialHelper();
+  for (const { name, source, digest } of mirrorPlan(cfg)) {
+    const have = run('gcloud', ['artifacts', 'docker', 'images', 'describe', `${registry(cfg)}/${name}@${digest}`, `--project=${cfg.gcp.project_id}`, '--format=value(image_summary.digest)'], { capture: true, allowFail: true });
+    if (have.status === 0 && String(have.stdout).includes(digest)) { console.log(`${name}: already in the registry`); continue; }
+    run('crane', ['copy', source, `${registry(cfg)}/${name}:${cfg.release.version ?? 'mirror'}-${digest.slice(-12)}`]);
   }
 }
 
@@ -278,6 +375,7 @@ export function terraform(cfg, action, moduleDir, yes = false, { planOnly = fals
     tf(['init', '-input=false', '-reconfigure']);
   } else tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
   const planFile = join(work, 'gcp.tfplan');
+  for (const w of warnings(cfg)) console.warn(`WARNING: ${w}`);
   const guardedPlan = () => {
     tf(['plan', '-input=false', `-var-file=${vars}`, `-out=${planFile}`]);
     const destroys = statefulDestroys(JSON.parse(tf(['show', '-json', planFile], { capture: true }).stdout));
