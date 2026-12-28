@@ -19,7 +19,7 @@ from runtime.relay import (  # noqa: E402
     pending_note,
     unseen_for,
 )
-from runtime.loop import system_prompt  # noqa: E402
+from runtime.loop import system_prompt, with_factory_note  # noqa: E402
 from test_runtime import FakeFactory, PA, turn  # noqa: E402
 from runtime import loop  # noqa: E402
 
@@ -111,10 +111,11 @@ class RelayStore(unittest.TestCase):
         self.assertEqual(pending_note(DALE, self.mind, OWNERS), "")
         self.assertEqual(mark_unseen_delivered(DALE, self.mind, OWNERS), [])
 
-    def test_system_prompt_includes_pending_note(self):
-        prompt = system_prompt("Be helpful.", {"caller": {"actor": DALE, "name": "Dale"}}, "You have unseen messages.")
+    def test_the_pending_note_travels_with_the_current_message(self):
+        prompt = system_prompt("Be helpful.", {"caller": {"actor": DALE, "name": "Dale"}})
         self.assertIn("You are speaking with Dale.", prompt)
-        self.assertIn("You have unseen messages.", prompt)
+        note = with_factory_note("hi", None, None, "You have unseen messages.")
+        self.assertLess(note.index("You have unseen messages."), note.index("[End of factory note]"))
 
 
 class RelayLoop(unittest.TestCase):
@@ -146,7 +147,7 @@ class RelayLoop(unittest.TestCase):
                 self.assertIn("relay_message_to_owner", names)
             else:
                 self.assertNotIn("relay_message_to_owner", names)
-            system = messages[0]["content"]
+            note = self.fakes[-1].notes[-1]
             calls["n"] += 1
             if "tell dale" in messages[-1]["content"].lower() and "tool" not in {m.get("role") for m in messages}:
                 return {
@@ -165,7 +166,7 @@ class RelayLoop(unittest.TestCase):
                 }
             if any(m.get("role") == "tool" for m in messages):
                 return {"role": "assistant", "content": "I sent Dale a Discord DM and stored the message."}
-            if "unseen messages" in system or "From Stephanie" in system:
+            if "unseen messages" in note or "From Stephanie" in note:
                 return {"role": "assistant", "content": "Stephanie left a test message from Agent Factory for you."}
             return {"role": "assistant", "content": "Nothing pending."}
 

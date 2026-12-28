@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsx --test src/index.test.ts src/lease.test.ts src/segment.test.ts src/state-file.test.ts src/data-dir.test.ts"
+    "test": "tsx --test src/index.test.ts src/lease.test.ts src/shared-lease.test.ts src/segment.test.ts src/history.test.ts src/seal.test.ts src/state-file.test.ts src/data-dir.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

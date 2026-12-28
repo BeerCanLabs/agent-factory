@@ -102,6 +102,10 @@ Append-only store of tokens, costs, MCP invocations, and system actions, with ac
 
 **Write-once anchor:** every `FACTORY_LEDGER_CHECKPOINT_SECONDS` (and on shutdown) the rows since the last checkpoint are shipped to `FACTORY_LEDGER_WORM_URI`. On AWS this is an S3 bucket with Object Lock in COMPLIANCE mode (`ledger_retention_days`), so the checkpoint — rows included — cannot be deleted or overwritten by anyone before retention ends. `verify` checks that the local chain lands on every checkpoint hash, which catches truncation and a history rewritten from genesis. Tamper-*evident* locally, tamper-*proof* for everything already checkpointed.
 
+**Segments:** the live file is sealed at `FACTORY_LEDGER_SEGMENT_ROWS` rows (default 100,000) or when its month is over, once every row is checkpointed. The sealed file is kept unchanged beside the ledger, and the next segment's first row chains to its last. A ledger that fails verification is archived the same way, and spend, token caps and one-time facts are rebuilt from every segment (DESIGN_AUTHORITY.md LG2, LG3). `GET /api/v1/ledger` without a time range answers with the rows held in memory (this month, and at least a week) after the latest older row of each action per agent; give `from` or `to` for older rows.
+
+**Single writer:** the control plane holds a lease before it reads any state: a file beside the ledger, or, where instances share no disk, the object `FACTORY_LEDGER_LEASE_URI` names (`gcs://<bucket>/<object>`, in a bucket without a retention policy). A starting instance asks the holder of a shared lease to hand over. `FACTORY_DATA_DIR` keeps the factory's other state apart from the ledger's directory.
+
 ### 3.6 API / MCP surface
 
 The control plane is the only ingress point to the factory kernel. Routes expect an `Authorization: Bearer <token>` signed by the `FACTORY_AUTH` IdP and validated against `FACTORY_OIDC_*`.
@@ -199,7 +203,7 @@ Discovery payload (control plane):
 
 ### 3.7 Policy lives in the kernel
 
-Budgets, model and route allowlists, tool allowlists and approval requirements are admin-set per agent (`PUT /api/v1/agents/:id/policy`) and enforced by the factory. Policy is deny-by-default: an agent with no policy has no egress. Cartridges such as FinOps and MedDoc *consume* factory events (`budget.alert`, `crash`) to recommend and diagnose; they are not the enforcement point.
+Budgets, model and route allowlists, tool allowlists and approval requirements are admin-set per agent (`PUT /api/v1/agents/:id/policy`) and enforced by the factory. Policy is deny-by-default: an agent with no policy has no egress. A `budget.alert` is raised when recorded spend reaches a limit, and otherwise the first time an agent is refused in a budget period (the run, the UTC day or the UTC month). Cartridges such as FinOps and MedDoc *consume* factory events (`budget.alert`, `crash`) to recommend and diagnose; they are not the enforcement point.
 
 ### 3.8 Egress gatekeeper-egress and network isolation
 

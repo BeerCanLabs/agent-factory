@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { SignJWT } from 'jose';
 import { loadAsKeySet, publicJwksOf } from './as-keys.js';
-import { JWKS_FRESH_MS, JWKS_RETRY_MS, PublicRunTokenVerifier, RUN_TOKEN_AUDIENCE, RUN_TOKEN_TYP, RunTokens, publicRunTokenVerifier, runTokensFromEnv } from './index.js';
+import { JWKS_FRESH_MS, JWKS_RETRY_MS, PublicRunTokenVerifier, RUN_TOKEN_AUDIENCE, RUN_TOKEN_TYP, RunTokens, publicRunTokenVerifier, runTokenVerifierFromEnv, runTokensFromEnv } from './index.js';
 
 const SHARED = 'run-token-verifier-shared-key-0123456789'; // secret-scan:allow (test fixture)
 const pem = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -20,7 +20,7 @@ describe('A2 S1: run tokens checked with the public key alone', () => {
     const v = new PublicRunTokenVerifier({ fetchJwks: async () => published });
     assert.deepEqual(await v.verify(await es(keys).mint(run)), run);
     assert.equal('mint' in v, false);
-    assert.equal(await v.verify(await new RunTokens(SHARED).mint(run)), null, 'the older kind needs the shared key');
+    assert.equal(await v.verify(await new RunTokens(SHARED).mint(run)), null, 'the older kind is refused');
     // What a holder of the public key could try: use it as if it were a shared one.
     const forged = await new SignJWT({ run: 'run-1' }).setProtectedHeader({ alg: 'HS256', typ: RUN_TOKEN_TYP, kid: 'k1' }).setSubject('donna').setIssuer('agent-factory').setAudience(RUN_TOKEN_AUDIENCE).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(JSON.stringify(published.keys[0])));
     assert.equal(await v.verify(forged), null);
@@ -38,20 +38,19 @@ describe('A2 S1: run tokens checked with the public key alone', () => {
     for (const bad of [undefined, '', 'x', 'a.b.c']) assert.equal(await v.verify(bad), null);
   });
 
-  it('d5.2: accepts both kinds during an upgrade, until the shared key is taken away', async () => {
+  it('from the switch on only the new kind is accepted, before it only the old one, on both sides', async () => {
     const keys = await loadAsKeySet({ currentMaterial: pem(), currentKid: 'k1' });
-    const before = await runTokensFromEnv({ FACTORY_RUN_TOKEN_KEY: SHARED }, keys).mint(run);
-    const after = await runTokensFromEnv({ FACTORY_RUN_TOKEN_KEY: SHARED, FACTORY_RUN_TOKEN_ALG: 'ES256' }, keys).mint(run);
-    const fetchJwks = async () => publicJwksOf(keys);
-    const during = new PublicRunTokenVerifier({ fetchJwks, sharedKey: SHARED });
-    assert.deepEqual([await during.verify(before), await during.verify(after)], [run, run]);
-    const done = new PublicRunTokenVerifier({ fetchJwks });
-    assert.deepEqual([await done.verify(before), await done.verify(after)], [null, run]);
-    // The control plane accepts both whichever it makes, so the switch can be undone too.
-    for (const env of [{}, { FACTORY_RUN_TOKEN_ALG: 'ES256' }]) {
-      const cp = runTokensFromEnv({ FACTORY_RUN_TOKEN_KEY: SHARED, ...env }, keys);
-      assert.deepEqual([await cp.verify(before), await cp.verify(after)], [run, run]);
-    }
+    const off = { FACTORY_RUN_TOKEN_KEY: SHARED };
+    const on = { FACTORY_RUN_TOKEN_KEY: SHARED, FACTORY_RUN_TOKEN_ALG: 'ES256' };
+    const before = await runTokensFromEnv(off, keys).mint(run);
+    const after = await runTokensFromEnv(on, keys).mint(run);
+    assert.deepEqual([await runTokensFromEnv(off, keys).verify(before), await runTokensFromEnv(off, keys).verify(after)], [run, null]);
+    assert.deepEqual([await runTokensFromEnv(on, keys).verify(before), await runTokensFromEnv(on, keys).verify(after)], [null, run]);
+    assert.deepEqual([await runTokenVerifierFromEnv('http://127.0.0.1:9', off).verify(before), await runTokenVerifierFromEnv('http://127.0.0.1:9', off).verify(after)], [run, null]);
+    assert.equal(await runTokenVerifierFromEnv('http://127.0.0.1:9', on).verify(before), null);
+    assert.equal(runTokensFromEnv({ FACTORY_RUN_TOKEN_ALG: 'ES256' }, keys).ephemeral, false, 'a permanent signing key outlives a restart without the shared key');
+    assert.equal('mint' in runTokenVerifierFromEnv('http://127.0.0.1:9', { FACTORY_RUN_TOKEN_ALG: 'ES256' }), false, 'after the switch it needs no key');
+    assert.throws(() => runTokenVerifierFromEnv('http://127.0.0.1:9', {}), /FACTORY_RUN_TOKEN_KEY is required/);
   });
 
   it('refuses to make public-key tokens with a signing key that a restart would lose', async () => {
@@ -93,7 +92,7 @@ describe('A2 S1: run tokens checked with the public key alone', () => {
     const cp = http.createServer((q, r) => { paths.push(q.url ?? ''); r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(publicJwksOf(keys))); });
     await new Promise<void>((r) => cp.listen(0, '127.0.0.1', r));
     try {
-      const v = publicRunTokenVerifier(`http://127.0.0.1:${(cp.address() as { port: number }).port}`, {});
+      const v = publicRunTokenVerifier(`http://127.0.0.1:${(cp.address() as { port: number }).port}`);
       assert.deepEqual(await v.verify(await es(keys).mint(run)), run);
       assert.deepEqual(paths, ['/jwks']);
     } finally {

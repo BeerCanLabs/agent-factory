@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { RUN_TOKEN_AUDIENCE, RUN_TOKEN_ISSUER, RUN_TOKEN_TYP, runTokenHeader, verifyPublicRunToken, verifySharedRunToken } from './run-token-verifier.js';
+import { RUN_TOKEN_AUDIENCE, RUN_TOKEN_ISSUER, RUN_TOKEN_TYP, runTokenHeader, verifyPublicRunToken, verifySharedRunToken, publicRunTokenVerifier, type RunTokenClaims } from './run-token-verifier.js';
 import { SignJWT, createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { parseIssuerAliases, publicJwksOf, stripTrailingSlash, type AsKeySet } from './as-keys.js';
 
@@ -370,7 +370,7 @@ export function runTokenAlgFromEnv(env: NodeJS.ProcessEnv = process.env): RunTok
 export type RunTokensOptions = {
   /** Defaults to HS256. ES256 mints with the active AS key and verifies via its public JWKS. */
   alg?: RunTokenAlg;
-  /** Required when `alg` is ES256. With HS256 it still verifies ES256 tokens, from its public JWKS only. */
+  /** Required when `alg` is ES256; unused otherwise. Verification uses only the public JWKS. */
   asKeys?: AsKeySet;
   /** ES256 `iss`. Defaults to `agent-factory`. */
   issuer?: string;
@@ -381,7 +381,7 @@ export type RunTokensOptions = {
 
 /**
  * Run tokens for this process. The flag defaults off, so a caller that passes no alg gets HS256
- * to mint even when an AS key set is available; the key set then only verifies.
+ * even when an AS key set is available.
  */
 export function runTokensFromEnv(env: NodeJS.ProcessEnv = process.env, asKeys?: AsKeySet): RunTokens {
   const alg = runTokenAlgFromEnv(env);
@@ -392,23 +392,34 @@ export function runTokensFromEnv(env: NodeJS.ProcessEnv = process.env, asKeys?: 
   );
   return new RunTokens(env.FACTORY_RUN_TOKEN_KEY, {
     alg,
-    ...(asKeys ? { asKeys } : {}),
+    ...(alg === 'ES256' ? { asKeys } : {}),
     issuer,
     issuerAliases: parseIssuerAliases(env.FACTORY_AS_ISSUER_ALIASES),
   });
 }
 
 /**
+ * What a service that only checks run tokens uses (the gatekeeper-egress). It follows the same `FACTORY_RUN_TOKEN_ALG` as
+ * the control plane: with `ES256` it holds no key at all; until then it needs the shared `FACTORY_RUN_TOKEN_KEY`.
+ */
+export function runTokenVerifierFromEnv(controlPlaneUrl: string, env: NodeJS.ProcessEnv = process.env): { verify(token: string | undefined): Promise<RunTokenClaims | null> } {
+  if (runTokenAlgFromEnv(env) === 'ES256') return publicRunTokenVerifier(controlPlaneUrl);
+  if (!env.FACTORY_RUN_TOKEN_KEY) throw new Error('FACTORY_RUN_TOKEN_KEY is required unless FACTORY_RUN_TOKEN_ALG=ES256');
+  return new RunTokens(env.FACTORY_RUN_TOKEN_KEY);
+}
+
+/**
  * Short-lived credential an agent run presents to the factory and its gatekeeper-egress.
  * Default: HS256 over FACTORY_RUN_TOKEN_KEY, shared by the control plane (mint) and gatekeeper-egress (verify).
  * `FACTORY_RUN_TOKEN_ALG=ES256`: mint with the active AS key and verify via the public JWKS (current and previous).
- * HS256 tokens stay accepted while that flag is on, until they expire. Signature and expiry only;
+ * Whichever kind is on is the only one accepted: a run holding the other kind ends at the switch. Signature and expiry only;
  * the holder must also confirm the run is still live.
  */
 export class RunTokens {
   private readonly key: Uint8Array;
+  /** The key these tokens are signed with is gone after a restart. */
   readonly ephemeral: boolean;
-  /** Signing algorithm for tokens this instance mints. Verification of HS256 stays available either way. */
+  /** Signing algorithm of the tokens this instance mints, and the only one it accepts. */
   readonly alg: RunTokenAlg;
   private readonly ttlSec: number;
   private readonly asKeys?: AsKeySet;
@@ -418,13 +429,13 @@ export class RunTokens {
   constructor(secret: string | undefined, ttlOrOpts: number | RunTokensOptions = RUN_TOKEN_TTL_SEC) {
     const opts: RunTokensOptions = typeof ttlOrOpts === 'number' ? { ttlSec: ttlOrOpts } : ttlOrOpts;
     if (secret && secret.length < 32) throw new Error('FACTORY_RUN_TOKEN_KEY must be at least 32 characters');
-    this.ephemeral = !secret;
     this.key = secret ? new TextEncoder().encode(secret) : randomBytes(32);
     this.alg = opts.alg ?? 'HS256';
+    this.ephemeral = this.alg === 'ES256' ? Boolean(opts.asKeys?.ephemeral) : !secret;
     this.ttlSec = opts.ttlSec ?? RUN_TOKEN_TTL_SEC;
     if (!Number.isFinite(this.ttlSec) || this.ttlSec <= 0) throw new Error('run token lifetime must be a positive number of seconds');
     if (this.alg === 'ES256' && !opts.asKeys) throw new Error('FACTORY_RUN_TOKEN_ALG=ES256 requires the AS signing key set');
-    this.asKeys = opts.asKeys;
+    if (this.alg === 'ES256') this.asKeys = opts.asKeys;
     this.esIssuer = stripTrailingSlash(opts.issuer?.trim() || RUN_TOKEN_ISSUER);
     this.esIssuers = [...new Set([this.esIssuer, ...(opts.issuerAliases ?? []).map((v) => stripTrailingSlash(v.trim()))].filter(Boolean))];
   }
@@ -437,10 +448,9 @@ export class RunTokens {
   async verify(token: string | undefined): Promise<{ runId: string; agentId: string } | null> {
     if (!token) return null;
     const { alg } = runTokenHeader(token);
-    // Public keys only. Both kinds verify whichever one this process mints, so the switch can be made and undone while
-    // runs are live. A rotated-out key still in the set verifies; an unknown `kid` does not.
-    if (alg === 'ES256') return this.asKeys ? verifyPublicRunToken(token, publicJwksOf(this.asKeys), this.esIssuers) : null;
-    return alg === 'HS256' ? verifySharedRunToken(token, this.key) : null;
+    // One kind at a time (A2): the kind this factory mints is the only one it accepts.
+    if (alg !== this.alg) return null;
+    return this.asKeys ? verifyPublicRunToken(token, publicJwksOf(this.asKeys), this.esIssuers) : verifySharedRunToken(token, this.key);
   }
 
   private mintHs256(run: { runId: string; agentId: string }): Promise<string> {

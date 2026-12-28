@@ -142,7 +142,7 @@ export function refreshAdmittedFinleySoulOnStart(state: FactoryState): Promise<v
 
 export async function admitFinley(state: FactoryState, principal: { actor: string }, reason?: string): Promise<FinleyAdmitResult> {
   let agent = state.agents.get(FINLEY_ID);
-  const rowExists = (): boolean => state.ledger.query().some((e) => e.agentId === FINLEY_ID && e.action === FINLEY_ADMITTED);
+  const rowExists = (): boolean => state.ledger.seen(FINLEY_ADMITTED, FINLEY_ID);
   const alreadyAdmitted = Boolean(agent) && rowExists();
 
   if (!agent) {

@@ -65,7 +65,8 @@ Timekeeper knows the rule and the zone and should return the next fire time with
 The loop checks once a minute from an in-memory timer and remembers only the last minute it fired
 (`lastRunMinute`). If the control plane is down, restarting or late at the minute a schedule was due, that firing
 never happens and nothing records that it was skipped. A tick that lands late could also step over a minute.
-*Factory:* decide the rule: catch up within a window, or record a missed firing the person can see.
+**Built (R3, TSK-664):** a schedule missed by up to 15 minutes runs once and is ledgered `SCHEDULE_CAUGHT_UP`; an older one is
+ledgered `SCHEDULE_MISSED`. Telling the person is still gap 5.
 
 ### 5. A schedule that cannot run does not tell the person
 

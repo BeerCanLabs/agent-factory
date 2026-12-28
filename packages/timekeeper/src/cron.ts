@@ -7,11 +7,27 @@ export type ZonedTimeParts = {
   weekday: number;
 };
 
+/** Which values of each field a cron names, looked up instead of read: after a gap it is asked about every minute of it. */
+type Compiled = { minute: boolean[]; hour: boolean[]; day: boolean[]; month: boolean[]; weekday: boolean[] };
+const compiled = new Map<string, Compiled | null>();
+
+function compile(schedule: string): Compiled | null {
+  let c = compiled.get(schedule);
+  if (c === undefined) {
+    const parts = schedule.trim().split(/\s+/);
+    const table = (field: string, size: number) => Array.from({ length: size }, (_, v) => fieldMatches(field, v));
+    c = parts.length !== 5 ? null : { minute: table(parts[0], 60), hour: table(parts[1], 24), day: table(parts[2], 32), month: table(parts[3], 13), weekday: table(parts[4], 7) };
+    if (c && parts[4] === '7') c.weekday[0] = true;
+    if (compiled.size >= 1000) compiled.clear();
+    compiled.set(schedule, c);
+  }
+  return c;
+}
+
 /** Minimal 5-field cron: star, comma, range, or star-slash-n on each field. */
 export function cronMatches(schedule: string, dateOrParts: Date | ZonedTimeParts = new Date()): boolean {
-  const parts = schedule.trim().split(/\s+/);
-  if (parts.length !== 5) return false;
-  const [minute, hour, day, month, weekday] = parts;
+  const c = compile(schedule);
+  if (!c) return false;
   const time = 'minute' in dateOrParts && 'hour' in dateOrParts
     ? dateOrParts
     : {
@@ -21,13 +37,7 @@ export function cronMatches(schedule: string, dateOrParts: Date | ZonedTimeParts
         month: dateOrParts.getMonth() + 1,
         weekday: dateOrParts.getDay(),
       };
-  return (
-    fieldMatches(minute, time.minute) &&
-    fieldMatches(hour, time.hour) &&
-    fieldMatches(day, time.day) &&
-    fieldMatches(month, time.month) &&
-    (fieldMatches(weekday, time.weekday) || (weekday === '7' && time.weekday === 0))
-  );
+  return c.minute[time.minute] && c.hour[time.hour] && c.day[time.day] && c.month[time.month] && c.weekday[time.weekday];
 }
 
 function fieldMatches(field: string, value: number): boolean {
@@ -60,6 +70,23 @@ export function agentsDueForCron<T extends { id: string; triggers: ReadonlyArray
   return due;
 }
 
+/** What one schedule owes after a gap (R3). `at` is the latest minute it came due. */
+export type Owed = { outcome: 'on-time' | 'late' | 'missed'; at: Date; count: number };
+
+/**
+ * What a cron owes at the end of `minutes` (oldest first, the last one being now). Due now: on time, whatever came
+ * before. Else due within `limitMs`: late, to run once. Else due earlier in the gap: missed.
+ */
+export function owed(minutes: readonly Date[], limitMs: number, isDue: (minute: Date, index: number) => boolean): Owed | undefined {
+  const now = minutes.at(-1);
+  if (!now) return undefined;
+  const due = minutes.slice(0, -1).filter(isDue);
+  const latest = due.at(-1);
+  if (isDue(now, minutes.length - 1)) return latest && now.getTime() - latest.getTime() <= limitMs ? { outcome: 'late', at: now, count: due.length + 1 } : { outcome: 'on-time', at: now, count: 1 };
+  if (!latest) return undefined;
+  return { outcome: now.getTime() - latest.getTime() <= limitMs ? 'late' : 'missed', at: latest, count: due.length };
+}
+
 export const DEFAULT_TIMEZONE = 'America/Los_Angeles';
 
 const WEEKDAYS: Record<string, number> = {
@@ -72,9 +99,11 @@ const WEEKDAYS: Record<string, number> = {
   Sat: 6,
 };
 
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
 export function getZonedTimeParts(date = new Date(), timeZone = 'America/Los_Angeles'): ZonedTimeParts {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
+    const formatter = formatters.get(timeZone) ?? new Intl.DateTimeFormat('en-US', {
       timeZone,
       hourCycle: 'h23',
       year: 'numeric',
@@ -84,6 +113,7 @@ export function getZonedTimeParts(date = new Date(), timeZone = 'America/Los_Ang
       minute: 'numeric',
       weekday: 'short',
     });
+    formatters.set(timeZone, formatter);
     const parts = formatter.formatToParts(date);
     const map: Record<string, string> = {};
     for (const p of parts) {
