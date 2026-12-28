@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cloudRunRuntime, parseJobMap, type CloudRunExecutionDesc } from './runtime-cloudrun.js';
 import { admissionFailure, buildAgentImage, type GcpBuild } from './gcp/cloudbuild.js';
 import { agentEnvironment, registerAgentJob, resolveGcpSecretId } from './gcp/cloudrun.js';
-import { deleteAgentServiceAccount, provisionAgentServiceAccount } from './gcp/iam.js';
+import { deleteAddonServiceAccount, deleteAgentServiceAccount, provisionAddonServiceAccount, provisionAgentServiceAccount } from './gcp/iam.js';
 import { AdmissionRefusedError, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type AdmissionRefusal } from './runtime.js';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
@@ -377,6 +377,23 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
       assert.equal(email, 'factory-agent-donna@bcl-agents.iam.gserviceaccount.com');
       assert.deepEqual(urls.filter((u) => u.includes('bcl-agents')), ['https://iam.googleapis.com/v1/projects/bcl-agents/serviceAccounts']);
       assert.ok(urls.some((u) => u.includes('projects/bcl-factory/secrets/')));
+    } finally {
+      delete process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT;
+    }
+  });
+
+  it('AS4 an add-on\'s account may use its own folder of the add-on bucket and nothing else, and is no agent\'s account', async () => {
+    policyEnv();
+    process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT = 'bcl-agents';
+    try {
+      const client = policyServer({});
+      const email = await provisionAddonServiceAccount('fleet', 'addons', { client });
+      assert.equal(email, 'factory-addon-fleet@bcl-agents.iam.gserviceaccount.com');
+      assert.deepEqual(client.policies, { 'addons%2Ffleet': { version: 3, etag: 'e1', bindings: [{ role: 'roles/storage.objectAdmin', members: [`serviceAccount:${email}`] }] } });
+      const long = await provisionAddonServiceAccount('customer-support-desk', 'addons', { client });
+      assert.match(long, /^factory-addonx-[0-9a-f]{15}@/);
+      await deleteAddonServiceAccount('fleet', 'addons', { client });
+      assert.deepEqual(client.policies['addons%2Ffleet'].bindings, []);
     } finally {
       delete process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT;
     }

@@ -15,7 +15,7 @@ export { dockerAddonHost, addonContainerName, addonVolumeName, addonSpecHash, AD
 export type { DockerAddonHostOptions } from './addon-host-docker.js';
 export { ecsAddonHost, ecsAddonServiceName, ecsAddonTaskDefinition } from './addon-host-ecs.js';
 export type { EcsAddonApi, EcsAddonHostOptions } from './addon-host-ecs.js';
-export { cloudRunAddonHost, cloudRunAddonServiceBody, cloudRunAddonServiceName, gcpCloudRunAddonApi, ADDON_CLOUDRUN_DATA_MOUNT } from './addon-host-cloudrun.js';
+export { cloudRunAddonHost, cloudRunAddonServiceBody, cloudRunAddonServiceName, gcpCloudRunAddonApi, googleIdentityToken, ADDON_CLOUDRUN_DATA_MOUNT } from './addon-host-cloudrun.js';
 export type { CloudRunAddonApi, CloudRunAddonHostOptions, CloudRunAddonServiceDesc } from './addon-host-cloudrun.js';
 export { awsAddonApi } from './aws/addon-api.js';
 export { assignPublicIpFromEnv, defaultEcsCli, ecsRuntime, parseTaskMap } from './runtime-ecs.js';

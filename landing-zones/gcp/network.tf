@@ -116,12 +116,13 @@ resource "google_compute_firewall" "gatekeeper_egress_in" {
   }
 }
 
+# An add-on (AS4) gets the same rules without the one for gatekeeper-egress: it reaches the factory API and its own data only.
 resource "google_compute_firewall" "agents_allow_google_apis" {
   name               = "${local.name}-agents-allow-pga"
   network            = google_compute_network.factory.id
   direction          = "EGRESS"
   priority           = 1000
-  target_tags        = ["factory-agent"]
+  target_tags        = ["factory-agent", "factory-addon"]
   destination_ranges = [local.agent_api_range]
   allow {
     protocol = "tcp"
@@ -147,7 +148,7 @@ resource "google_compute_firewall" "agents_deny_all_egress" {
   network            = google_compute_network.factory.id
   direction          = "EGRESS"
   priority           = 65000
-  target_tags        = ["factory-agent"]
+  target_tags        = ["factory-agent", "factory-addon"]
   destination_ranges = ["0.0.0.0/0"]
   deny { protocol = "all" }
 }

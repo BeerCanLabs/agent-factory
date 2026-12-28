@@ -305,21 +305,12 @@ resource "google_project_iam_member" "gw_provider_api_keys" {
   }
 }
 
-# ---- addon services (§6.20 AS4: zero Secret Manager access; dedicated addons bucket only) ------
-resource "google_service_account" "addon" {
-  account_id   = "${local.name}-addon"
-  display_name = "Factory Add-on Services (unprivileged)"
-}
-
-resource "google_storage_bucket_iam_member" "addon_data_admin" {
-  bucket = google_storage_bucket.addons.name
-  role   = "roles/storage.objectAdmin"
-  member = "serviceAccount:${google_service_account.addon.email}"
-}
-
+# ---- add-on services (§6.20 AS4) ---------------------------------------------------------------
+# Each add-on runs as an account of its own, which the control plane creates in the agent identity project and grants that
+# add-on's folder of this bucket. That needs the bucket's administrator role, as for agent memory (cp_mind_admin).
 resource "google_storage_bucket_iam_member" "cp_addons_admin" {
   bucket = google_storage_bucket.addons.name
-  role   = "roles/storage.objectAdmin"
+  role   = "roles/storage.admin"
   member = "serviceAccount:${google_service_account.control_plane.email}"
 }
 

@@ -24,20 +24,20 @@ async function getAuthClient(): Promise<GcpIamRequestClient> {
 }
 
 /**
- * The agent's own account name (Google Cloud allows 30 characters: lowercase letters, digits and hyphens). An id that
+ * The account name of an agent or an add-on (Google Cloud allows 30 characters: lowercase letters, digits and hyphens). An id that
  * fits is used as it is; any other is hashed, never cut, under a prefix no fitting id can produce.
  */
-function agentAccountId(agentId: string): string {
-  const name = `factory-agent-${agentId}`;
+function accountIdOf(kind: 'agent' | 'addon', id: string): string {
+  const name = `factory-${kind}-${id}`;
   if (/^[a-z0-9-]{0,29}[a-z0-9]$/.test(name)) return name;
-  return `factory-agentx-${createHash('sha256').update(agentId).digest('hex').slice(0, 15)}`;
+  return `factory-${kind}x-${createHash('sha256').update(id).digest('hex').slice(0, 15)}`;
 }
 
-/** Where an agent's identity and memory are. Agent accounts may live in a project of their own; the rest is the factory's. */
-function agentPlace(agentId: string) {
+/** Where an identity and the memory are. These accounts may live in a project of their own; the rest is the factory's. */
+function placeOf(kind: 'agent' | 'addon', id: string) {
   const projectId = process.env.FACTORY_GCP_PROJECT;
   if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
-  const accountId = agentAccountId(agentId);
+  const accountId = accountIdOf(kind, id);
   const identityProject = process.env.FACTORY_GCP_AGENT_IDENTITY_PROJECT || projectId;
   return {
     projectId,
@@ -59,28 +59,11 @@ export async function provisionAgentServiceAccount(
   secrets: string[],
   opts: { client?: GcpIamRequestClient; memory?: boolean; memoryPrefix?: string } = {},
 ): Promise<string> {
-  const { projectId, accountId, accounts, saEmail, mindBucket } = agentPlace(agentId);
+  const { projectId, accountId, accounts, saEmail, mindBucket } = placeOf('agent', agentId);
   const client = opts.client ?? (await getAuthClient());
 
-  try {
-    await client.request({
-      url: accounts,
-      method: 'POST',
-      data: {
-        accountId,
-        serviceAccount: {
-          displayName: `Factory Agent: ${agentId}`,
-          description: `Dynamically provisioned SA for agent ${agentId}`,
-        },
-      },
-    });
-  } catch (err: unknown) {
-    if (httpStatus(err) !== 409) {
-      throw err;
-    }
-  }
-
-  if (opts.memory !== false) await grantMindFolder(client, mindBucket, opts.memoryPrefix ?? agentId, saEmail);
+  await createAccount(client, accounts, accountId, `Factory Agent: ${agentId}`);
+  if (opts.memory !== false) await grantFolder(client, mindBucket, opts.memoryPrefix ?? agentId, saEmail);
 
   // S1: gatekeeper-held secrets are never injected into the container, so the agent SA is never granted them.
   const containerSecrets = agentContainerSecrets(secrets ?? []);
@@ -98,27 +81,59 @@ export async function deleteAgentServiceAccount(
   opts: { client?: GcpIamRequestClient; memoryPrefix?: string } = {},
 ): Promise<string[]> {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(agentId)) throw new Error(`Invalid agent ID for Service Account deletion: ${agentId}`);
-  const { accounts, saEmail, mindBucket } = agentPlace(agentId);
+  const { accounts, saEmail, mindBucket } = placeOf('agent', agentId);
   const client = opts.client ?? (await getAuthClient());
-  const member = `serviceAccount:${saEmail}`;
-  const without = (bindings: Binding[]) => {
-    if (!bindings.some((b) => b.members?.includes(member))) return null;
-    return bindings.map((b) => ({ ...b, members: (b.members ?? []).filter((m) => m !== member) })).filter((b) => b.members.length);
-  };
   // The bucket's own policy held the grant before agents had folders.
-  for (const url of [folderUrl(mindBucket, opts.memoryPrefix ?? agentId), bucketUrl(mindBucket)]) {
-    try {
-      await updateStoragePolicy(client, url, without);
-    } catch (err: unknown) {
-      if (httpStatus(err) !== 404) throw err;
-    }
+  await dropGrants(client, saEmail, [folderUrl(mindBucket, opts.memoryPrefix ?? agentId), bucketUrl(mindBucket)]);
+  return deleteAccount(client, accounts, saEmail);
+}
+
+/** §6.20 AS4: an add-on's own account. It may use `addons/<name>/` in the add-on bucket and holds no other grant. */
+export async function provisionAddonServiceAccount(name: string, bucket: string, opts: { client?: GcpIamRequestClient } = {}): Promise<string> {
+  const { accountId, accounts, saEmail } = placeOf('addon', name);
+  const client = opts.client ?? (await getAuthClient());
+  await createAccount(client, accounts, accountId, `Factory add-on: ${name}`);
+  await grantFolder(client, bucket, `addons/${name}`, saEmail);
+  return saEmail;
+}
+
+export async function deleteAddonServiceAccount(name: string, bucket: string, opts: { client?: GcpIamRequestClient } = {}): Promise<void> {
+  const { accounts, saEmail } = placeOf('addon', name);
+  const client = opts.client ?? (await getAuthClient());
+  await dropGrants(client, saEmail, [folderUrl(bucket, `addons/${name}`)]);
+  await deleteAccount(client, accounts, saEmail);
+}
+
+async function createAccount(client: GcpIamRequestClient, accounts: string, accountId: string, displayName: string): Promise<void> {
+  try {
+    await client.request({ url: accounts, method: 'POST', data: { accountId, serviceAccount: { displayName, description: 'Created by the factory control plane' } } });
+  } catch (err: unknown) {
+    if (httpStatus(err) !== 409) throw err;
   }
+}
+
+async function deleteAccount(client: GcpIamRequestClient, accounts: string, saEmail: string): Promise<string[]> {
   try {
     await client.request({ url: `${accounts}/${saEmail}`, method: 'DELETE' });
     return [saEmail];
   } catch (err: unknown) {
     if (httpStatus(err) === 404) return [];
     throw err;
+  }
+}
+
+/** Takes one account out of these storage policies and leaves everyone else in them. */
+async function dropGrants(client: GcpIamRequestClient, saEmail: string, urls: string[]): Promise<void> {
+  const member = `serviceAccount:${saEmail}`;
+  for (const url of urls) {
+    try {
+      await updateStoragePolicy(client, url, (bindings) => {
+        if (!bindings.some((b) => b.members?.includes(member))) return null;
+        return bindings.map((b) => ({ ...b, members: (b.members ?? []).filter((m) => m !== member) })).filter((b) => b.members.length);
+      });
+    } catch (err: unknown) {
+      if (httpStatus(err) !== 404) throw err;
+    }
   }
 }
 
@@ -170,11 +185,11 @@ const updateStoragePolicy = (client: GcpIamRequestClient, url: string, change: (
   );
 
 /**
- * Gives an account its own memory and nothing else in the bucket. It is a managed folder because a condition on the
- * bucket's policy cannot allow listing one prefix, and an agent lists its memory when it wakes.
+ * Gives an account one folder and nothing else in the bucket. It is a managed folder because a condition on the bucket's
+ * policy cannot allow listing one prefix, and an agent lists its memory when it wakes.
  */
-async function grantMindFolder(client: GcpIamRequestClient, bucket: string, prefix: string, saEmail: string): Promise<void> {
-  if (folderName(prefix) === '/') throw new Error('an agent needs a memory prefix of its own');
+async function grantFolder(client: GcpIamRequestClient, bucket: string, prefix: string, saEmail: string): Promise<void> {
+  if (folderName(prefix) === '/') throw new Error('an account needs a folder of its own');
   try {
     await client.request({ url: `${bucketUrl(bucket)}/managedFolders`, method: 'POST', data: { name: folderName(prefix) } });
   } catch (err: unknown) {

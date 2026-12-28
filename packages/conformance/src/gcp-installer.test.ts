@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -160,6 +160,41 @@ describe('GCP installer provider: deployment record rules', () => {
     const calls = readFileSync(join(out, 'calls'), 'utf8');
     assert.match(calls, /secrets update factory-dev-FACTORY_GATEKEEPER_EGRESS_TOKEN .*--update-labels=key-format=fk/);
     assert.doesNotMatch(calls, /versions access|--data-file=\S+ .*access/, 'no secret value is read');
+  });
+  it('mirrors only what is not in the registry yet, and finds gcloud\'s credential helper beside gcloud', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gcp-mirror-'));
+    const bin = join(dir, 'bin'), sdk = join(dir, 'sdk'), log = join(dir, 'log');
+    mkdirSync(bin); mkdirSync(sdk);
+    const exe = (path: string, body: string) => { writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
+    const have = `sha256:${'1'.repeat(64)}`, missing = `sha256:${'2'.repeat(64)}`;
+    exe(join(sdk, 'gcloud'), `case "$*" in *"images describe"*"@${have}"*) echo "${have}";; *"images describe"*) exit 1;; esac`);
+    exe(join(sdk, 'docker-credential-gcloud'), 'exit 0');
+    symlinkSync(join(sdk, 'gcloud'), join(bin, 'gcloud'));
+    exe(join(bin, 'crane'), `command -v docker-credential-gcloud >/dev/null || exit 9; echo "$*" >> ${log}`);
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    try {
+      gcp.mirrorImages({ ...base(), release: { version: 'v1', images: { control_plane: `r.example/cp@${have}`, console: `r.example/console@${missing}` } } });
+    } finally { process.env.PATH = saved; }
+    const copies = readFileSync(log, 'utf8').trim().split('\n');
+    assert.equal(copies.length, 1);
+    assert.match(copies[0], /^copy r\.example\/console@/);
+  });
+  it('recreates the Cloud Run service agent only when the project has no live one', () => {
+    const run = (member: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gcp-agent-'));
+      const log = join(dir, 'log');
+      writeFileSync(join(dir, 'policy.json'), JSON.stringify({ bindings: [{ role: 'roles/run.serviceAgent', members: [member] }] }));
+      writeFileSync(join(dir, 'gcloud'), `#!/bin/sh\ncase "$*" in *get-iam-policy*) cat ${dir}/policy.json;; *"identity create"*) echo "$*" >> ${log};; esac\n`);
+      chmodSync(join(dir, 'gcloud'), 0o755);
+      const saved = process.env.PATH;
+      process.env.PATH = `${dir}:${saved}`;
+      try { gcp.ensureCloudRunServiceAgent('acme-dev-proj'); } finally { process.env.PATH = saved; }
+      return existsSync(log);
+    };
+    const agent = 'service-123@serverless-robot-prod.iam.gserviceaccount.com';
+    assert.equal(run(`serviceAccount:${agent}`), false);
+    assert.equal(run(`deleted:serviceAccount:${agent}?uid=1`), true);
   });
   it('restarts the egress VM only when a service key is newer than its last start', () => {
     const run = (vmStart: string, keyCreated: string) => {

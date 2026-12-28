@@ -847,7 +847,7 @@ describe('FileRunStore.open() reads many run documents at once (GAP-469)', () =>
   it('a run that changes while old runs are being archived keeps its change', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pm-runs-archive-'));
     try {
-      const ids = Array.from({ length: 200 }, (_, i) => `${i.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`);
+      const ids = Array.from({ length: 200 }, (_, i) => `${i.toString(16).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`);
       for (const runId of ids) writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ runId, agentId: 'donna', state: 'DONE', actor: 't', trigger: 'wake', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }));
       const store = await FileRunStore.open(dir);
       const moving = store.archive(new Date('2026-12-20T00:00:00.000Z'));

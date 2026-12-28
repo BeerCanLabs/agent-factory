@@ -111,7 +111,7 @@ resource "google_storage_bucket" "config" {
   }
 }
 
-# Dedicated add-on data bucket (§6.20 AS4): mounted by Cloud Run add-on services with zero access to factory state or secrets.
+# Dedicated add-on data bucket (§6.20 AS4): one folder per add-on (`addons/<name>/`), which only that add-on's account may use.
 resource "google_storage_bucket" "addons" {
   lifecycle {
     prevent_destroy = true

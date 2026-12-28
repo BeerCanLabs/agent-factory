@@ -7,9 +7,9 @@
 //   node provider.mjs plan  --deployment acme-gcp-dev [--module <dir>]
 //   node provider.mjs apply --deployment acme-gcp-dev [--module <dir>] [--yes]
 import { spawnSync } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 
@@ -101,6 +101,13 @@ export function validate(cfg) {
   for (const n of PLATFORM_IMAGES.filter((n) => n !== 'console')) {
     if (!/@sha256:[0-9a-f]{64}$/.test(cfg.release?.images?.[n] ?? '')) errs.push(`release.images.${n} must be pinned by digest`);
   }
+  // RT1, L4: the runtime is copied by the digest the release was signed with, and an agent record names its commit.
+  const rt = cfg.release?.shared_runtime;
+  if (rt) {
+    if (!/^[^\s@]+$/.test(rt.image ?? '')) errs.push('release.shared_runtime.image (shared_runtime_image) must be an image reference with its commit tag');
+    if (!/^sha256:[0-9a-f]{64}$/.test(rt.digest ?? '')) errs.push('release.shared_runtime.digest (shared_runtime_digest) is missing: the release does not say which runtime image it was signed with');
+    if (!/^[0-9a-f]{40}$/.test(rt.commit ?? '')) errs.push('release.shared_runtime.commit (shared_runtime_commit) must be the full commit the runtime was built from');
+  }
   (function walk(o, path) {
     for (const [k, v] of Object.entries(o ?? {})) {
       if (v && typeof v === 'object') walk(v, `${path}${k}.`);
@@ -133,7 +140,21 @@ export function mirroredImage(cfg, name) {
   return `${registry(cfg)}/${name.replace(/_/g, '-')}${digest}`;
 }
 
+const RUNTIME_REPOSITORY = 'factory-agent-runtime';
+
+/** Every image the deployment runs: its name in the deployment's registry, where the release published it, and its digest. */
+export function mirrorPlan(cfg) {
+  const out = PLATFORM_IMAGES.filter((n) => cfg.release?.images?.[n]).map((n) => {
+    const source = cfg.release.images[n];
+    return { name: n.replace(/_/g, '-'), source, digest: source.slice(source.indexOf('@') + 1) };
+  });
+  const rt = cfg.release?.shared_runtime;
+  if (rt) out.push({ name: RUNTIME_REPOSITORY, source: `${rt.image.replace(/:[^:/]+$/, '')}@${rt.digest}`, digest: rt.digest });
+  return out;
+}
+
 export function toTfvars(cfg) {
+  const rt = cfg.release?.shared_runtime;
   const g = cfg.gcp;
   return {
     project_id: g.project_id,
@@ -153,6 +174,9 @@ export function toTfvars(cfg) {
     egress_mode: cfg.egress_mode ?? 'dual_homed',
     acknowledge_no_egress: cfg.acknowledge_no_egress === true,
     agent_identity_project_id: identityProject(cfg),
+    shared_runtime_image: rt ? `${registry(cfg)}/${RUNTIME_REPOSITORY}@${rt.digest}` : '',
+    shared_runtime_commit: rt?.commit ?? '',
+    shared_runtime_repo: rt?.repo ?? '',
     lock_ledger_retention: g.lock_ledger_retention === true,
     gatekeeper_private_hosts: g.gatekeeper_private_hosts ?? [],
     ...(g.perimeter ? { perimeter: { access_policy_id: String(g.perimeter.access_policy_id), mode: g.perimeter.mode ?? 'dry_run', operators: g.perimeter.operators } } : {}),
@@ -209,6 +233,29 @@ function run(cmd, args, opts = {}) {
 }
 const ok = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
 
+const which = (bin) => String(spawnSync('which', [bin], { encoding: 'utf8' }).stdout ?? '').trim().split('\n')[0];
+
+/** crane signs in through docker-credential-gcloud, which is installed beside gcloud and often is not on PATH. */
+function findCredentialHelper() {
+  if (which('docker-credential-gcloud') || !which('gcloud')) return;
+  const dir = dirname(realpathSync(which('gcloud')));
+  if (existsSync(join(dir, 'docker-credential-gcloud'))) process.env.PATH = `${process.env.PATH ?? ''}${delimiter}${dir}`;
+}
+
+/**
+ * Cloud Run works as an agent account of the project. A teardown can leave that account deleted, and then every new
+ * service is refused. Creates it again when the project has no live one.
+ */
+export function ensureCloudRunServiceAgent(project) {
+  const policy = run('gcloud', ['projects', 'get-iam-policy', project, '--format=json'], { capture: true, allowFail: true });
+  let bindings;
+  try { bindings = JSON.parse(policy.stdout).bindings ?? []; } catch { return; } // not ours to read: Terraform reports what is missing
+  const live = /^serviceAccount:service-\d+@serverless-robot-prod\.iam\.gserviceaccount\.com$/;
+  if (bindings.some((b) => b.role === 'roles/run.serviceAgent' && b.members?.some((m) => live.test(m)))) return;
+  console.log('Cloud Run has no live service agent in this project: creating it.');
+  run('gcloud', ['beta', 'services', 'identity', 'create', '--service=run.googleapis.com', `--project=${project}`], { allowFail: true });
+}
+
 const newSigningKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
 
 /** The project that holds only agent identities (S1). Created with the factory project; it runs nothing, so it needs no billing. */
@@ -244,6 +291,7 @@ export function preflight(cfg, { planOnly = false } = {}) {
   if (planOnly) return;
   ensureIdentityProject(cfg);
   run('gcloud', ['services', 'enable', ...REQUIRED_APIS, `--project=${p}`]);
+  ensureCloudRunServiceAgent(p);
   const b = stateBucket(cfg);
   if (!ok('gcloud', ['storage', 'buckets', 'describe', `gs://${b}`, `--project=${p}`])) {
     run('gcloud', ['storage', 'buckets', 'create', `gs://${b}`, `--project=${p}`, `--location=${cfg.gcp.region ?? 'us-central1'}`, '--uniform-bucket-level-access', '--public-access-prevention']);
@@ -301,11 +349,11 @@ export function mirrorImages(cfg) {
   // The platform repo itself is Terraform-owned (google_artifact_registry_repository.platform).
   const region = cfg.gcp.region ?? 'us-central1';
   run('gcloud', ['auth', 'configure-docker', `${region}-docker.pkg.dev`, '--quiet']);
-  for (const n of PLATFORM_IMAGES) {
-    const src = cfg.release?.images?.[n];
-    if (!src) continue;
-    const dst = `${registry(cfg)}/${n.replace(/_/g, '-')}:${cfg.release.version ?? 'mirror'}-${src.slice(-12)}`;
-    run('crane', ['copy', src, dst]);
+  findCredentialHelper();
+  for (const { name, source, digest } of mirrorPlan(cfg)) {
+    const have = run('gcloud', ['artifacts', 'docker', 'images', 'describe', `${registry(cfg)}/${name}@${digest}`, `--project=${cfg.gcp.project_id}`, '--format=value(image_summary.digest)'], { capture: true, allowFail: true });
+    if (have.status === 0 && String(have.stdout).includes(digest)) { console.log(`${name}: already in the registry`); continue; }
+    run('crane', ['copy', source, `${registry(cfg)}/${name}:${cfg.release.version ?? 'mirror'}-${digest.slice(-12)}`]);
   }
 }
 

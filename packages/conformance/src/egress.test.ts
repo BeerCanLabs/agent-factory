@@ -148,9 +148,9 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     assert.match(nats[0], /name\s*=\s*google_compute_subnetwork\.egress\.id/);
     assert.doesNotMatch(nats[0], /google_compute_subnetwork\.(agents|services)\.id/);
   });
-  it('GCP: agents are denied all egress except Private Google Access and gatekeeper-egress', () => {
+  it('GCP: agents and add-ons are denied all egress except Private Google Access and gatekeeper-egress', () => {
     const gcpNet = read('landing-zones/gcp/network.tf');
-    assert.match(gcpNet, /target_tags\s*=\s*\["factory-agent"\]\s*destination_ranges\s*=\s*\["0\.0\.0\.0\/0"\]\s*deny \{ protocol = "all" \}/);
+    assert.match(gcpNet, /target_tags\s*=\s*\["factory-agent", "factory-addon"\]\s*destination_ranges\s*=\s*\["0\.0\.0\.0\/0"\]\s*deny \{ protocol = "all" \}/);
     assert.match(read('landing-zones/gcp/cloud_run.tf'), /subnetwork = google_compute_subnetwork\.agents\.id\s*tags\s*=\s*\["factory-agent"\]/);
   });
   it('GCP: gatekeeper-egress is dual-homed by default (edge VPC NIC), and egress_mode none needs an acknowledgement', () => {

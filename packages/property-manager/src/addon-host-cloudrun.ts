@@ -1,7 +1,9 @@
 /**
  * §6.20 (TSK-517 / TSK-561): the GCP Cloud Run v2 add-on host. Each add-on runs as an internal-only Cloud Run v2
- * service (`INGRESS_TRAFFIC_INTERNAL_ONLY`) in the services subnet with an unprivileged add-on service account,
- * zero Secret Manager access (AS4), and a durable GCS bucket mount for `ADDON_DATA_DIR`.
+ * service (`INGRESS_TRAFFIC_INTERNAL_ONLY`) in the services subnet. AS4: it runs as an account of its own, whose one
+ * grant is its folder of the add-on bucket (`ADDON_DATA_DIR`), and the landing zone's firewall rules for the
+ * `factory-addon` tag let it reach the factory API and nothing else. AS3: only a caller with the invoker role gets
+ * through, so a factory caller names itself (`callHeaders`).
  */
 import { GoogleAuth } from 'google-auth-library';
 import type { AddonHost, AddonHostSpec } from './addon-host.js';
@@ -18,7 +20,6 @@ export type CloudRunAddonServiceDesc = {
 export type CloudRunAddonApi = {
   getService(serviceName: string): Promise<CloudRunAddonServiceDesc | null>;
   upsertService(serviceName: string, body: Record<string, unknown>, exists: boolean): Promise<void>;
-  grantInvoker(serviceName: string, members: string[]): Promise<void>;
   deleteService(serviceName: string): Promise<void>;
   purgePrefix(bucket: string, prefix: string): Promise<void>;
 };
@@ -30,12 +31,13 @@ export type CloudRunAddonHostOptions = {
   region: string;
   /** e.g. `factory-prod` -> service name `factory-prod-addon-<name>`. */
   servicePrefix: string;
-  serviceAccount: string;
+  /** AS4: the add-on's own account, created with access to its own data only. `remove` is called when its data goes. */
+  identities: { ensure(name: string): Promise<string>; remove(name: string): Promise<void> };
   vpcNetwork: string;
   subnet: string;
   dataBucket: string;
-  /** Members granted `roles/run.invoker` (e.g. console and control-plane SAs, or `allUsers` behind INTERNAL_ONLY ingress). */
-  invokers: string[];
+  /** A Google-signed token that names this process to one service address. */
+  identityToken: (audience: string) => Promise<string>;
   cpu?: string;
   memory?: string;
 };
@@ -44,28 +46,29 @@ export function cloudRunAddonServiceName(servicePrefix: string, name: string): s
   return `${servicePrefix}-addon-${name}`;
 }
 
-export function cloudRunAddonServiceBody(opts: CloudRunAddonHostOptions, spec: AddonHostSpec): Record<string, unknown> {
+export function cloudRunAddonServiceBody(opts: CloudRunAddonHostOptions, spec: AddonHostSpec, serviceAccount: string): Record<string, unknown> {
   // Cloud Run reserves PORT and injects it from ports.containerPort.
   const env: Record<string, string> = {
     ...spec.env,
-    ADDON_DATA_DIR: `${ADDON_CLOUDRUN_DATA_MOUNT}/addons/${spec.name}`,
+    ADDON_DATA_DIR: ADDON_CLOUDRUN_DATA_MOUNT,
   };
   delete env.PORT;
   return {
     ingress: 'INGRESS_TRAFFIC_INTERNAL_ONLY',
     labels: { 'factory-addon': spec.name },
     template: {
-      serviceAccount: opts.serviceAccount,
+      serviceAccount,
       executionEnvironment: 'EXECUTION_ENVIRONMENT_GEN2',
       scaling: { minInstanceCount: 1, maxInstanceCount: 1 },
       vpcAccess: {
-        networkInterfaces: [{ network: opts.vpcNetwork, subnetwork: opts.subnet }],
-        egress: 'PRIVATE_RANGES_ONLY',
+        networkInterfaces: [{ network: opts.vpcNetwork, subnetwork: opts.subnet, tags: ['factory-addon'] }],
+        egress: 'ALL_TRAFFIC',
       },
       volumes: [
         {
           name: 'data',
-          gcs: { bucket: opts.dataBucket, readOnly: false },
+          // The add-on's own folder: its account cannot read any other.
+          gcs: { bucket: opts.dataBucket, readOnly: false, mountOptions: [`only-dir=addons/${spec.name}`] },
         },
       ],
       containers: [
@@ -131,23 +134,6 @@ export function gcpCloudRunAddonApi(opts: { projectId: string; region: string; f
       }
     },
 
-    async grantInvoker(serviceName, members) {
-      if (!members.length) return;
-      const resource = `${parent}/services/${encodeURIComponent(serviceName)}`;
-      const res = await req(`https://run.googleapis.com/v2/${resource}:setIamPolicy`, {
-        method: 'POST',
-        body: JSON.stringify({
-          policy: {
-            bindings: [{ role: 'roles/run.invoker', members }],
-          },
-        }),
-      });
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`Cloud Run setIamPolicy(${serviceName}) failed (${res.status}): ${text.slice(0, 300)}`);
-      }
-    },
-
     async deleteService(serviceName) {
       const res = await req(`https://run.googleapis.com/v2/${parent}/services/${encodeURIComponent(serviceName)}`, { method: 'DELETE' });
       if (res.status === 404) return;
@@ -174,6 +160,16 @@ export function gcpCloudRunAddonApi(opts: { projectId: string; region: string; f
   };
 }
 
+/** Asks the metadata server for a token that names this service's account to `audience`. */
+export async function googleIdentityToken(audience: string, fetchFn: typeof fetch = fetch): Promise<string> {
+  const res = await fetchFn(`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(audience)}`, {
+    headers: { 'Metadata-Flavor': 'Google' },
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) throw new Error(`identity token request failed (${res.status})`);
+  return (await res.text()).trim();
+}
+
 export function cloudRunAddonHost(opts: CloudRunAddonHostOptions): AddonHost {
   const addressOf = (name: string) =>
     `https://${cloudRunAddonServiceName(opts.servicePrefix, name)}-${opts.projectNumber}.${opts.region}.run.app`;
@@ -183,8 +179,7 @@ export function cloudRunAddonHost(opts: CloudRunAddonHostOptions): AddonHost {
     async ensure(spec) {
       const serviceName = cloudRunAddonServiceName(opts.servicePrefix, spec.name);
       const existing = await opts.api.getService(serviceName);
-      await opts.api.upsertService(serviceName, cloudRunAddonServiceBody(opts, spec), Boolean(existing));
-      await opts.api.grantInvoker(serviceName, opts.invokers);
+      await opts.api.upsertService(serviceName, cloudRunAddonServiceBody(opts, spec, await opts.identities.ensure(spec.name)), Boolean(existing));
       return { address: addressOf(spec.name) };
     },
     async remove(name) {
@@ -193,6 +188,10 @@ export function cloudRunAddonHost(opts: CloudRunAddonHostOptions): AddonHost {
     async purge(name) {
       await opts.api.deleteService(cloudRunAddonServiceName(opts.servicePrefix, name));
       await opts.api.purgePrefix(opts.dataBucket, `addons/${name}/`);
+      await opts.identities.remove(name);
+    },
+    async callHeaders(url) {
+      return { 'x-serverless-authorization': `Bearer ${await opts.identityToken(new URL(url).origin)}` };
     },
     async status(name) {
       const svc = await opts.api.getService(cloudRunAddonServiceName(opts.servicePrefix, name));

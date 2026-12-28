@@ -25,7 +25,7 @@ import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -549,11 +549,14 @@ const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
           projectNumber: process.env.FACTORY_GCP_PROJECT_NUMBER || '',
           region: process.env.FACTORY_GCP_REGION || 'us-central1',
           servicePrefix: process.env.FACTORY_ADDON_FAMILY || 'factory-prod',
-          serviceAccount: process.env.FACTORY_ADDON_SA || '',
+          identities: {
+            ensure: async (name) => (await import('@beercanlabs/factory-property-manager/gcp/iam')).provisionAddonServiceAccount(name, process.env.FACTORY_ADDON_DATA_BUCKET || ''),
+            remove: async (name) => (await import('@beercanlabs/factory-property-manager/gcp/iam')).deleteAddonServiceAccount(name, process.env.FACTORY_ADDON_DATA_BUCKET || ''),
+          },
+          identityToken: googleIdentityToken,
           vpcNetwork: process.env.FACTORY_GCP_VPC_NETWORK || '',
           subnet: process.env.FACTORY_GCP_SERVICES_SUBNET || '',
           dataBucket: process.env.FACTORY_ADDON_DATA_BUCKET || '',
-          invokers: (process.env.FACTORY_ADDON_INVOKERS || 'allUsers').split(',').map((s) => s.trim()).filter(Boolean),
         }),
       }
     : {}),

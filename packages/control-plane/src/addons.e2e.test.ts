@@ -196,6 +196,21 @@ describe('add-on services through the factory API (§6.20 AS2, TSK-514)', { conc
     assert.equal((await call('PUT', '/api/v1/addons/other', { image: DIGEST })).status, 501);
   });
 
+  it('AS3: the health check sends what the add-on host asks of its callers', async () => {
+    const seen: Array<string | null> = [];
+    const fetchBefore = state.addonFetch;
+    state.addonHost = { ...host, callHeaders: async (url) => ({ 'x-serverless-authorization': `Bearer for ${new URL(url).origin}` }) };
+    state.addonFetch = (async (_url, init) => { seen.push(new Headers(init?.headers).get('x-serverless-authorization')); return new Response('ok'); }) as typeof fetch;
+    try {
+      assert.equal((await call('PUT', '/api/v1/addons/desk', { image: DIGEST })).status, 201);
+      assert.ok(seen.length > 0 && seen.every((h) => /^Bearer for http:\/\/addon-desk:/.test(h ?? '')), String(seen));
+    } finally {
+      state.addonHost = host;
+      state.addonFetch = fetchBefore;
+      await call('DELETE', '/api/v1/addons/desk');
+    }
+  });
+
   function put1InstalledBy(): string {
     return ledger.query().find((e) => e.action === 'ADDON_INSTALLED')!.actor as string;
   }

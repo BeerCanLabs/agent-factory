@@ -204,16 +204,8 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = google_compute_subnetwork.services.id
       }
       env {
-        name  = "FACTORY_ADDON_SA"
-        value = google_service_account.addon.email
-      }
-      env {
         name  = "FACTORY_ADDON_DATA_BUCKET"
         value = google_storage_bucket.addons.name
-      }
-      env {
-        name  = "FACTORY_ADDON_INVOKERS"
-        value = "allUsers"
       }
       env {
         name  = "FACTORY_PUBLIC_BASE_URL"
@@ -628,6 +620,11 @@ resource "google_cloud_run_v2_service" "console" {
       env {
         name  = "FACTORY_CONSOLE_ADDON_UPSTREAM"
         value = "https://${local.name}-addon-{name}-${data.google_project.current.number}.${var.region}.run.app"
+      }
+      env {
+        # AS3: an add-on is open only to callers with the invoker role, so the console names itself to it.
+        name  = "FACTORY_CONSOLE_ADDON_IDENTITY"
+        value = "google"
       }
     }
   }

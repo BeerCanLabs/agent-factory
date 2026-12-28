@@ -173,6 +173,30 @@ describe('S1 run tokens are made by the control plane alone (GAP-321, GAP-524)',
   });
 });
 
+describe('AS4 a Google Cloud add-on is alone with its data and has no way out (GAP-497)', () => {
+  const tagsOf = (name: string) => resource('google_compute_firewall', name).match(/target_tags\s*=\s*\[([^\]]*)\]/)?.[1] ?? '';
+  it('its firewall tag is refused everything but the Google range that carries the factory API', () => {
+    for (const rule of ['agents_deny_all_egress', 'agents_allow_google_apis', 'agents_allow_control_plane']) assert.match(tagsOf(rule), /"factory-addon"/, rule);
+    assert.doesNotMatch(tagsOf('agents_allow_gatekeeper'), /factory-addon/, 'no egress until an admin can grant it (TSK-515)');
+  });
+  it('no account is shared by add-ons, and none is opened to every caller', () => {
+    assert.doesNotMatch(tf, /google_service_account" "addon"|FACTORY_ADDON_SA|FACTORY_ADDON_INVOKERS/);
+    const grants = resources('google_storage_bucket_iam_member').filter((g) => /google_storage_bucket\.addons\b/.test(g.text));
+    assert.deepEqual(grants.map((g) => g.text.match(/google_service_account\.(\w+)/)?.[1]), ['control_plane']);
+    assert.match(resource('google_cloud_run_v2_service', 'console'), /name\s*=\s*"FACTORY_CONSOLE_ADDON_IDENTITY"\s*value\s*=\s*"google"/);
+  });
+});
+
+describe('E1 the egress machine accepts its callers (GAP-498)', () => {
+  it('its own firewall, which refuses by default, is opened for the factory network on the gatekeeper port before anything else', () => {
+    const vm = read('landing-zones/gcp/egress.tf');
+    const open = vm.search(/iptables -I INPUT 1 -p tcp --dport 8081 -s \$\{var\.vpc_supernet\} -j ACCEPT/);
+    assert.ok(open > 0 && open < vm.indexOf('TOKEN=$(curl'));
+    assert.match(vm, /iptables -C INPUT -p tcp --dport 8081/, 'a restart adds no second rule');
+    assert.doesNotMatch(vm, /iptables[^\n]*(0\.0\.0\.0\/0|-P INPUT ACCEPT|-F)/);
+  });
+});
+
 describe('E3 the gatekeeper-egress is given time to write its last rows (GAP-472)', () => {
   it('both landing zones stop the container at least 10 seconds after the drain ends', () => {
     const vm = read('landing-zones/gcp/egress.tf');

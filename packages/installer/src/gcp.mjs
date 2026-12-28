@@ -86,7 +86,11 @@ export function toProviderConfig(rec, { planOnly = false } = {}) {
     // External OIDC is opt-in and needs both values (the control plane refuses to start with only one). A fresh
     // install signs in through the factory's own auth host and the first-run setup code, same as AWS.
     oidc: { issuer: id.oidc_issuer || '', audience: id.oidc_audience || '' },
-    release: { version: rec.release?.version || 'mirror', images },
+    release: {
+      version: rec.release?.version || 'mirror',
+      images,
+      ...(img.shared_runtime_image ? { shared_runtime: { image: img.shared_runtime_image, digest: img.shared_runtime_digest, commit: img.shared_runtime_commit, repo: img.shared_runtime_repo } } : {}),
+    },
     secrets: rec.secrets || {},
     ...gcpTierVars(rec),
     ...gcpTierExtras(rec),

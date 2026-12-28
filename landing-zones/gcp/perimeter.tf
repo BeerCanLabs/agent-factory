@@ -168,7 +168,7 @@ resource "google_compute_firewall" "agents_allow_control_plane" {
   network            = google_compute_network.factory.id
   direction          = "EGRESS"
   priority           = 1000
-  target_tags        = ["factory-agent"]
+  target_tags        = ["factory-agent", "factory-addon"]
   destination_ranges = ["${cidrhost(var.services_cidr, 10)}/32"]
   allow {
     protocol = "tcp"
