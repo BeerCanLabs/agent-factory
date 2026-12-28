@@ -31,6 +31,13 @@ resource "google_project_iam_member" "cp_cloudbuild_editor" {
   member  = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
+# Read run and build logs for the operator API (KPF F3).
+resource "google_project_iam_member" "cp_log_viewer" {
+  project = var.project_id
+  role    = "roles/logging.viewer"
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
 # Agent identities live in a project that holds nothing else (S1). A service account administrator can let itself act as
 # any account it administers, so the control plane holds that right only there, never in the factory project.
 resource "google_project_iam_member" "cp_agent_identity_admin" {
@@ -53,7 +60,7 @@ resource "google_project_iam_member" "run_agent_identity_tokens" {
 }
 
 # Secrets (S1, K5). Creating, writing, reading and granting access are separate rights. A name is the boundary: the
-# egress may read *_API_KEY and *_DISCORD_BOT_TOKEN, so the control plane writes those and neither reads nor grants them.
+# egress may read *_API_KEY, *_API_TOKEN, *_GITHUB_TOKEN and *_DISCORD_BOT_TOKEN, so the control plane writes those and neither reads nor grants them.
 # #939: it can neither write nor read the first-run setup code, and reads only its digest (cp_setup_digest_reader).
 resource "google_project_iam_custom_role" "secret_create" {
   role_id     = replace("${local.name}_secret_create", "-", "_")
@@ -98,7 +105,7 @@ resource "google_project_iam_member" "cp_secret_read" {
   condition {
     title       = "factory-secrets-not-provider-keys"
     description = "Read factory secrets except the keys the egress holds and the setup code (S1)"
-    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && !resource.name.extract('/secrets/{name}/versions/').endsWith('_API_KEY') && !resource.name.extract('/secrets/{name}/versions/').endsWith('_DISCORD_BOT_TOKEN') && !resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}SETUP_CODE')"
+    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && !(resource.name.extract('/secrets/{name}/versions/').endsWith('_API_KEY') || resource.name.extract('/secrets/{name}/versions/').endsWith('_API_TOKEN') || resource.name.extract('/secrets/{name}/versions/').endsWith('_GITHUB_TOKEN') || resource.name.extract('/secrets/{name}/versions/').endsWith('_DISCORD_BOT_TOKEN') || resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}SETUP_CODE'))"
   }
 }
 
@@ -109,7 +116,7 @@ resource "google_project_iam_member" "cp_secret_grant" {
   condition {
     title       = "agent-secrets-only"
     description = "Grant an agent its own secrets, never a platform secret or a key the egress holds (S1)"
-    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !resource.name.endsWith('_API_KEY') && !resource.name.endsWith('_DISCORD_BOT_TOKEN') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}FACTORY_') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}GATEKEEPER_') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE')"
+    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !(resource.name.endsWith('_API_KEY') || resource.name.endsWith('_API_TOKEN') || resource.name.endsWith('_GITHUB_TOKEN') || resource.name.endsWith('_DISCORD_BOT_TOKEN') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}FACTORY_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}GATEKEEPER_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE'))"
   }
 }
 
@@ -165,23 +172,26 @@ resource "google_storage_bucket_iam_member" "cp_config_admin" {
   member = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
-# Skill packages: the control plane stores them; builds read them (SK4). Builds hold no other storage right.
-resource "google_storage_bucket_iam_member" "cp_skill_packages_admin" {
-  bucket = google_storage_bucket.skill_packages.name
-  role   = "roles/storage.objectAdmin"
-  member = "serviceAccount:${google_service_account.control_plane.email}"
+# Skill packages (A4, SK4) are one folder of the config bucket. The control plane writes them (cp_config_admin); builds and the
+# skill checker may read that folder and nothing else in the bucket.
+resource "google_storage_managed_folder" "skill_packages" {
+  bucket        = google_storage_bucket.config.name
+  name          = "skill-packages/"
+  force_destroy = true # deletes the folder's access rules only through Terraform; the bucket itself is protected
 }
 
-resource "google_storage_bucket_iam_member" "cb_source_skill_packages_reader" {
-  bucket = google_storage_bucket.skill_packages.name
-  role   = "roles/storage.objectViewer"
-  member = "serviceAccount:${google_service_account.cb_source.email}"
+resource "google_storage_managed_folder_iam_member" "cb_source_skill_packages_reader" {
+  bucket         = google_storage_bucket.config.name
+  managed_folder = google_storage_managed_folder.skill_packages.name
+  role           = "roles/storage.objectViewer"
+  member         = "serviceAccount:${google_service_account.cb_source.email}"
 }
 
-resource "google_storage_bucket_iam_member" "skill_checker_skill_packages_reader" {
-  bucket = google_storage_bucket.skill_packages.name
-  role   = "roles/storage.objectViewer"
-  member = "serviceAccount:${google_service_account.skill_checker.email}"
+resource "google_storage_managed_folder_iam_member" "skill_checker_skill_packages_reader" {
+  bucket         = google_storage_bucket.config.name
+  managed_folder = google_storage_managed_folder.skill_packages.name
+  role           = "roles/storage.objectViewer"
+  member         = "serviceAccount:${google_service_account.skill_checker.email}"
 }
 
 # Publish Inspector events to Pub/Sub event bus
@@ -281,18 +291,36 @@ resource "google_project_iam_member" "gw_vertex_ai_user" {
   member  = "serviceAccount:${google_service_account.gatekeeper_egress.email}"
 }
 
-# Provider API keys the egress injects. A read is checked on the secret version, so the condition takes the name before /versions/. The name rule is the allowlist: a factory secret ending in
-# _API_KEY. Signing keys, callback keys, and agent secrets do not match (S1).
-# Connection access tokens come from the control plane (K3), not from Secret Manager.
+# Provider API keys/tokens and per-agent GitHub tokens the egress injects. Excludes `---` (Keymaster grant paths such as
+# connections/*, shared/*/subscription/*, users/*), signing keys, setup codes, and platform tokens (S1). A read is checked on
+# the secret version, so the condition takes the name before /versions/.
 resource "google_project_iam_member" "gw_provider_api_keys" {
   project = var.project_id
   role    = "roles/secretmanager.secretAccessor"
   member  = "serviceAccount:${google_service_account.gatekeeper_egress.email}"
   condition {
     title       = "platform-api-keys-only"
-    description = "Egress may read prefixed secrets named *_API_KEY"
-    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}/versions/').endsWith('_API_KEY')"
+    description = "Egress may read prefixed secrets ending in _API_KEY, _API_TOKEN, or _GITHUB_TOKEN (no Keymaster grant paths)"
+    expression  = "resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}') && !(resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}connections---') || resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}shared---') || resource.name.extract('/secrets/{name}/versions/').startsWith('${local.secrets_prefix}users---')) && (resource.name.extract('/secrets/{name}/versions/').endsWith('_API_KEY') || resource.name.extract('/secrets/{name}/versions/').endsWith('_API_TOKEN') || resource.name.extract('/secrets/{name}/versions/').endsWith('_GITHUB_TOKEN'))"
   }
+}
+
+# ---- addon services (§6.20 AS4: zero Secret Manager access; dedicated addons bucket only) ------
+resource "google_service_account" "addon" {
+  account_id   = "${local.name}-addon"
+  display_name = "Factory Add-on Services (unprivileged)"
+}
+
+resource "google_storage_bucket_iam_member" "addon_data_admin" {
+  bucket = google_storage_bucket.addons.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.addon.email}"
+}
+
+resource "google_storage_bucket_iam_member" "cp_addons_admin" {
+  bucket = google_storage_bucket.addons.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
 # The control plane presents this token to the egress for vendor discovery. It never reads provider keys (S1).
@@ -342,6 +370,13 @@ resource "google_secret_manager_secret_iam_member" "dm_discord_token" {
   member    = "serviceAccount:${google_service_account.gatekeeper_ingress.email}"
 }
 
+resource "google_secret_manager_secret_iam_member" "dm_buzz_secret" {
+  count     = var.buzz_invite_code_secret_name != "" ? 1 : 0
+  secret_id = var.buzz_invite_code_secret_name
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.gatekeeper_ingress.email}"
+}
+
 # ---- static agents (one SA each, scoped to own mind prefix) ----------------------------------
 resource "google_service_account" "agent" {
   for_each     = var.agents
@@ -349,16 +384,19 @@ resource "google_service_account" "agent" {
   display_name = "Factory Agent: ${each.key}"
 }
 
-resource "google_storage_bucket_iam_member" "agent_mind_access" {
-  for_each = var.agents
-  bucket   = google_storage_bucket.mind.name
-  role     = "roles/storage.objectAdmin"
-  member   = "serviceAccount:${google_service_account.agent[each.key].email}"
-  condition {
-    title       = "own-mind-prefix-only"
-    description = "Agent can only access its own mind prefix"
-    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.mind.name}/objects/${each.key}/\")"
-  }
+resource "google_storage_managed_folder" "agent_mind" {
+  for_each      = var.agents
+  bucket        = google_storage_bucket.mind.name
+  name          = "${each.key}/"
+  force_destroy = true
+}
+
+resource "google_storage_managed_folder_iam_member" "agent_mind_access" {
+  for_each       = var.agents
+  bucket         = google_storage_bucket.mind.name
+  managed_folder = google_storage_managed_folder.agent_mind[each.key].name
+  role           = "roles/storage.objectAdmin"
+  member         = "serviceAccount:${google_service_account.agent[each.key].email}"
 }
 
 resource "google_secret_manager_secret_iam_member" "agent_secrets" {

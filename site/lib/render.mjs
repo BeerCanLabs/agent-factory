@@ -1,4 +1,4 @@
-// Page templates for the Beer Can Labs site. Most pages are plain HTML; the install explorer loads one module.
+// Page templates for the BeerCanLabs site. Most pages are plain HTML; the install explorer loads one module.
 import { portrait } from './portrait.mjs';
 
 export const REPO_URL = 'https://github.com/BeerCanLabs/agent-factory';
@@ -22,6 +22,9 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
     contracts: () => root + 'contracts/',
     contract: (id) => root + 'contracts/' + id + '/',
     infra: () => root + 'infrastructure/',
+    fleet: () => root + 'fleet/',
+    draft: () => root + 'draft/',
+    intentMap: () => root + 'intent-map/',
     blueprint: (k) => root + 'infrastructure/' + k + '/',
   };
   const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen'];
@@ -44,21 +47,28 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
   function home() {
     const journey = cast.journey;
     const body =
-      '<section class="hero"><div class="eyebrow">Agent Factory</div>' +
+      '<section class="hero" id="agent-factory"><div class="eyebrow">Agent Factory</div>' +
       '<h1>Just build the agent. <em>The factory is already built.</em></h1>' +
       '<p class="lead">Agent Factory is open-source, turnkey hosting for fleets of autonomous agents. You write the agent as a portable cartridge. The factory wakes it, keeps its keys, watches it, meters it and can switch it off, so you never build that part yourself.</p>' +
       '<div class="rule"><a class="btn" href="' + url.build() + '">Build an agent</a><a class="btn alt" href="' + url.staff() + '">Meet the staff</a><a class="btn alt" href="' + url.infra() + '">See the blueprints</a><a class="btn alt" href="' + url.infra() + '">Compare install tiers</a><a class="btn alt" href="' + REPO_URL + '" rel="noopener">View the source</a></div></section>' +
+      '<section class="sec-head" id="products"><div class="eyebrow">Products</div><h2>Four products from BeerCanLabs</h2></section>' +
+      '<div class="bp-cards">' +
+      '<a class="bp" href="#agent-factory"><h2>Agent Factory</h2><p>Open-source, turnkey hosting for fleets of autonomous agents. You write the agent; the factory wakes it, keeps its keys, watches it, meters it and can switch it off.</p></a>' +
+      '<a class="bp" href="' + url.fleet() + '"><h2>BCL Fleet</h2><p>A software delivery fleet that can run on the Agent Factory or on another harness. Its aim is to make sure that what gets built matches the intent.</p></a>' +
+      '<a class="bp" href="' + url.draft() + '"><h2>Draft</h2><p>An architecture-as-code framework. Engineers describe what they want to build to an AI coding assistant, and it drafts architecture specifications from company-approved shared services and reference architectures.</p></a>' +
+      '<a class="bp" href="' + url.intentMap() + '"><h2>Intent Map</h2><p>A portable planning skill that turns a PRD, GitHub issue or rough conversation into an interactive, visual build map before a line of code is written.</p></a>' +
+      '</div>' +
       '<section class="sec-head"><div class="eyebrow">Why it exists</div><h2>Companies need three things to let AI do real work</h2></section>' +
       '<div class="needs"><div><span class="n">1</span><h3>Ease of creation</h3><p>Build an employee in two ways: define a configuration-only agent with a persona, memory archetype and reusable skills on the shared runtime, or push a pinned commit from a cartridge repository when custom code or a custom container is needed. <a href="' + url.build() + '">See how agents are built →</a></p></div>' +
       '<div><span class="n">2</span><h3>Insight into value and cost</h3><p>Every model call is counted, priced and tied to an agent in real time, not on a bill that arrives a day late.</p></div>' +
-      '<div><span class="n">3</span><h3>Protection from risk</h3><p>Agents hold no real secrets. Every outbound call passes the perimeter, and sensitive actions wait for a person.</p></div></div>' +
+      '<div><span class="n">3</span><h3>Protection from risk</h3><p>Agents hold no real secrets. Every outbound call passes the perimeter, and sensitive actions an agent takes wait for a person.</p></div></div>' +
       '<section class="split"><div class="card"><div class="eyebrow">The factory</div><h2>The office building</h2><p>Compute, a locked-down front door, a safe for memory, a model service, a ledger. It looks the same whichever employee works in it, and whichever cloud it stands on.</p></div>' +
       '<div class="card ink"><div class="eyebrow" style="color:var(--panel-2)">The cartridge</div><h2>The employee</h2><p>Persona, instructions, skills, and its own notebook—hosted either as a pure configuration on the shared runtime or as a dedicated container repository. What an agent decides, remembers and says is the employee’s business, never the factory’s.</p></div></section>' +
       '<section class="sec-head"><div class="eyebrow">A day in the life</div><h2>What happens when someone messages a sleeping agent</h2></section>' +
       '<ol class="journey">' + journey.map((x) => '<li><b>' + x[1] + '</b><span class="muted">' + x[2] + '</span><a href="' + url.member(x[0]) + '">' + avatar(x[0]) + '<span>' + esc(byId[x[0]].name) + '</span></a></li>').join('') + '</ol>' +
       '<section class="split"><div class="card"><h3>' + Count + ' staff, one rule</h3><p>Each member owns one job behind a typed contract. A change is either inside one member or on one contract between two. Read each member’s page for its key product flows and the contracts it keeps with the others.</p><a class="btn alt" href="' + url.contracts() + '" style="justify-self:start">All contracts</a></div>' +
       '<div class="card"><h3>Any cloud</h3><p>A blueprint maps each member to the services of one provider. AWS and GCP each have a blueprint. Nothing in the factory requires either.</p><a class="btn alt" href="' + url.infra() + '" style="justify-self:start">Infrastructure</a></div></section>';
-    return { title: 'Beer Can Labs', description: 'Agent Factory is open-source, turnkey hosting for fleets of autonomous agents. Just build the agent; the factory is already built.', body, nav: 'home' };
+    return { title: 'BeerCanLabs', description: 'Agent Factory is open-source, turnkey hosting for fleets of autonomous agents. Just build the agent; the factory is already built.', body, nav: 'home' };
   }
 
   function staff() {
@@ -71,14 +81,14 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
     h += '<section class="dept"><h2>House staff <small>optional agents that ship with the factory</small></h2><p class="muted">' + esc(house.intro) + '</p><div class="grid">' +
       house.members.map((m) => '<a class="person" href="' + url.member(m.id) + '"><div class="pic"><img src="' + root + 'house/' + m.id + '.png" alt="Portrait of the ' + esc(m.name) + '" width="512" height="512"></div><div class="info"><span class="title">' + esc(m.title) + '</span><h3>' + esc(m.name) + '</h3><p>' + esc(m.tag) + '</p></div></a>').join('') +
       '</div></section>';
-    return { title: 'Staff | Beer Can Labs', description: 'The ' + countWord + ' members of the Agent Factory cast, plus the optional house staff.', body: h, nav: 'staff' };
+    return { title: 'Staff | BeerCanLabs', description: 'The ' + countWord + ' members of the Agent Factory cast, plus the optional house staff.', body: h, nav: 'staff' };
   }
 
   function houseMember(m) {
     let h = '<div class="crumbs"><a href="' + url.staff() + '">Staff</a> / ' + esc(m.name) + '</div>' +
       '<section class="profile"><div class="pic"><img src="' + root + 'house/' + m.id + '.png" alt="Portrait of the ' + esc(m.name) + '" width="512" height="512"></div><div class="who"><div class="eyebrow">House staff</div><h1>' + esc(m.name) + '</h1><div><span class="eyebrow" style="color:var(--accent)">' + esc(m.title) + '</span></div><p class="lead">' + esc(m.bio) + '</p></div></section>' +
       '<section class="two"><div class="card"><h3>On the job</h3><ul>' + m.does.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div><div class="card"><h3>Not my job</h3><ul>' + m.dont.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div></section>';
-    return { title: m.name + ' | Beer Can Labs', description: m.title + '. ' + m.tag, body: h, nav: 'staff' };
+    return { title: m.name + ' | BeerCanLabs', description: m.title + '. ' + m.tag, body: h, nav: 'staff' };
   }
 
   function member(m) {
@@ -100,7 +110,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
     const kept = contracts.filter((c) => c.from === m.id);
     h += '<section class="dept"><h2>Contracts ' + esc(m.name) + ' keeps <small>' + kept.length + ' offered</small></h2>' +
       (kept.length ? '<ul class="list">' + kept.map((c) => '<li><a href="' + url.contract(c.id) + '">' + esc(c.name) + '</a><span class="muted">used by ' + uniq(c.to).map((x) => esc(byId[x].name)).join(', ') + '</span></li>').join('') + '</ul>' : '<p class="muted">None offered separately.</p>') + '</section>';
-    return { title: m.name + ' | Beer Can Labs', description: m.title + '. ' + m.tag, body: h, nav: 'staff' };
+    return { title: m.name + ' | BeerCanLabs', description: m.title + '. ' + m.tag, body: h, nav: 'staff' };
   }
 
   function contract(c) {
@@ -111,13 +121,13 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<section class="dept"><h2>Signature</h2><pre class="sig">' + esc(c.sig) + '</pre><p><a href="' + BLOB + c.src + '" rel="noopener" class="mono">' + esc(c.src) + ' ↗</a></p></section>' +
       '<section class="dept"><h2>Rules</h2><ul class="list">' + c.rules.map((r) => '<li>' + esc(r) + '</li>').join('') + '</ul></section>' +
       '<section class="dept"><h2>Where it appears</h2><ul class="list">' + usedIn(c.id).map((x) => '<li><a href="' + url.member(x.m.id, x.f.id) + '">' + esc(x.f.name) + '</a><span class="muted">' + esc(x.m.name) + '</span></li>').join('') + '</ul></section>';
-    return { title: c.name + ' | Contracts | Beer Can Labs', description: c.what, body: h, nav: 'staff' };
+    return { title: c.name + ' | Contracts | BeerCanLabs', description: c.what, body: h, nav: 'staff' };
   }
 
   function contractIndex() {
     const body = '<section class="sec-head"><div class="eyebrow">Contracts</div><h1>Who talks to whom</h1><p class="lead">Members talk to each other only through typed contracts wired into real call sites. No member reads another’s files or tables.</p></section><div class="ctab">' +
       contracts.map((c) => '<div class="crow"><div><a class="mono" href="' + url.contract(c.id) + '"><b>' + esc(c.name) + '</b></a><div class="muted" style="font-size:.85rem">' + esc(c.src) + '</div></div><div><a href="' + url.member(c.from) + '"><b>' + esc(byId[c.from].name) + '</b></a> → ' + uniq(c.to).map((x) => '<a href="' + url.member(x) + '">' + esc(byId[x].name) + '</a>').join(', ') + '</div><div class="muted">' + esc(c.what) + '</div></div>').join('') + '</div>';
-    return { title: 'Contracts | Beer Can Labs', description: 'Every typed contract between Agent Factory cast members.', body, nav: 'staff' };
+    return { title: 'Contracts | BeerCanLabs', description: 'Every typed contract between Agent Factory cast members.', body, nav: 'staff' };
   }
 
   function infra() {
@@ -143,7 +153,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '</div>' +
       '<section class="sec-head"><div class="eyebrow">Blueprints</div><h2>What serves each cast member</h2><p class="lead">A blueprint maps each member of the cast to the services of one cloud provider. Each provider is its own blueprint. The factory does not depend on any of them.</p></section><div class="bp-cards">' +
       Object.entries(blueprints).map(([k, b]) => '<a class="bp ' + k + '" href="' + url.blueprint(k) + '"><span class="mark">' + esc(b.mark) + '</span><h2>' + esc(b.pattern) + '</h2><p>' + esc(b.blurb) + '</p></a>').join('') + '</div>';
-    return { title: 'Infrastructure | Beer Can Labs', description: 'Logical Agent Factory architecture on AWS and Google Cloud, with Starter, Standard, and Enterprise tiers and monthly infrastructure estimates.', body, nav: 'infra', script: root + 'install-tiers.js', wide: true };
+    return { title: 'Infrastructure | BeerCanLabs', description: 'Logical Agent Factory architecture on AWS and Google Cloud, with Starter, Standard, and Enterprise tiers and monthly infrastructure estimates.', body, nav: 'infra', script: root + 'install-tiers.js', wide: true };
   }
 
   function blueprint(k) {
@@ -151,7 +161,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
     const body = '<div class="crumbs"><a href="' + url.infra() + '">Infrastructure</a> / ' + esc(b.name) + '</div><section class="sec-head"><div class="eyebrow">Blueprint</div><h1>' + esc(b.name) + ': ' + esc(b.pattern) + '</h1><p class="lead">' + esc(b.blurb) + '</p></section>' +
       '<div class="tablewrap"><table><thead><tr><th>Cast member</th><th>What serves it on ' + esc(b.name) + '</th></tr></thead><tbody>' + b.rows.map((r) =>
         '<tr><td class="member"><a href="' + url.member(r[0]) + '">' + avatar(r[0]) + esc(byId[r[0]].name) + '</a></td><td><span class="svc">' + esc(r[1]) + '</span></td></tr>').join('') + '</tbody></table></div>';
-    return { title: b.name + ' blueprint | Beer Can Labs', description: b.blurb, body, nav: 'infra' };
+    return { title: b.name + ' blueprint | BeerCanLabs', description: b.blurb, body, nav: 'infra' };
   }
 
 
@@ -206,7 +216,77 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<h2>Read the full specifications</h2>' +
       '<p class="lead">Explore the step-by-step guides for creating configuration agents, packaging reusable skills, and authoring custom cartridges.</p>' +
       '<div class="rule"><a class="btn" href="' + BLOB + 'docs/CREATING_AGENTS.md" rel="noopener">Creating Agents Guide ↗</a><a class="btn alt" href="' + BLOB + 'docs/SKILLS.md" rel="noopener">Skills Guide ↗</a><a class="btn alt" href="' + BLOB + 'docs/CARTRIDGE_DEVELOPER_GUIDE.md" rel="noopener">Cartridge Developer Guide ↗</a></div></section>';
-    return { title: 'Build an Agent | Beer Can Labs', description: 'Two ways to build an autonomous agent on Agent Factory: configuration-only agents on the shared runtime, or repository cartridges in their own container.', body, nav: 'build' };
+    return { title: 'Build an Agent | BeerCanLabs', description: 'Two ways to build an autonomous agent on Agent Factory: configuration-only agents on the shared runtime, or repository cartridges in their own container.', body, nav: 'build' };
+  }
+
+  function fleet() {
+    const body =
+      '<section class="sec-head"><div class="eyebrow">BCL Fleet</div><h1>Built to match the intent</h1>' +
+      '<p class="lead">The BCL Fleet is the BeerCanLabs software delivery fleet. It is split into swappable layers, so the same fleet can run on the Agent Factory or on another harness, such as Claude Desktop, a CI runner or another company’s agent platform. Its aim is to make sure that what gets built matches the intent. It doesn\'t hold work back from reaching a runtime environment.</p></section>' +
+      '<section class="split">' +
+      '<div class="card"><div class="eyebrow">How it works</div><h2>From a Ready story to Done</h2>' +
+      '<ul>' +
+      '<li><b>Plan:</b> Archie breaks a PRD into epics and stories and writes the epic map. A person on the product team approves the map before its stories are Ready.</li>' +
+      '<li><b>Build:</b> Cody implements one Ready story per pull request.</li>' +
+      '<li><b>Review:</b> Rev runs the quality gate on the pull request.</li>' +
+      '<li><b>Test:</b> Tessa runs the story’s acceptance criteria on the pull request head.</li>' +
+      '<li><b>Merge and deploy:</b> Flo merges on green CI and a clean review, and Thanos deploys to the first runtime environment.</li>' +
+      '</ul></div>' +
+      '<div class="card ink"><div class="eyebrow" style="color:var(--panel-2)">Merge and deploy</div><h2>The fleet checks. The company ships.</h2>' +
+      '<ul>' +
+      '<li><b>Merge:</b> The fleet merges on its own gate, green CI and a clean review on the current head.</li>' +
+      '<li><b>Deploy:</b> When a product deploys, the fleet deploys only to the product’s first runtime environment. It does not deploy on to production.</li>' +
+      '<li><b>No human gate from the fleet.</b> The fleet never pauses a merge or a deploy to wait for human approval. A deploy to the first runtime environment can be undone, and a company that wants a person to approve the next step puts that gate in its own CD pipeline.</li>' +
+      '<li><b>The company’s responsibility:</b> Whether a person signs off before code moves further, and how work moves beyond the first runtime environment, is the adopting company’s decision, set in its branch protection and its runtime CD pipeline. Companies must be intentional about both.</li>' +
+      '</ul></div></section>' +
+      '<section class="hero" style="margin-top:2rem"><div class="eyebrow">Open source</div>' +
+      '<h2>Read the fleet’s process</h2>' +
+      '<p class="lead">The roles, workflows and rules are plain Markdown in the repository.</p>' +
+      '<div class="rule"><a class="btn" href="https://github.com/BeerCanLabs/bcl-fleet" rel="noopener">BCL Fleet on GitHub</a><a class="btn alt" href="' + url.home() + '#products">All products</a></div></section>';
+    return { title: 'BCL Fleet | BeerCanLabs', description: 'The BCL Fleet is a software delivery fleet. Its aim is to make sure that what gets built matches the intent.', body, nav: '' };
+  }
+
+  function draft() {
+    const body =
+      '<section class="sec-head"><div class="eyebrow">Draft</div><h1>Architecture specifications from approved building blocks</h1>' +
+      '<p class="lead">Draft, the Deployable Reference Architecture Framework Toolkit (DRAFT), is an architecture-as-code framework. Product engineers describe what they want to build to an AI coding assistant, and the assistant drafts standard, compliant architecture specifications called Software Deployment Patterns.</p></section>' +
+      '<section class="split">' +
+      '<div class="card"><div class="eyebrow">How it works</div><h2>Only approved services and patterns</h2>' +
+      '<p>Specifications are assembled only from company-approved shared services and reference architectures.</p>' +
+      '<ul>' +
+      '<li><b>The AI drafts the intent:</b> the assistant writes the pattern manifest, <code>.draft/sdp.yaml</code>.</li>' +
+      '<li><b>The Composition Engine builds the code:</b> it composes deterministic, audited infrastructure code from pre-approved, versioned platform modules. The AI never generates free-form infrastructure code directly.</li>' +
+      '<li><b>Repo-first:</b> product teams keep their pattern manifests in their own application repositories, and merges sync them to the company’s central drafting-table catalog.</li>' +
+      '</ul></div>' +
+      '<div class="card ink"><div class="eyebrow" style="color:var(--panel-2)">Draftsman</div><h2>Pair with an AI assistant</h2>' +
+      '<p>Engineers pair with AI coding assistants such as Cursor, Claude Code and Copilot using the Draftsman skills, which any agent or harness can load. The <code>/draft</code> command starts or resumes a Draftsman session, reviews a pull request, or checks for framework updates.</p></div></section>' +
+      '<section class="hero" style="margin-top:2rem"><div class="eyebrow">Open source</div>' +
+      '<h2>Start with Draft</h2>' +
+      '<p class="lead">The repository README has a prompt that starts a Draftsman session in your AI tool.</p>' +
+      '<div class="rule"><a class="btn" href="https://github.com/getdraft/draftsman" rel="noopener">Draft on GitHub</a><a class="btn alt" href="' + url.home() + '#products">All products</a></div></section>';
+    return { title: 'Draft | BeerCanLabs', description: 'Draft is an architecture-as-code framework that drafts architecture specifications from company-approved shared services and reference architectures.', body, nav: '' };
+  }
+
+  function intentMap() {
+    const body =
+      '<section class="sec-head"><div class="eyebrow">Intent Map</div><h1>Intent made visible.</h1>' +
+      '<p class="lead">Intent Map turns any PRD, GitHub issue or rough conversation into an interactive, visual build map. The map breaks the work into demonstrable chunks called demos and dependency chains called slices, before a single line of code gets written. It is a portable, zero-dependency skill for Claude, Cursor, Gemini and Grok.</p></section>' +
+      '<section class="split">' +
+      '<div class="card"><div class="eyebrow">Why it exists</div><h2>Make the intent visible first</h2>' +
+      '<p>Guardrails tell an agent what not to do. They don’t show either of you what you’re actually trying to build. Intent Map makes the intent visible first, aligns on observable outcomes, and then lets agents build.</p>' +
+      '<ul>' +
+      '<li><b>Demos, not tickets:</b> every card describes completed work that can be demonstrated as done, with a value statement, walkthrough, sample output and pass/fail criteria.</li>' +
+      '<li><b>Parallel slices:</b> work splits into independent dependency chains, so multiple agents can build at the same time.</li>' +
+      '<li><b>Merge points:</b> see exactly where slices converge and which earlier demos each one waits on.</li>' +
+      '</ul></div>' +
+      '<div class="card ink"><div class="eyebrow" style="color:var(--panel-2)">The agent owns the breakdown</div><h2>One format, whichever agent draws it</h2>' +
+      '<p>Any agent that picks up the skill is responsible for generating the work breakdown itself. The skill tells it how to document that breakdown in a structured data contract, so it renders consistently whichever agent produced it. A local command-line tool, written in the Python standard library only, validates the map and renders it as interactive HTML or static SVG.</p>' +
+      '<p>It works for a single cohesive outcome (an Epic Map) or a multi-epic effort (an Initiative Map).</p></div></section>' +
+      '<section class="hero" style="margin-top:2rem"><div class="eyebrow">Open source</div>' +
+      '<h2>Try Intent Map</h2>' +
+      '<p class="lead">Install the skill and ask your agent to turn a PRD into a validated Intent Map.</p>' +
+      '<div class="rule"><a class="btn" href="https://github.com/BeerCanLabs/intent-map" rel="noopener">Intent Map on GitHub</a><a class="btn alt" href="' + url.home() + '#products">All products</a></div></section>';
+    return { title: 'Intent Map | BeerCanLabs', description: 'Intent Map is a portable planning skill that turns a PRD, GitHub issue or rough conversation into an interactive, visual build map.', body, nav: '' };
   }
 
   function adopt() {
@@ -249,11 +329,11 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<h2>Ready to explore the factory?</h2>' +
       '<p class="lead">Review the cast of factory services or inspect the full open-source codebase.</p>' +
       '<div class="rule"><a class="btn" href="' + url.staff() + '">Meet the staff</a><a class="btn alt" href="' + url.infra() + '">Cloud blueprints</a><a class="btn alt" href="' + REPO_URL + '" rel="noopener">GitHub repository</a></div></section>';
-    return { title: 'For Non-Profits | Beer Can Labs', description: 'Open-source, royalty-free agent hosting for non-profits with low IT skills and strict budget controls.', body, nav: 'adopt' };
+    return { title: 'For Non-Profits | BeerCanLabs', description: 'Open-source, royalty-free agent hosting for non-profits with low IT skills and strict budget controls.', body, nav: 'adopt' };
   }
 
   function notFound() {
-    return { title: 'Not found | Beer Can Labs', description: 'That page does not exist.', nav: '', body: '<section class="hero"><div class="eyebrow">404</div><h1>That page is not here.</h1><p class="lead">It may have moved. Start from the home page, the staff or the blueprints.</p><div class="rule"><a class="btn" href="' + url.home() + '">Home</a><a class="btn alt" href="' + url.staff() + '">Staff</a></div></section>' };
+    return { title: 'Not found | BeerCanLabs', description: 'That page does not exist.', nav: '', body: '<section class="hero"><div class="eyebrow">404</div><h1>That page is not here.</h1><p class="lead">It may have moved. Start from the home page, the staff or the blueprints.</p><div class="rule"><a class="btn" href="' + url.home() + '">Home</a><a class="btn alt" href="' + url.staff() + '">Staff</a></div></section>' };
   }
 
   /* ---------- shell ---------- */
@@ -266,18 +346,18 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<link rel="canonical" href="' + esc(canonical) + '"><meta property="og:title" content="' + esc(page.title) + '"><meta property="og:description" content="' + esc(page.description) + '"><meta property="og:type" content="website"><meta property="og:url" content="' + esc(canonical) + '">' +
       '<meta name="color-scheme" content="light dark"><link rel="icon" href="' + root + 'favicon.svg" type="image/svg+xml">' +
       '<link rel="stylesheet" href="' + root + 'styles.css"></head><body>' +
-      '<div class="top"><div class="wrap"><a class="brand" href="' + url.home() + '" aria-label="Beer Can Labs home"><svg viewBox="0 0 26 34" aria-hidden="true"><rect x="2" y="4" width="22" height="27" rx="3" fill="var(--accent)"/><rect x="2" y="1" width="22" height="4" rx="1.5" fill="var(--ink)"/><rect x="2" y="30" width="22" height="3" rx="1.5" fill="var(--ink)"/><rect x="6" y="12" width="14" height="9" fill="var(--bg)"/><path d="M9 17h8M13 14v6" stroke="var(--ink)" stroke-width="1.6"/></svg>Beer Can Labs</a>' +
+      '<div class="top"><div class="wrap"><a class="brand" href="' + url.home() + '" aria-label="BeerCanLabs home"><svg viewBox="0 0 26 34" aria-hidden="true"><rect x="2" y="4" width="22" height="27" rx="3" fill="var(--accent)"/><rect x="2" y="1" width="22" height="4" rx="1.5" fill="var(--ink)"/><rect x="2" y="30" width="22" height="3" rx="1.5" fill="var(--ink)"/><rect x="6" y="12" width="14" height="9" fill="var(--bg)"/><path d="M9 17h8M13 14v6" stroke="var(--ink)" stroke-width="1.6"/></svg>BeerCanLabs</a>' +
       '<nav aria-label="Main">' + NAV.map((n) => '<a href="' + n[2] + '"' + (n[0] === page.nav ? ' aria-current="page"' : '') + '>' + n[1] + '</a>').join('') + '</nav></div></div>' +
       '<div class="wrap' + (page.wide ? ' wide' : '') + '"><main id="app">' + page.body + '</main></div>' +
-      '<footer><div class="wrap"><div><b>Beer Can Labs</b> · <a href="' + REPO_URL + '" rel="noopener">BeerCanLabs/agent-factory</a>' + '</div>' +
-      '<div>This site documents the intent of the Agent Factory design.</div></div></footer>' +
+      '<footer><div class="wrap"><div><b>BeerCanLabs</b> · <a href="' + REPO_URL + '" rel="noopener">BeerCanLabs/agent-factory</a>' + '</div>' +
+      '<div>This site documents the intent of BeerCanLabs products.</div></div></footer>' +
       (page.script ? '<script type="module" src="' + page.script + '"></script>' : '') +
       '</body></html>\n';
   }
 
   /** Every page of the site: [path, page]. */
   function pages() {
-    const out = [['/', home()], ['/build/', build()], ['/staff/', staff()], ['/adopt/', adopt()], ['/contracts/', contractIndex()], ['/infrastructure/', infra()]];
+    const out = [['/', home()], ['/build/', build()], ['/staff/', staff()], ['/adopt/', adopt()], ['/fleet/', fleet()], ['/draft/', draft()], ['/intent-map/', intentMap()], ['/contracts/', contractIndex()], ['/infrastructure/', infra()]];
     for (const m of members) out.push(['/staff/' + m.id + '/', member(m)]);
     for (const m of house.members) out.push(['/staff/' + m.id + '/', houseMember(m)]);
     for (const c of contracts) out.push(['/contracts/' + c.id + '/', contract(c)]);

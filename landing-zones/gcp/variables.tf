@@ -19,6 +19,24 @@ variable "control_plane_image" {
   default     = ""
 }
 
+variable "control_plane_cpu" {
+  type        = string
+  description = "CPU limit for the control-plane Cloud Run service."
+  default     = "2000m"
+}
+
+variable "control_plane_memory" {
+  type        = string
+  description = "Memory limit for the control-plane Cloud Run service."
+  default     = "4Gi"
+}
+
+variable "control_plane_max_old_space_mb" {
+  type        = number
+  description = "Node.js V8 --max-old-space-size heap limit (MiB) for the control-plane process."
+  default     = 3072
+}
+
 variable "gatekeeper_egress_image" {
   type    = string
   default = ""
@@ -409,3 +427,63 @@ variable "gatekeeper_private_hosts" {
     error_message = "gatekeeper_private_hosts takes host names, optionally with a port: no IP address, wildcard or metadata name."
   }
 }
+variable "shared_runtime_image" {
+  description = "Shared agent runtime container image URI pinned for configuration-hosted agents (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "shared_runtime_commit" {
+  description = "Full 40-character commit SHA corresponding to shared_runtime_image (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "shared_runtime_repo" {
+  description = "Git repository URL corresponding to shared_runtime_image (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "repository_agent_ids" {
+  description = "Comma-separated agent IDs allowed to be admitted from a git repository (CF6)."
+  type        = string
+  default     = ""
+}
+
+variable "console_extra_hostnames" {
+  description = "Additional hostnames routed to the console Cloud Run service (e.g. a legacy dashboard alias)."
+  type        = list(string)
+  default     = []
+}
+
+variable "extra_service_hostnames" {
+  description = "Map of additional front-door hostnames to existing Cloud Run v2 service names in var.region behind Cloud Armor."
+  type        = map(string)
+  default     = {}
+}
+
+variable "buzz_relay_url" {
+  description = "Optional Buzz Tier 2 relay WebSocket URL (ws:// or wss://) for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_groups" {
+  description = "Optional comma-separated NIP-29 group IDs for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_max_a2a_hops" {
+  description = "Maximum agent-to-agent reply hops for Buzz group chat."
+  type        = number
+  default     = 6
+}
+
+variable "buzz_invite_code_secret_name" {
+  description = "Optional Secret Manager secret name holding BUZZ_INVITE_CODE for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cloudRunRuntime, parseJobMap, type CloudRunExecutionDesc } from './runtime-cloudrun.js';
 import { admissionFailure, buildAgentImage, type GcpBuild } from './gcp/cloudbuild.js';
 import { agentEnvironment, registerAgentJob, resolveGcpSecretId } from './gcp/cloudrun.js';
-import { provisionAgentServiceAccount } from './gcp/iam.js';
+import { deleteAgentServiceAccount, provisionAgentServiceAccount } from './gcp/iam.js';
 import { AdmissionRefusedError, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type AdmissionRefusal } from './runtime.js';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
@@ -231,7 +231,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     assert.equal(discordSecret?.valueSource?.secretKeyRef?.secret, 'factory-prod-DISCORD_BOT_TOKEN');
   });
 
-  it('provisions agent SA with idempotent GCS condition binding and S1 secret filtering', async () => {
+  it('provisions agent SA with idempotent GCS Managed Folder IAM binding and S1 secret filtering', async () => {
     process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
     process.env.FACTORY_MIND_BUCKET = 'factory-prod-mind-bcl-factory';
     process.env.FACTORY_SECRETS_GCP_PREFIX = 'factory-prod-';
@@ -242,14 +242,18 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
       client: {
         async request(req) {
           requests.push(req);
-          if (req.url.includes('/iam?') && req.method === 'GET') {
+          if (req.url.endsWith('/managedFolders') && req.method === 'POST') {
+            const err = new Error('exists') as Error & { code?: number };
+            err.code = 409;
+            throw err;
+          }
+          if (req.url.includes('/managedFolders/donna%2F/iam') && req.method === 'GET') {
             return {
               data: {
                 bindings: [
                   {
                     role: 'roles/storage.objectAdmin',
                     members: ['serviceAccount:factory-agent-donna@bcl-factory.iam.gserviceaccount.com'],
-                    condition: { title: 'own-mind-prefix-donna' },
                   },
                 ],
               },
@@ -263,8 +267,10 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
       },
     });
     assert.equal(saEmail, 'factory-agent-donna@bcl-factory.iam.gserviceaccount.com');
-    const iamPut = requests.find((r) => r.url.endsWith('/iam') && r.method === 'PUT');
-    assert.equal(iamPut?.data.bindings.length, 1, 'idempotent condition binding on redeploy');
+    assert.ok(requests.some((r) => r.url.endsWith('/managedFolders') && r.method === 'POST' && (r.data as any)?.name === 'donna/'));
+    const mfGet = requests.find((r) => r.url.includes('/managedFolders/donna%2F/iam') && r.method === 'GET');
+    assert.ok(mfGet, 'reads managed folder IAM policy');
+    assert.equal(requests.some((r) => r.url.includes('/managedFolders/donna%2F/iam') && r.method === 'PUT'), false, 'idempotent when already bound');
     const secretPost = requests.filter((r) => r.url.endsWith(':setIamPolicy'));
     assert.equal(secretPost.length, 1);
     assert.ok(secretPost[0].url.includes('secrets/factory-prod-DISCORD_BOT_TOKEN'));
@@ -278,7 +284,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
       policies,
       async request({ url, method, data }: { url: string; method: string; data?: any }) {
         const u = new URL(url);
-        const key = u.pathname.match(/\/b\/([^/]+)\/iam$/)?.[1] ?? u.pathname.match(/\/secrets\/([^:]+):/)?.[1];
+        const key = u.pathname.match(/\/managedFolders\/([^/]+)%2F\/iam$/)?.[1] ?? u.pathname.match(/\/b\/([^/]+)\/iam$/)?.[1] ?? u.pathname.match(/\/secrets\/([^:]+):/)?.[1];
         if (!key) return { data: {} };
         const now = (policies[key] ??= { version: 1, etag: 'e0', bindings: [] });
         if (method === 'GET') {
@@ -301,30 +307,37 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     Object.assign(process.env, { FACTORY_GCP_PROJECT: 'bcl-factory', FACTORY_MIND_BUCKET: 'mind', FACTORY_SECRETS_GCP_PREFIX: 'factory-prod-' });
   }
 
-  it('§6.6 every deploy after the first keeps the other agents\' own-memory bindings', async () => {
+  const ownMemory = (id: string) => ({ role: 'roles/storage.objectAdmin', members: [account(id)] });
+
+  it('§6.6 each agent is given its own memory folder, once, and the bucket\'s own policy is left alone', async () => {
     policyEnv();
     const admin = { role: 'roles/storage.admin', members: ['serviceAccount:cp@bcl-factory.iam.gserviceaccount.com'] };
     const client = policyServer({ mind: { version: 1, etag: 'e0', bindings: [admin] } });
     for (const id of ['donna', 'echo', 'donna']) await provisionAgentServiceAccount(id, [], { client });
-    const { bindings } = client.policies.mind;
-    assert.deepEqual(bindings[0], admin);
-    assert.deepEqual(
-      bindings.slice(1).map((b: any) => [b.members, b.condition.expression]).sort(),
-      ['donna', 'echo'].map((id) => [[account(id)], `resource.name.startsWith("projects/_/buckets/mind/objects/${id}/")`]),
-    );
+    assert.deepEqual(Object.fromEntries(Object.entries(client.policies).map(([k, p]) => [k, p.bindings])), { mind: [admin], donna: [ownMemory('donna')], echo: [ownMemory('echo')] });
+    await provisionAgentServiceAccount('vern', [], { client, memoryPrefix: 'office/vern' });
+    assert.deepEqual(client.policies['office%2Fvern'].bindings, [ownMemory('vern')]);
   });
 
-  it('§6.6 a policy changed by another deploy is read again, never overwritten', async () => {
+  it('§6.6 a policy changed by someone else is read again, never overwritten', async () => {
     policyEnv();
     let raced = false;
-    const other = { role: 'roles/storage.objectAdmin', members: [account('echo')], condition: { title: 'own-mind-prefix-echo', expression: 'x' } };
+    const other = { role: 'roles/storage.objectViewer', members: ['user:auditor@example.com'], condition: { title: 'until-friday', expression: 'x' } };
     const client = policyServer({}, (key) => {
       if (raced) return;
       raced = true;
       client.policies[key] = { version: 3, etag: 'e7', bindings: [other] };
     });
     await provisionAgentServiceAccount('donna', [], { client });
-    assert.deepEqual(client.policies.mind.bindings.map((b: any) => b.condition.title), ['own-mind-prefix-echo', 'own-mind-prefix-donna']);
+    assert.deepEqual(client.policies.donna.bindings, [other, ownMemory('donna')]);
+  });
+
+  it('§6.6 removing an agent takes its grants and no one else\'s, from its folder and from the bucket', async () => {
+    policyEnv();
+    const old = (id: string) => ({ ...ownMemory(id), condition: { title: `own-mind-prefix-${id}`, expression: 'x' } });
+    const client = policyServer({ mind: { version: 3, etag: 'e0', bindings: [old('donna'), old('echo')] }, donna: { version: 1, etag: 'e0', bindings: [ownMemory('donna')] } });
+    assert.deepEqual(await deleteAgentServiceAccount('donna', { client }), ['factory-agent-donna@bcl-factory.iam.gserviceaccount.com']);
+    assert.deepEqual([client.policies.mind.bindings, client.policies.donna.bindings], [[old('echo')], []]);
   });
 
   it('§6.6 a policy that never settles fails the deploy after a few tries', async () => {

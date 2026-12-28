@@ -48,13 +48,18 @@ describe('S1 the Google Cloud builder reads only skill packages (GAP-490)', () =
     for (const b of resources('google_project_iam_member').filter(isBuilder)) assert.doesNotMatch(roleOf(b.text), /storage/, b.name);
   });
   it('the builder and the skill checker may only read skill packages, and reach no bucket that holds factory or agent data', () => {
-    const grants = resources('google_storage_bucket_iam_member').filter(isBuilder);
-    const packages = grants.filter((g) => /bucket\s*=\s*google_storage_bucket\.skill_packages\.name/.test(g.text));
-    assert.equal(packages.length, 2);
+    const folder = resource('google_storage_managed_folder', 'skill_packages');
+    assert.match(folder, /bucket\s*=\s*google_storage_bucket\.config\.name/);
+    const packages = resources('google_storage_managed_folder_iam_member').filter(isBuilder);
     assert.deepEqual(packages.map((g) => g.text.match(/google_service_account\.(\w+)/)?.[1]).sort(), ['cb_source', 'skill_checker']);
-    for (const g of packages) assert.equal(roleOf(g.text), 'roles/storage.objectViewer');
-    for (const g of grants) assert.doesNotMatch(g.text, /google_storage_bucket\.(mind|ledger_worm|state|config)\b/, g.name);
-    assert.match(tf, /name\s*=\s*"FACTORY_SKILL_PACKAGES_URI"\s*value\s*=\s*"gs:\/\/\$\{google_storage_bucket\.skill_packages\.name\}\/"/);
+    for (const g of packages) {
+      assert.equal(roleOf(g.text), 'roles/storage.objectViewer');
+      assert.match(g.text, /managed_folder\s*=\s*google_storage_managed_folder\.skill_packages\.name/);
+    }
+    for (const g of resources('google_storage_bucket_iam_member').filter(isBuilder)) assert.doesNotMatch(g.text, /google_storage_bucket\.(mind|ledger_worm|state|config|addons)\b/, g.name);
+    // The folder the control plane writes packages to is the one the builders may read.
+    const name = folder.match(/name\s*=\s*"([^"]+)\/"/)?.[1];
+    assert.deepEqual([...tf.matchAll(/name\s*=\s*"FACTORY_SKILL_PACKAGES_URI"\s*value\s*=\s*"([^"]+)"/g)].map((m) => m[1]), [`gcs://\${google_storage_bucket.config.name}/${name}`]);
   });
 });
 
@@ -102,7 +107,7 @@ describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-4
     const write = resource('google_project_iam_member', 'cp_secret_write');
     const readIt = resource('google_project_iam_member', 'cp_secret_read');
     const grant = resource('google_project_iam_member', 'cp_secret_grant');
-    for (const id of ['OPENAI_API_KEY', 'ada_DISCORD_BOT_TOKEN']) {
+    for (const id of ['OPENAI_API_KEY', 'JIRA_API_TOKEN', 'ada_GITHUB_TOKEN', 'ada_DISCORD_BOT_TOKEN']) {
       assert.ok(allows(write, ...secret(PREFIX + id)), `writes ${id}`);
       assert.ok(!allows(readIt, ...version(PREFIX + id)) && !allows(readIt, ...secret(PREFIX + id)), `does not read ${id}`);
       assert.ok(!allows(grant, ...secret(PREFIX + id)), `does not grant ${id}`);
@@ -124,7 +129,8 @@ describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-4
   it('the gatekeeper-egress conditions match the version of a key it reads', () => {
     const keys = resource('google_project_iam_member', 'gw_provider_api_keys');
     const bots = resource('google_project_iam_member', 'gw_discord_bot_tokens');
-    assert.ok(allows(keys, ...version(`${PREFIX}OPENAI_API_KEY`)));
+    for (const id of ['OPENAI_API_KEY', 'JIRA_API_TOKEN', 'ada_GITHUB_TOKEN']) assert.ok(allows(keys, ...version(PREFIX + id)), id);
+    for (const id of ['connections---x_API_KEY', 'shared---x_API_TOKEN', 'users---x_GITHUB_TOKEN']) assert.ok(!allows(keys, ...version(PREFIX + id)), id);
     assert.ok(allows(bots, ...version(`${PREFIX}ada_DISCORD_BOT_TOKEN`)));
     for (const b of [keys, bots]) for (const id of ['FACTORY_TOKEN', 'ada_WEBHOOK_SECRET']) assert.ok(!allows(b, ...version(PREFIX + id)), id);
   });

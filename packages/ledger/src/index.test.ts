@@ -549,6 +549,73 @@ describe('GCS checkpoint sink', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('hydrates 40+ GCS checkpoints concurrently while preserving exact sequence order', async () => {
+    const { hydrateLedgerFromSink } = await import('./index.js');
+    const objects = new Map<string, string>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.pathname === '/upload/storage/v1/b/worm-bucket/o') {
+        const name = url.searchParams.get('name') ?? '';
+        objects.set(name, String(init?.body ?? ''));
+        return new Response(JSON.stringify({ name }), { status: 200 });
+      }
+      if (method === 'GET' && url.pathname === '/storage/v1/b/worm-bucket/o') {
+        const prefix = url.searchParams.get('prefix') ?? '';
+        const items = [...objects.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name }));
+        return new Response(JSON.stringify({ items }), { status: 200 });
+      }
+      const dlMatch = url.pathname.match(/^\/storage\/v1\/b\/worm-bucket\/o\/(.+)$/);
+      if (method === 'GET' && dlMatch && url.searchParams.get('alt') === 'media') {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const name = decodeURIComponent(dlMatch[1]);
+          const body = objects.get(name);
+          if (body === undefined) return new Response('', { status: 404 });
+          return new Response(body, { status: 200 });
+        } finally {
+          inFlight--;
+        }
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), 'gcs-hydrate-conc-'));
+    try {
+      const path1 = join(dir, 'src.jsonl');
+      const ledger1 = new FileLedger(path1);
+      const sink = new GcsCheckpointSink('gcs://worm-bucket/ledger', 365, undefined, {
+        fetch: fetchMock,
+        getAccessToken: async () => 'tok',
+      });
+      const cp = new Checkpointer(ledger1, sink);
+      await cp.init();
+      for (let i = 0; i < 45; i++) {
+        ledger1.append({ agentId: 'a', type: 'action', action: `BATCH_${i}`, actor: 'token:t' });
+        await cp.flush();
+      }
+
+      const path2 = join(dir, 'dst.jsonl');
+      const hydrated = await hydrateLedgerFromSink(path2, sink);
+      assert.equal(hydrated, 45);
+      assert.ok(maxInFlight > 1, `expected concurrent downloads, got maxInFlight=${maxInFlight}`);
+      const ledger2 = new FileLedger(path2);
+      const verify = ledger2.verify(await sink.list());
+      assert.equal(verify.ok, true);
+      if (verify.ok) {
+        assert.equal(verify.rows, 45);
+        assert.equal(verify.checkpointsChecked, 45);
+      }
+      assert.deepEqual(ledger2.query().map((e) => e.seq), Array.from({ length: 45 }, (_, i) => i + 1));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 
@@ -775,3 +842,63 @@ describe('owner conversion fields (S18)', () => {
   });
 });
 
+describe('FileLedger streaming load and verify (>1 MiB chunk boundary)', () => {
+  it('loads and verifies valid, checkpoint-anchored, NUL-corrupted, and altered ledgers across chunk boundaries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-stream-'));
+    try {
+      const file = join(dir, 'ledger.jsonl');
+      const ledger = new FileLedger(file);
+      const pad = 'x'.repeat(250);
+      // 5,000 rows * ~380 bytes > 1.8 MiB (spans multiple 1 MiB read chunks).
+      for (let i = 0; i < 5000; i++) {
+        ledger.append({ agentId: 'a', type: 'action', action: `ACT_${i}_${pad}`, actor: 'token:t' });
+      }
+      const head = ledger.head();
+      assert.equal(head.seq, 5000);
+
+      const reloaded = new FileLedger(file);
+      assert.deepEqual(reloaded.head(), head);
+      const ok = reloaded.verify([{ toSeq: 2500, hash: reloaded.query()[2499].hash }, { toSeq: 5000, hash: head.hash }]);
+      assert.equal(ok.ok, true);
+      if (ok.ok) {
+        assert.equal(ok.rows, 5000);
+        assert.equal(ok.head, head.hash);
+        assert.equal(ok.checkpointsChecked, 2);
+      }
+
+      // Missing checkpoint rows
+      const missing = reloaded.verify([{ toSeq: 5001, hash: 'f'.repeat(64) }]);
+      assert.equal(missing.ok, false);
+      if (!missing.ok) {
+        assert.equal(missing.firstBadSeq, 5001);
+        assert.match(missing.reason, /rows missing/);
+      }
+
+      // Altered content triggers fallback to verifyChain and reports exact bad seq
+      const alteredFile = join(dir, 'altered.jsonl');
+      const orig = readFileSync(file, 'utf8').split('\n');
+      orig[10] = orig[10].replace('ACT_10_', 'BAD_10_');
+      writeFileSync(alteredFile, orig.join('\n'), 'utf8');
+      const altered = new FileLedger(alteredFile).verify();
+      assert.equal(altered.ok, false);
+      if (!altered.ok) {
+        assert.equal(altered.firstBadSeq, 11);
+        assert.equal(altered.reason, 'row content altered');
+      }
+
+      // NUL corruption fails immediately
+      const nulFile = join(dir, 'nul.jsonl');
+      const nulLines = readFileSync(file, 'utf8').split('\n');
+      nulLines[5] = `${nulLines[5]}\0`;
+      writeFileSync(nulFile, nulLines.join('\n'), 'utf8');
+      const nulRes = new FileLedger(nulFile).verify();
+      assert.equal(nulRes.ok, false);
+      if (!nulRes.ok) {
+        assert.equal(nulRes.firstBadSeq, 6);
+        assert.equal(nulRes.reason, 'unreadable line 6');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

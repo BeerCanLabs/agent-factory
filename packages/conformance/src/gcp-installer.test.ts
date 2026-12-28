@@ -227,10 +227,12 @@ describe('GCP installer provider: deployment record rules', () => {
   });
   it('a Cloud Run service with always-allocated CPU asks for at least 1 vCPU (the API rejects less)', () => {
     const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    const vars = readFileSync(new URL('../../../landing-zones/gcp/variables.tf', import.meta.url), 'utf8');
     for (const m of tf.matchAll(/resources \{([^{}]*)limits = \{([^}]*)\}/g)) {
       if (!/cpu_idle\s*=\s*false/.test(m[1])) continue;
-      const cpu = /cpu\s*=\s*"([0-9.]+)(m?)"/.exec(m[2]);
-      assert.ok(cpu, 'always-allocated service sets a literal cpu limit');
+      const variable = /cpu\s*=\s*var\.(\w+)/.exec(m[2])?.[1];
+      const cpu = variable ? new RegExp(`variable "${variable}" \\{[^}]*default\\s*=\\s*"([0-9.]+)(m?)"`).exec(vars) : /cpu\s*=\s*"([0-9.]+)(m?)"/.exec(m[2]);
+      assert.ok(cpu, 'always-allocated service sets a cpu limit, or a variable with a default');
       const v = cpu[2] === 'm' ? Number(cpu[1]) / 1000 : Number(cpu[1]);
       assert.ok(v >= 1, `always-allocated cpu ${cpu[0]} must be >= 1`);
     }

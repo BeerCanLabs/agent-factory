@@ -27,6 +27,13 @@ resource "google_artifact_registry_repository_iam_member" "cb_writer" {
   member     = "serviceAccount:${google_service_account.cloudbuild.email}"
 }
 
+resource "google_artifact_registry_repository_iam_member" "cb_platform_reader" {
+  location   = google_artifact_registry_repository.platform.location
+  repository = google_artifact_registry_repository.platform.name
+  role       = "roles/artifactregistry.reader"
+  member     = "serviceAccount:${google_service_account.cloudbuild.email}"
+}
+
 resource "google_project_iam_member" "cb_log_writer" {
   project = var.project_id
   role    = "roles/logging.logWriter"

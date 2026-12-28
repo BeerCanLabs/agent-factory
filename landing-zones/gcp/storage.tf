@@ -111,13 +111,13 @@ resource "google_storage_bucket" "config" {
   }
 }
 
-# Skill packages (A4, SK4), stored by hash. The builder and the skill checker may read this bucket and no other.
-resource "google_storage_bucket" "skill_packages" {
+# Dedicated add-on data bucket (§6.20 AS4): mounted by Cloud Run add-on services with zero access to factory state or secrets.
+resource "google_storage_bucket" "addons" {
   lifecycle {
     prevent_destroy = true
   }
 
-  name                        = "${local.name}-skills-${var.project_id}"
+  name                        = "${local.name}-addons-${var.project_id}"
   location                    = var.region
   force_destroy               = false
   uniform_bucket_level_access = true
@@ -128,7 +128,8 @@ resource "google_storage_bucket" "skill_packages" {
   }
 
   labels = {
-    component   = "skill-packages"
+    component   = "addons"
     environment = var.environment
   }
 }
+

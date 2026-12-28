@@ -16,8 +16,9 @@ locals {
   # The certificate covers the console host whenever one is configured, even before its image is pinned: a cert's
   # host list is immutable, and the old cert cannot be deleted while map entries reference it, so a host list that
   # followed the image would block the apply that adds or removes the console.
-  console_host = local.lb_enabled && var.enable_console && var.console_hostname != "" ? var.console_hostname : ""
-  cert_hosts   = compact(concat(local.lb_hosts, [local.console_host]))
+  console_host  = local.lb_enabled && var.enable_console && var.console_hostname != "" ? var.console_hostname : ""
+  console_hosts = local.console_host != "" ? distinct(concat([local.console_host], var.console_extra_hostnames)) : []
+  cert_hosts    = distinct(compact(concat(local.lb_hosts, local.console_hosts, keys(var.extra_service_hostnames))))
   # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10. In open mode one
   # rule admits every source ("*" matches IPv4 and IPv6).
   ingress_cidr_chunks = var.ingress_mode == "open" ? [["*"]] : chunklist(var.ingress_cidrs, 10)
@@ -104,6 +105,27 @@ resource "google_compute_backend_service" "console" {
   }
 }
 
+resource "google_compute_region_network_endpoint_group" "extra_services" {
+  for_each              = local.lb_enabled ? var.extra_service_hostnames : {}
+  name                  = "${local.name}-svc-${substr(md5(each.key), 0, 12)}-neg"
+  network_endpoint_type = "SERVERLESS"
+  region                = var.region
+  cloud_run {
+    service = each.value
+  }
+}
+
+resource "google_compute_backend_service" "extra_services" {
+  for_each              = local.lb_enabled ? var.extra_service_hostnames : {}
+  name                  = "${local.name}-svc-${substr(md5(each.key), 0, 12)}-be"
+  protocol              = "HTTP"
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+  security_policy       = google_compute_security_policy.front_door.id
+  backend {
+    group = google_compute_region_network_endpoint_group.extra_services[each.key].id
+  }
+}
+
 # Only auth.<domain> and api.<domain> reach the control plane (the console head, when enabled, is a
 # separate Cloud Run service with no VPC access that calls auth./api. like any other client). Every other Host header (including the
 # bare LB IP) is answered at the edge with a fixed 404 and never reaches a backend.
@@ -134,7 +156,7 @@ resource "google_compute_url_map" "front_door" {
   dynamic "host_rule" {
     for_each = local.console_enabled ? [1] : []
     content {
-      hosts        = [var.console_hostname]
+      hosts        = local.console_hosts
       path_matcher = "console"
     }
   }
@@ -144,6 +166,22 @@ resource "google_compute_url_map" "front_door" {
     content {
       name            = "console"
       default_service = google_compute_backend_service.console[0].id
+    }
+  }
+
+  dynamic "host_rule" {
+    for_each = local.lb_enabled ? var.extra_service_hostnames : {}
+    content {
+      hosts        = [host_rule.key]
+      path_matcher = "svc-${substr(md5(host_rule.key), 0, 12)}"
+    }
+  }
+
+  dynamic "path_matcher" {
+    for_each = local.lb_enabled ? var.extra_service_hostnames : {}
+    content {
+      name            = "svc-${substr(md5(path_matcher.key), 0, 12)}"
+      default_service = google_compute_backend_service.extra_services[path_matcher.key].id
     }
   }
 }

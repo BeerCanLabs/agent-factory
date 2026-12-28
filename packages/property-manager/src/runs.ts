@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import { StateFile, stateFileNames, writeFileAtomic } from '@beercanlabs/factory-ledger';
@@ -160,6 +160,73 @@ export class MemoryRunStore implements RunStore {
   protected persist(_run: Run): void {}
 }
 
+export type FileRunStoreOpenOptions = {
+  gcsUri?: string;
+  concurrency?: number;
+  fetch?: typeof fetch;
+  getAccessToken?: () => Promise<string>;
+  apiEndpoint?: string;
+};
+
+const READERS = 64;
+
+/** The run documents among `names`. A name with a leading dot is no run (an earlier release kept a cache under one). */
+const runFileNames = (names: readonly string[]) => stateFileNames(names.filter((n) => !n.startsWith('.')));
+
+/** Run `work` on every item, `width` at a time. */
+async function eachOf<T>(items: readonly T[], width: number, work: (item: T, index: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < items.length; i = next++) await work(items[i], i);
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, width), items.length) }, worker));
+}
+
+async function metadataToken(fetchFn: typeof fetch): Promise<string> {
+  if (process.env.GOOGLE_OAUTH_ACCESS_TOKEN) return process.env.GOOGLE_OAUTH_ACCESS_TOKEN.trim();
+  const res = await fetchFn('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', {
+    headers: { 'Metadata-Flavor': 'Google' },
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) throw new Error(`metadata token request failed (${res.status})`);
+  const { access_token: token } = (await res.json()) as { access_token?: string };
+  if (!token) throw new Error('the metadata server returned no access token');
+  return token;
+}
+
+/** The run documents under a `gcs://bucket/prefix`, or undefined when they cannot be listed: the mounted directory has them too. */
+async function gcsRuns(uri: string, opts: FileRunStoreOpenOptions): Promise<{ names: string[]; read: (name: string) => Promise<string> } | undefined> {
+  const [, bucket, path] = uri.trim().match(/^(?:gcs|gs):\/\/([^/]+)\/?(.*)$/) ?? [];
+  if (!bucket) throw new Error(`FACTORY_RUNS_STORE_URI must be a gcs:// address, not ${uri}`);
+  const prefix = path ? `${path.replace(/\/$/, '')}/` : '';
+  const fetchFn = opts.fetch ?? fetch;
+  const objects = `${(opts.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '')}/storage/v1/b/${encodeURIComponent(bucket)}/o`;
+  try {
+    const token = await (opts.getAccessToken ?? (() => metadataToken(fetchFn)))();
+    const get = async (url: string) => {
+      const res = await fetchFn(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error(`Cloud Storage answered ${res.status}`);
+      return res;
+    };
+    const names: string[] = [];
+    let pageToken: string | undefined;
+    do {
+      // The delimiter leaves the archive's own folder out.
+      const params = new URLSearchParams({ prefix, delimiter: '/', fields: 'items(name),nextPageToken', ...(pageToken ? { pageToken } : {}) });
+      const page = (await (await get(`${objects}?${params}`)).json()) as { items?: Array<{ name: string }>; nextPageToken?: string };
+      for (const { name } of page.items ?? []) {
+        const own = name.startsWith(prefix) ? name.slice(prefix.length) : '';
+        if (own && !own.includes('/')) names.push(own);
+      }
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    return { names, read: async (name) => (await get(`${objects}/${encodeURIComponent(prefix + name)}?alt=media`)).text() };
+  } catch (err) {
+    console.warn(`[runs] reading runs from the mounted directory: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+}
+
 /** A finished run leaves the store for its month's archive after this long, and never before last month is over. */
 const KEEP_DAYS = 30;
 
@@ -183,23 +250,23 @@ export class FileRunStore extends MemoryRunStore {
   constructor(private readonly dir: string, load = true) {
     super();
     mkdirSync(dir, { recursive: true });
-    if (load) for (const name of stateFileNames(readdirSync(dir))) this.take(name);
+    if (load) for (const name of runFileNames(readdirSync(dir))) this.take(name);
   }
 
-  /** Open the store reading many documents at once: on a network disk each one is a wait. */
-  static async open(dir: string): Promise<FileRunStore> {
+  /**
+   * Open the store reading many documents at once: on a network disk each one is a wait. With `gcsUri` (the bucket the
+   * directory is mounted from) they come straight from Cloud Storage. Whatever cannot be read that way is read from disk.
+   */
+  static async open(dir: string, opts: FileRunStoreOpenOptions = {}): Promise<FileRunStore> {
     const store = new FileRunStore(dir, false);
-    const names = stateFileNames(readdirSync(dir));
+    const bucket = opts.gcsUri ? await gcsRuns(opts.gcsUri, opts) : undefined;
+    const names = runFileNames(bucket?.names ?? readdirSync(dir));
     const found: Array<Run | undefined> = [];
-    let next = 0;
-    const reader = async () => {
-      for (let i = next++; i < names.length; i = next++) {
-        try {
-          found[i] = asRun(JSON.parse(await readFile(join(dir, names[i]), 'utf8')));
-        } catch {} // read again below, with its previous copy
-      }
-    };
-    await Promise.all(Array.from({ length: 64 }, reader));
+    await eachOf(names, opts.concurrency ?? READERS, async (name, i) => {
+      try {
+        found[i] = asRun(JSON.parse(bucket ? await bucket.read(name) : await readFile(join(dir, name), 'utf8')));
+      } catch {} // read again below, with its previous copy
+    });
     names.forEach((name, i) => (found[i] ? store.keep(found[i]!) : store.take(name)));
     return store;
   }
@@ -224,8 +291,11 @@ export class FileRunStore extends MemoryRunStore {
     return super.update(runId, patch);
   }
 
-  /** Move finished runs that are old enough to their archive. The archive is on disk before a document goes. */
-  archive(now = new Date()): number {
+  /**
+   * Move finished runs that are old enough to their archive. The archive is on disk before a document goes. The documents
+   * are removed in the background of whatever else runs: on a network disk, thousands of them take minutes.
+   */
+  async archive(now = new Date()): Promise<number> {
     const before = archiveBefore(now);
     const files = new Map<string, Run[]>();
     for (const run of this.runs.values()) {
@@ -234,7 +304,10 @@ export class FileRunStore extends MemoryRunStore {
       files.set(path, [...(files.get(path) ?? []), run]);
     }
     let moved = 0;
-    for (const [path, runs] of files) {
+    for (const [path, planned] of files) {
+      // Skip a run that changed while an earlier file was being moved.
+      const runs = planned.filter((run) => this.runs.get(run.runId) === run);
+      if (!runs.length) continue;
       mkdirSync(dirname(path), { recursive: true });
       const fd = openSync(path, 'a');
       try {
@@ -243,12 +316,17 @@ export class FileRunStore extends MemoryRunStore {
       } finally {
         closeSync(fd);
       }
-      for (const run of runs) {
-        rmSync(join(this.dir, `${run.runId}.json`), { force: true });
-        rmSync(join(this.dir, `${run.runId}.json.prev`), { force: true });
-        this.forget(run);
-        moved += 1;
-      }
+      // From here the archive answers for these runs, so a change made while the documents go starts from its copy.
+      for (const run of runs) this.forget(run);
+      await eachOf(runs, READERS, async ({ runId }) => {
+        if (!this.runs.has(runId)) {
+          await rm(join(this.dir, `${runId}.json`), { force: true });
+          await rm(join(this.dir, `${runId}.json.prev`), { force: true });
+        }
+        const back = this.runs.get(runId);
+        if (back) this.persist(back);
+      });
+      moved += runs.length;
     }
     return moved;
   }
