@@ -127,6 +127,8 @@ export type AgentRecord = {
   deployedCommit?: string;
   /** RT1 / TSK-280: The base runtime version deployed to this agent. */
   deployedRuntime?: { repo: string; commit: string; image: string };
+  /** RT10: the workspace image this agent's image was made from; absent when it has no workspace. */
+  deployedWorkspace?: string;
   /** The semantic version currently installed (e.g. 1.0.0; default 0.1.0 for unversioned). */
   installedVersion?: string;
   /** True when a newer release is detected. */

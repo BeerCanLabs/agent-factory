@@ -14,6 +14,8 @@ export type RunContext = {
   memoryPrefix?: string;
   /** RT9: other runs of this agent may be live, so this run's files are kept apart from theirs. */
   sideBySide?: boolean;
+  /** RT10: this run has a workspace: its image is the workspace image, and it gets a workspace's size. */
+  workspace?: boolean;
   /** True once the run no longer wants its compute (cancelled, reset, or the agent paused or isolated). A runtime that waits
    * between attempts checks it so a long start cannot outlive the decision to stop. */
   abandoned?: () => boolean;
@@ -304,6 +306,9 @@ export class IdentityStatusUnavailableError extends Error {
   }
 }
 
+/** What the Landlord says about the compute it registers. */
+export type ComputeOptions = { workspace?: boolean };
+
 /**
  * Provider-specific infrastructure provisioning for the /deploy lifecycle.
  * The kernel dispatches through this interface; implementations live in
@@ -338,10 +343,11 @@ export type DeployProvider = {
   ): Promise<{ outcome: 'updated' | 'no-role' | 'mismatch' | 'not-narrowed'; revoked: string[]; detail?: string }>;
   listIdentities?(): Promise<string[]>;
   retireIdentity?(agentId: string): Promise<{ revoked: string[] }>;
+  /** `opts.workspace` (RT10): the image has a workspace, so the compute gets a workspace's size. */
   /** Register the agent's compute definition (ECS task def, Cloud Run job, etc.). */
   /** `memoryPrefix`: the agent's mind prefix; the runtime must hand it to the shim (MEMORY_STORE_URI + MEMORY_PREFIX). */
   /** `launchEnv`: non-secret environment the Landlord names at launch (SK4: where the skills manifest is). */
-  registerCompute(agentId: string, imageUri: string, secrets: string[], identity: string, executionIdentity?: string, memoryPrefix?: string, launchEnv?: Record<string, string>): Promise<void>;
+  registerCompute(agentId: string, imageUri: string, secrets: string[], identity: string, executionIdentity?: string, memoryPrefix?: string, launchEnv?: Record<string, string>, opts?: ComputeOptions): Promise<void>;
   /**
    * E1.4 (#295): the shared compute for one helper definition: no secrets and no mind-bucket access. Helper runs start on
    * it (AgentRecord.computeId). A provider without it cannot run helpers, and spawning is refused.

@@ -147,7 +147,7 @@ import { handleConfigImport } from './config-import.js';
 import { accountableLeadOf, changeReason, configOf, explicitOwnerAuthField, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
 import { backfillMissingSkillPackages, effectiveAgentSkillActionHolds, handleSkills, resumeSkillChecks } from './skills.js';
 import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js';
-import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
+import { buildSkillsFor, isDeploying, runDeploy, triggerApply } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
@@ -325,6 +325,8 @@ export type FactoryState = {
   helperCompute?: Map<string, string>;
   /** RT1: the shared runtime version new agents are pinned to (FACTORY_RUNTIME_*). Absent: new agents cannot be created. */
   sharedRuntime?: SharedRuntimePin;
+  /** RT10: the image of an agent with a workspace (FACTORY_WORKSPACE_IMAGE), built from the same commit as the shared runtime. */
+  workspaceImage?: string;
   /** #336: the runtime rollout running in the background (PUT /api/v1/runtime), if any. */
   runtimeRollout?: { commit: string; startedAt: string; remaining: string[]; done: boolean };
   /** CF6: refuse to register a new agent id from a repository; new agents are created from a configuration. Set in production. */
@@ -6856,9 +6858,20 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 422, { error: 'unknown_team', team: unknownTeam });
       return;
     }
+    // RT10: only the shared runtime has an image with a workspace, and only when the factory has that image.
+    if (checked.policy.workspace && (isBuiltin || agent.createdFrom !== 'configuration')) {
+      json(res, 422, { error: 'workspace_needs_shared_runtime', message: 'A workspace is for an agent created from a configuration, which runs the shared runtime.' });
+      return;
+    }
+    if (checked.policy.workspace && !state.workspaceImage) {
+      json(res, 422, { error: 'workspace_not_configured', message: 'This factory has no workspace image (FACTORY_WORKSPACE_IMAGE).' });
+      return;
+    }
+    const hadWorkspace = Boolean(state.policies.has(agentId) && state.policies.get(agentId).workspace);
     state.policies.set(agentId, checked.policy);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
+    if (hadWorkspace !== Boolean(checked.policy.workspace)) triggerApply(state, agentId, principal.actor, hadWorkspace ? 'workspace removed' : 'workspace given');
     unblockAffordableRuns(state, agentId, effectiveAgentBudgetUsd(state, agent, true), principal.actor);
     const newRevision = policyRevision(checked.policy);
     res.setHeader('ETag', `"${newRevision}"`);
@@ -7901,7 +7914,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // refuses a different one (the console saves the whole policy it read, env included, unchanged).
     const currentEnv = state.policies.get(agentId)?.env;
     if (policyInput && typeof policyInput === 'object' && !Array.isArray(policyInput)) {
-      const { env: sentEnv, addons: sentAddons, ...rest } = policyInput as Record<string, unknown>;
+      const { env: sentEnv, addons: sentAddons, teams: sentTeams, workspace: sentWorkspace, ...rest } = policyInput as Record<string, unknown>;
       const sorted = (e: unknown) => JSON.stringify(e && typeof e === 'object' ? Object.entries(e).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)) : e);
       if (sentEnv !== undefined && sorted(sentEnv) !== sorted(currentEnv ?? {})) {
         json(res, 403, { error: 'env is set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
@@ -7913,7 +7926,13 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
         json(res, 403, { error: 'addons are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
         return;
       }
-      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}) };
+      // RT9, RT10: and so are the teams an agent serves and its workspace.
+      const { teams, workspace } = state.policies.get(agentId) ?? {};
+      if ((sentTeams !== undefined && canonicalJson(sentTeams) !== canonicalJson(teams ?? [])) || (sentWorkspace !== undefined && canonicalJson(sentWorkspace) !== canonicalJson(workspace ?? {}))) {
+        json(res, 403, { error: 'teams and workspace are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
+        return;
+      }
+      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}), ...(teams ? { teams } : {}), ...(workspace ? { workspace } : {}) };
     }
     const checked = validatePolicy(policyInput);
     if (!checked.ok) {
@@ -8180,6 +8199,11 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // RT9: the teams an agent serves are per agent only.
     if (checked.policy.teams !== undefined) {
       json(res, 400, { error: 'teams are set per agent, never in the global policy' });
+      return;
+    }
+    // RT10: so is a workspace.
+    if (checked.policy.workspace !== undefined) {
+      json(res, 400, { error: 'workspace is set per agent, never in the global policy' });
       return;
     }
     // E7-S7: a hand-off allow-list is per agent only.

@@ -25,8 +25,9 @@ import { CredentialCache } from './credential-cache.js';
 import { EchoGuard } from './echo-guard.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import { ADDON_ASSERTION_HEADER } from '@beercanlabs/factory-auth';
-import { addonRoute, isAddonHost } from '@beercanlabs/factory-contract';
+import { addonRoute, isAddonHost, type WorkspaceSetting } from '@beercanlabs/factory-contract';
 import { addonHeaders, addonTemplateProblem, addonUpstream, matchAddonAction, parseAddonUrl, type RunAddon } from './addon-route.js';
+import { MAX_PUSH_BYTES, defaultBranchOf, readPush, workspaceCall } from './workspace.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
 export type Route = {
@@ -108,6 +109,8 @@ export type Policy = {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  /** RT10: the repositories and package sites of the agent's workspace. */
+  workspace?: WorkspaceSetting;
 };
 
 export type RunContext = {
@@ -451,7 +454,7 @@ function budgetError(ctx: { budgetOf?: 'parent' }): string {
  * opens one. E5: a model provider's host never gets one, whatever is granted.
  */
 function isHostAllowed(policy: Policy, destHost: string, destPort: number): boolean {
-  return !MODEL_PROVIDER_HOST.test(normalHost(destHost)) && hostGranted(policy.hosts, destHost, destPort);
+  return !MODEL_PROVIDER_HOST.test(normalHost(destHost)) && (hostGranted(policy.hosts, destHost, destPort) || hostGranted(policy.workspace?.packageSites, destHost, destPort));
 }
 
 /**
@@ -1390,6 +1393,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       return false;
     }
     return githubAppHosts[host] === 'api' && rest.split('?')[0].replace(/\/+$/, '') === '/graphql';
+  }
+
+  /** Whether a route leads to GitHub's REST API or to its git service. */
+  function githubKindOf(route: Route): 'api' | 'git' | undefined {
+    return route.upstream && URL.canParse(route.upstream) ? githubAppHosts[new URL(route.upstream).hostname.toLowerCase()] : undefined;
   }
 
   /** #334: the GitHub org (owner) a call on a github.com route is for, or undefined (e.g. `/user`). */
@@ -3608,7 +3616,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (ctx.agentState === 'PAUSED') return deny(res, ctx, route, 503, 'paused');
       if (ctx.run.state === 'BLOCKED_UNHEALTHY') return deny(res, ctx, route, 503, 'unhealthy');
       const modelsImplied = route.kind === 'models' && ctx.policySet === true;
-      if (!modelsImplied && !ctx.policy.routes.includes(route.id)) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
+      // RT10: a workspace is held to its approved repositories, whatever else the agent may do; a helper has none.
+      const workspace = ctx.helperOf ? undefined : workspaceCall(ctx.policy.workspace, githubKindOf(route), route.id, req.method, rest);
+      if (workspace && !workspace.ok) return deny(res, ctx, route, 403, workspace.why);
+      if (!modelsImplied && !workspace && !ctx.policy.routes.includes(route.id)) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
       // E12 item 4: a person's roles, applied before the body is read and before any credential is injected.
       const roleAccess = readRoleAccess(ctx.access);
       if (roleAccess.kind === 'unreadable') return deny(res, ctx, route, 503, 'access_unreadable');
@@ -3635,7 +3646,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
       let raw: Buffer;
       try {
-        raw = await readBody(req, limit);
+        raw = await readBody(req, workspace?.push ? Math.max(limit, MAX_PUSH_BYTES) : limit);
       } catch (err) {
         if ((err as { status?: number }).status === 413) return deny(res, ctx, route, 413, 'request_too_large');
         throw err;
@@ -3676,6 +3687,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (gatedName && (route.kind !== 'http' || route.connection || !route.upstream || isAwsSigV4(route.credential?.encoding) || isGcpSaJwt(route.credential?.encoding))) {
         return deny(res, ctx, route, 403, 'gated_secret_not_supported');
       }
+      // RT10: a push is checked just before it is sent, which only an ordinary route does.
+      if (workspace && (route.kind !== 'http' || route.connection || gatedName)) return deny(res, ctx, route, 403, 'workspace_route_not_supported');
       let gated: { secret: string; destination: string; value?: string } | undefined;
       // Model routes report their start once the model is known (handleLlm, handleModels).
       if (route.kind !== 'llm' && route.kind !== 'models') call?.start();
@@ -3718,6 +3731,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // owner has turned that on.
       if (
         route.kind === 'http' &&
+        !workspace && // RT10: an admin approved these calls, for these repositories, with the workspace itself
         !isDeclaredAction({ actions: ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])], route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath })
       ) {
         const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest, ctx.grantedActions ?? [], route.id) };
@@ -3838,6 +3852,17 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       const cred = appCred ?? (await credential(route, ctx));
       if (route.credential && !cred) return deny(res, ctx, route, 503, 'credential_unbound');
+      if (workspace?.push) {
+        const push = readPush(raw, req.headers['content-encoding']);
+        if (!push.ok) return deny(res, ctx, route, 403, 'push_not_allowed', { reason: push.why });
+        if (push.branches.length) {
+          const name = appCred ? 'authorization' : route.credential?.header?.toLowerCase();
+          const upstream = new URL(route.upstream!);
+          const main = await defaultBranchOf(route.upstream!, workspace.repository, name && cred ? { [name]: cred } : {}, await resolveChecked(upstream.hostname, reachOf(route, upstream), opts.resolveHost));
+          if (!main) return deny(res, ctx, route, 503, 'default_branch_unknown');
+          if (push.branches.includes(main)) return deny(res, ctx, route, 403, 'push_not_allowed', { reason: 'default_branch' });
+        }
+      }
       const status = await forward(req, res, route, rest, raw, cred, undefined, undefined, appCred ? 'authorization' : undefined);
       if (app) ledger(ctx, route, { type: 'action', action: 'GITHUB_APP_KEY_USED', org: app.org });
       // AP3.2: a successful read consults the system; a write, or anything on the Discord route, does not.

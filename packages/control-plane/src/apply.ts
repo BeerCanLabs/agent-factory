@@ -108,6 +108,11 @@ export async function runDeploy(state: FactoryState, job: DeployJob): Promise<De
   }
 }
 
+/** RT10: the workspace image, when this agent's own policy gives it a workspace. */
+export function workspaceImageFor(state: FactoryState, agentId: string): string | undefined {
+  return state.policies.has(agentId) && state.policies.get(agentId).workspace ? state.workspaceImage : undefined;
+}
+
 /**
  * The image an agent created from a configuration runs (CF6, SK4, TSK-272): the pinned shared runtime image itself, or,
  * when it has adopted skills, that image with the skills layered on by the provider's build. There is no agent source
@@ -117,9 +122,11 @@ async function buildConfigured(
   state: FactoryState,
   agentId: string,
   skills: BuildSkill[],
+  workspace: string | undefined,
   onBuild?: (build: BuildProgress) => void,
 ): Promise<string> {
-  const pin = state.sharedRuntime;
+  // RT10: an agent with a workspace runs the workspace image, which is the same runtime with git and build tools.
+  const pin = state.sharedRuntime && workspace ? { ...state.sharedRuntime, image: workspace } : state.sharedRuntime;
   if (!pin) throw new Error('the shared runtime is not configured (FACTORY_RUNTIME_IMAGE and FACTORY_RUNTIME_COMMIT)');
   if (skills.length === 0) return pin.image;
   const build = state.deployProvider?.buildSkillsImage;
@@ -139,10 +146,12 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     target.builds = recordAgentBuild(target.builds, { ...update, commit });
     registryOf(state).save(target);
   };
+  // Read once: a policy change while this builds is applied by the deploy that follows it.
+  const workspace = agent.createdFrom === 'configuration' ? workspaceImageFor(state, agentId) : undefined;
   const outcome = await admit(source, {
     build: (src) =>
       agent.createdFrom === 'configuration'
-        ? buildConfigured(state, agentId, skills, onBuild)
+        ? buildConfigured(state, agentId, skills, workspace, onBuild)
         : dp.buildImage(agentId, src, skills.length ? skills : undefined, { onBuild }),
     isRefusal: (err): err is AdmissionRefusedError => err instanceof AdmissionRefusedError,
     redact: (message) => redactSecrets(message, state.secretValues ?? []),
@@ -165,7 +174,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     console.log(`[control-plane] Registering compute for ${agentId} with ${imageUri}...`);
     // SK4: the Landlord names where the skills manifest is; what the cartridge does with it is the cartridge's.
     const launchEnv = skills.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
-    await dp.registerCompute(agentId, imageUri, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, launchEnv);
+    await dp.registerCompute(agentId, imageUri, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, launchEnv, { workspace: Boolean(workspace) });
 
     const prevArtifact = agent.artifact;
     const prevDeployedCommit = agent.deployedCommit;
@@ -175,7 +184,10 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     const prevCommit = agent.commit;
     const prevLaunchEnv = agent.deployedSkills?.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
 
+    const prevWorkspace = agent.deployedWorkspace;
     agent.artifact = imageUri;
+    if (workspace) agent.deployedWorkspace = workspace;
+    else delete agent.deployedWorkspace;
     if (agent.createdFrom === 'configuration' && state.sharedRuntime) {
       agent.deployedRuntime = { repo: state.sharedRuntime.repo, commit: state.sharedRuntime.commit, image: state.sharedRuntime.image };
     }
@@ -186,13 +198,15 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
       console.error(`[control-plane] Activation smoke failed for ${agentId}@${commit}: ${smokeRes.error}`);
       if (prevDeployedCommit && prevArtifact) {
         try {
-          await dp.registerCompute(agentId, prevArtifact, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, prevLaunchEnv);
+          await dp.registerCompute(agentId, prevArtifact, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, prevLaunchEnv, { workspace: Boolean(prevWorkspace) });
         } catch (rbErr) {
           console.error(`[control-plane] Rollback registerCompute failed for ${agentId}:`, rbErr);
         }
         agent.artifact = prevArtifact;
         agent.deployedCommit = prevDeployedCommit;
         agent.deployedSkills = prevDeployedSkills;
+        if (prevWorkspace) agent.deployedWorkspace = prevWorkspace;
+        else delete agent.deployedWorkspace;
         if (agent.createdFrom === 'configuration') {
           agent.deployedRuntime = prevDeployedRuntime;
           if (prevDeployedRuntime) {
@@ -205,6 +219,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
         delete agent.deployedCommit;
         delete agent.deployedSkills;
         delete agent.deployedRuntime;
+        delete agent.deployedWorkspace;
       }
       if (!stoppedDuring(agent)) {
         if (!job.isApply) agent.state = 'ERROR';
@@ -331,7 +346,7 @@ export function applyConfig(
         (agent.deployedRuntime.repo === state.sharedRuntime!.repo &&
           agent.deployedRuntime.commit === state.sharedRuntime!.commit &&
           agent.deployedRuntime.image === state.sharedRuntime!.image));
-    if (sameSkills(agent.deployedSkills ?? [], built.skills) && runtimeMatches) {
+    if (sameSkills(agent.deployedSkills ?? [], built.skills) && runtimeMatches && agent.deployedWorkspace === workspaceImageFor(state, agentId)) {
       return { status: 'unchanged', reason: 'image_matches' };
     }
   } else {

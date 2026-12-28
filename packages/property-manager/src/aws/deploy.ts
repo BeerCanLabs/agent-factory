@@ -1,4 +1,4 @@
-import type { BuildOptions, BuildSkill, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
+import type { BuildOptions, BuildSkill, ComputeOptions, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
 import { buildAgentImage, buildSkillsImage, readAgentBuild } from './codebuild.js';
 import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, readAgentTaskRole, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
 import { deregisterAgentTaskDefinitions, readAgentRunLogs, registerAgentTaskDefinition } from './ecs.js';
@@ -37,8 +37,9 @@ export function awsDeployProvider(): DeployProvider {
       executionIdentity?: string,
       memoryPrefix?: string,
       launchEnv?: Record<string, string>,
+      opts?: ComputeOptions,
     ): Promise<void> {
-      await registerAgentTaskDefinition(agentId, imageUri, secrets, identity, executionIdentity ?? identity, memoryPrefix ?? agentId, launchEnv);
+      await registerAgentTaskDefinition(agentId, imageUri, secrets, identity, executionIdentity ?? identity, memoryPrefix ?? agentId, launchEnv, { workspace: opts?.workspace });
     },
 
     readRunLogs(agentId, taskHandle, opts) {

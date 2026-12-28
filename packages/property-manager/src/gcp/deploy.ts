@@ -1,4 +1,4 @@
-import type { BuildOptions, BuildSkill, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
+import type { BuildOptions, BuildSkill, ComputeOptions, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
 import { buildAgentImage, buildSkillsImage, readAgentBuild } from './cloudbuild.js';
 import { deleteAgentServiceAccount, provisionAgentServiceAccount } from './iam.js';
 import { deleteAgentJob, readAgentRunLogs, registerAgentJob } from './cloudrun.js';
@@ -31,8 +31,9 @@ export function gcpDeployProvider(): DeployProvider {
       _executionIdentity?: string,
       memoryPrefix?: string,
       launchEnv?: Record<string, string>,
+      opts?: ComputeOptions,
     ): Promise<void> {
-      await registerAgentJob(agentId, imageUri, secrets, identity, memoryPrefix ?? agentId, launchEnv);
+      await registerAgentJob(agentId, imageUri, secrets, identity, memoryPrefix ?? agentId, launchEnv, { workspace: opts?.workspace });
     },
 
     readRunLogs(agentId, taskHandle, opts) {
