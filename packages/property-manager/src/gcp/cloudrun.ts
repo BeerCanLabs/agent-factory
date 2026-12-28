@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 /**
  * GCP Cloud Run Jobs orchestration for dynamic agent registration.
  * Equivalent to packages/property-manager/src/aws/ecs.ts.
@@ -53,6 +54,15 @@ export function agentEnvironment(
 }
 
 /**
+ * The Cloud Run job of an agent, or of a helper's compute. Google Cloud allows 63 characters: lowercase letters, digits and
+ * hyphens. An id that fits is used as it is; any other is hashed, never cut, under a prefix no fitting id can produce.
+ */
+export function jobNameOf(id: string): string {
+  const name = `factory-agent-${id}`;
+  return /^[a-z0-9-]{1,62}[a-z0-9]$/.test(name) ? name : `factory-agentx-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`;
+}
+
+/**
  * Creates or updates a Cloud Run Job for a dynamically-built Factory agent.
  * Equivalent to ECS RegisterTaskDefinition.
  */
@@ -75,7 +85,7 @@ export async function registerAgentJob(
   const image = await pinnedArImage(imageUri, { client: opts.registry });
   const client = opts.client ?? new JobsClient();
   const parent = `projects/${projectId}/locations/${region}`;
-  const jobName = `factory-agent-${agentId}`;
+  const jobName = jobNameOf(agentId);
   const mindBucket =
     process.env.FACTORY_MIND_BUCKET ?? process.env.MEMORY_STORE_URI ?? `factory-prod-mind-${projectId}`;
 
@@ -176,7 +186,7 @@ export async function deleteAgentJob(
   if (!projectId || !region) throw new Error('FACTORY_GCP_PROJECT and FACTORY_GCP_REGION must be set');
 
   const client = opts.client ?? new JobsClient();
-  const fullName = `projects/${projectId}/locations/${region}/jobs/factory-agent-${agentId}`;
+  const fullName = `projects/${projectId}/locations/${region}/jobs/${jobNameOf(agentId)}`;
   try {
     const [op] = await client.deleteJob({ name: fullName });
     await op.promise();
@@ -204,7 +214,7 @@ export async function readAgentRunLogs(
   const limit = Math.min(Math.max(1, Math.floor(opts.limit || 200)), 1000);
   const execShort = executionHandle.split('/').pop() || executionHandle;
   if (!/^[A-Za-z0-9-]+$/.test(execShort) || !/^[A-Za-z0-9-]+$/.test(agentId)) throw new RunLogsUnavailableError();
-  const jobName = parseJobMap(process.env.FACTORY_CLOUDRUN_JOBS)[agentId] || `factory-agent-${agentId}`;
+  const jobName = parseJobMap(process.env.FACTORY_CLOUDRUN_JOBS)[agentId] || jobNameOf(agentId);
   const filter = `resource.type="cloud_run_job" AND resource.labels.job_name="${jobName}" AND labels."run.googleapis.com/execution_name"="${execShort}"`;
   const fetchFn = opts.fetch ?? fetch;
   try {
