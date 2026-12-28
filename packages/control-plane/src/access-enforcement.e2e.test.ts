@@ -44,6 +44,7 @@ const donna = {
     { id: 'gmail', routes: ['google-gmail'] },
     { id: 'print', routes: ['print'] },
   ],
+  egress: { actions: ['google-calendar', 'google-gmail', 'print'].map((route) => ({ id: 'read', route, method: 'GET', path: '/x', hold: false })) },
   roles: {
     Owner: { skills: { '*': { allow: ['*'] } } },
     Family: { skills: { 'google-calendar': { allow: ['*'] }, print: { allow: ['*'] }, gmail: { deny: ['*'] } } },

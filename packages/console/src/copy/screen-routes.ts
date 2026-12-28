@@ -5,7 +5,7 @@ import type { ScreenId } from '../components/Sidebar.js';
 import { MENU_SCREENS, SCREEN_NAMES, type MenuScreenId } from './screen-names.js';
 
 export type PeopleTab = 'people' | 'roles' | 'chat-accounts';
-export type SecurityTab = 'sign-in' | 'sessions' | 'api-keys' | 'old-sign-in';
+export type SecurityTab = 'sign-in' | 'sessions' | 'api-keys' | 'old-sign-in' | 'not-approved';
 export type ScreenTab = PeopleTab | SecurityTab;
 
 export const PEOPLE_TABS: ReadonlyArray<{ id: PeopleTab; label: string }> = [
@@ -19,6 +19,7 @@ export const SECURITY_TABS: ReadonlyArray<{ id: SecurityTab; label: string }> = 
   { id: 'sessions', label: 'Sessions' },
   { id: 'api-keys', label: 'API keys' },
   { id: 'old-sign-in', label: SCREEN_NAMES['legacy-credentials'].label },
+  { id: 'not-approved', label: 'Actions not approved' },
 ];
 
 export interface Route {

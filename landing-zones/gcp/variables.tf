@@ -418,6 +418,13 @@ variable "proxy_cidr" {
   default     = "10.0.4.0/24"
 }
 
+variable "enforce_declared_actions" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Refuse any action at a connected system that the agent does not declare or no admin has approved (E11). On by default. false records such actions and still sends them."
+}
+
 variable "gatekeeper_private_hosts" {
   description = "Private systems agents may reach through gatekeeper-egress, by name: host or host:port (E1). Every other private address is refused. Never an IP address, a wildcard, or a link-local or metadata name."
   type        = list(string)

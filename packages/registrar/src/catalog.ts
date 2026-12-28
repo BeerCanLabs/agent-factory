@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { StateFile, stateFileNames } from '@beercanlabs/factory-ledger';
-import { validateCartridge, classifySecrets, canonicalArchetype, type Archetype, connectionSchema, secretDeclarations, AGENT_KINDS, parseAgentKind, ROLE_NAME, addonDeclarationSchema, isSkillRoute, type AddonGrants, type AgentKind, type Surface, type Cartridge, type SecretsManifest, type Connection, type SecretDeclaration } from '@beercanlabs/factory-contract';
+import { validateCartridge, classifySecrets, canonicalArchetype, type Archetype, connectionSchema, secretDeclarations, AGENT_KINDS, parseAgentKind, ROLE_NAME, addonDeclarationSchema, isSkillRoute, skillActionSchema, type AddonGrants, type SkillAction, type AgentKind, type Surface, type Cartridge, type SecretsManifest, type Connection, type SecretDeclaration } from '@beercanlabs/factory-contract';
 
 export { AGENT_KINDS, parseAgentKind };
 export type { AgentKind };
@@ -165,7 +165,7 @@ export type AgentRecord = {
   /** Static credentials the cartridge declares (§6.11 K5.1): name, and source and description when given. */
   credentials?: SecretDeclaration[];
   /** Egress the cartridge declares (E7 request, E8 ceiling). Shown to the admin who sets policy; never a grant. */
-  egress?: { routes: string[]; hosts: string[]; addons?: AddonGrants };
+  egress?: { routes: string[]; hosts: string[]; addons?: AddonGrants; actions?: SkillAction[] };
   /**
    * E12: the roles the cartridge declares (what each may use), as admitted. An admin assigns people to them; the
    * gatekeeper-egress applies them. `Owner` is declared here but never assigned: it comes from ownership.
@@ -194,8 +194,8 @@ export type DeclaredRole = { name: string; description?: string; skills: Record<
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.length > 0) : []);
 
-/** The egress a cartridge body declares (`egress.routes`, `egress.hosts`, `egress.addons`), when it declares any. */
-export function egressOf(cartridge: { egress?: unknown }): { egress?: { routes: string[]; hosts: string[]; addons?: AddonGrants } } {
+/** The egress a cartridge body declares (`egress.routes`, `egress.hosts`, `egress.addons`, `egress.actions`), when it declares any. */
+export function egressOf(cartridge: { egress?: unknown }): { egress?: { routes: string[]; hosts: string[]; addons?: AddonGrants; actions?: SkillAction[] } } {
   const e = cartridge.egress;
   if (!e || typeof e !== 'object') return {};
   const routes = strings((e as { routes?: unknown }).routes);
@@ -203,7 +203,13 @@ export function egressOf(cartridge: { egress?: unknown }): { egress?: { routes: 
   // §6.20 AS6: a declaration that is not well formed declares nothing, so nothing can be granted on it.
   const declared = addonDeclarationSchema.safeParse((e as { addons?: unknown }).addons ?? {});
   const addons = declared.success && Object.keys(declared.data).length ? declared.data : undefined;
-  return routes.length || hosts.length || addons ? { egress: { routes, hosts, ...(addons ? { addons } : {}) } } : {};
+  // E11: the same for one action: it is left out, and so can never be granted.
+  const actions = (Array.isArray((e as { actions?: unknown }).actions) ? ((e as { actions: unknown[] }).actions) : []).flatMap((a) => {
+    const parsed = skillActionSchema.safeParse(a);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const asked = [...new Set([...routes, ...actions.map((a) => a.route)])];
+  return asked.length || hosts.length || addons ? { egress: { routes: asked, hosts, ...(addons ? { addons } : {}), ...(actions.length ? { actions } : {}) } } : {};
 }
 
 /** A skill id as a role may name it: `*`, or a plain id. Anything else (`__proto__`, a path) is not a skill. */

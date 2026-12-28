@@ -81,6 +81,11 @@ export function actionCounts(actions: readonly SkillAction[] | undefined): { hit
   return { hitl, autonomous: list.length - hitl };
 }
 
+/** The actions that change something and do not wait for a person. For the reviewer to see; nothing is refused for it. */
+export function freeWrites(actions: readonly SkillAction[] | undefined): SkillAction[] {
+  return (actions ?? []).filter((a) => !a.hold && !['GET', 'HEAD', 'OPTIONS'].includes(a.method.toUpperCase()));
+}
+
 /** Held actions first (they need a person), then by route, path and method, so the table reads the same every time. */
 export function sortActions(actions: readonly SkillAction[] | undefined): SkillAction[] {
   return [...(actions ?? [])].sort((a, b) => Number(b.hold) - Number(a.hold) || a.route.localeCompare(b.route) || a.path.localeCompare(b.path) || a.method.localeCompare(b.method) || a.id.localeCompare(b.id));

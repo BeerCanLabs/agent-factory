@@ -48,6 +48,8 @@ import type {
   UnreadDmsSummary,
   ConsoleReplyCause,
   ConsoleRepliesResponse,
+  UndeclaredAction,
+  AgentActionGrants,
 } from './types.js';
 
 import type { ChannelKind, ChannelRow } from '../views/channels-model.js';
@@ -257,6 +259,12 @@ export const factoryApi = {
   revokeAccountSession: (sid: string, owner?: string) => request<{ ok: boolean; revoked: string }>(`/account/sessions/${encodeURIComponent(sid)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`, { method: 'DELETE' }),
   listRefreshFamilies: (owner?: string) => request<{ lifetimes: AuthLifetimes; refreshFamilies: RefreshFamily[] }>(`/account/refresh-families${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`),
   legacyCredentialUse: (options?: Pick<RequestInit, 'signal'>) => request<{ source: string; ledgerAction?: string; kinds: { id: string; label?: string; detail?: string; count?: number; ledgerSamples?: number; lastSeenAt?: string; recent?: { ts: string; actor?: string; path: string; keyId?: string; ledgered?: boolean }[] }[] }>('/auth/legacy-credentials', options),
+  /** E11: which actions an agent may take at each connected service. */
+  getActionGrants: (agentId: string) => request<AgentActionGrants>(`/agents/${encodeURIComponent(agentId)}/action-grants`),
+  setActionGrants: (agentId: string, system: string, actions: Array<{ method: string; path: string; hold?: boolean }>) =>
+    request<AgentActionGrants>(`/agents/${encodeURIComponent(agentId)}/action-grants`, { method: 'PUT', body: JSON.stringify({ system, actions }) }),
+  /** E11: what agents tried at connected services that nobody approved, in the last `days` days (at most 7). */
+  undeclaredActions: (agentId?: string) => request<{ days: number; actions: UndeclaredAction[] }>(`/egress/undeclared-actions${agentId ? `?agent=${encodeURIComponent(agentId)}` : ''}`),
   revokeRefreshFamily: (familyId: string, owner?: string) => request<{ ok: boolean; revoked: string }>(`/account/refresh-families/${encodeURIComponent(familyId)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`, { method: 'DELETE' }),
   // Agent Registry & Lifecycle
   async listAgents(): Promise<AgentRecord[]> {

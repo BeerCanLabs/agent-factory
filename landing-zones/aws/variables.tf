@@ -966,6 +966,13 @@ variable "platform_key_secret_arns" {
   }
 }
 
+variable "enforce_declared_actions" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Refuse any action at a connected system that the agent does not declare or no admin has approved (E11). On by default. false records such actions and still sends them."
+}
+
 variable "gatekeeper_private_hosts" {
   type        = list(string)
   default     = []

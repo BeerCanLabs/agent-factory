@@ -111,7 +111,7 @@ describe('toLedgerEvent', () => {
       const e = toLedgerEvent({ agentId: 'a', type: 'action', action, method, pathShape });
       return [e.method, e.pathShape];
     };
-    for (const action of ['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED']) {
+    for (const action of ['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED', 'EGRESS_DENIED_ACTION_NOT_GRANTED']) {
       assert.deepEqual(row(action, 'POST', '/v1.0/me/messages/{}'), ['POST', '/v1.0/me/messages/{}']);
       assert.deepEqual(row(action, 'DELETE', '/'), ['DELETE', '/']);
       assert.deepEqual(row(action, 'POST', '/users/a@b.example/x%20y/{id}'), ['POST', '/users/{}/{}/{}'], 'a part of another form is not kept');
