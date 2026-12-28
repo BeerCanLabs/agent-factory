@@ -1,8 +1,11 @@
 // FinOps headroom: an agent that is out of budget shows red headroom labelled "exhausted, wakes refused".
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { AgentRecord } from '../api/types.js';
+import type { AgentRecord, WorkSpendReport } from '../api/types.js';
+import { SpendByWorkTable } from '../components/SpendByWork.js';
+import { WORK_WORDS } from '../components/spend-by-work-model.js';
 import { FinOpsView } from './FinOpsView.js';
 import { FleetView } from './FleetView.js';
 import { budgetLines, formatSpend, shareText, totalSpend } from '../components/spend-model.js';
@@ -32,6 +35,38 @@ describe('FinOps headroom', () => {
     assert.match(cell, /\$20\.00/);
     assert.match(cell, /\$20\.00 left this month/);
     assert.doesNotMatch(cell, /exhausted/);
+  });
+});
+
+describe('GAP-551: what the spending was for', () => {
+  const report = (over: Partial<WorkSpendReport> = {}): WorkSpendReport => ({
+    period: { month: '2026-12', start: '2026-12-01', end: '2026-12-29' },
+    totalUsd: 90,
+    calls: 9,
+    byWork: { conversation: { usd: 61.2, share: 0.68, calls: 5 }, schedule: { usd: 19.8, share: 0.22, calls: 2 }, helper: { usd: 9, share: 0.1, calls: 2 }, checks: { usd: 0, share: 0, calls: 0 }, unknown: { usd: 0, share: 0, calls: 0 } },
+    notConversation: { usd: 28.8, share: 0.32 },
+    ...over,
+  });
+  const html = (r: WorkSpendReport) => renderToStaticMarkup(<SpendByWorkTable report={r} period="current" onPeriod={() => {}} />);
+
+  it('lists each kind of work that was used, with its spend and share, and the share that is not conversation', () => {
+    const out = html(report());
+    assert.match(out, /32% of \$90\.00 was for something other than conversations\./);
+    assert.match(out, /data-work="schedule"[\s\S]*?\$19\.80[\s\S]*?22%/);
+    assert.doesNotMatch(out, /data-work="checks"|data-work="unknown"/);
+  });
+
+  it('shows work it cannot place and says so, and an empty month says nothing was spent', () => {
+    const out = html(report({ byWork: { unknown: { usd: 90, share: 1, calls: 3 } }, notConversation: { usd: 90, share: 1 } }));
+    assert.match(out, /data-work="unknown"/);
+    assert.match(out, /including work the factory can no longer place/);
+    assert.match(html(report({ totalUsd: 0, byWork: {}, notConversation: { usd: 0, share: null } })), /Nothing was spent/);
+  });
+
+  it('has words for every kind of work the factory reports', () => {
+    const source = readFileSync(new URL('../../../budget/src/work.ts', import.meta.url), 'utf8');
+    const kinds = /WORK_KINDS = \[([^\]]*)\]/.exec(source)![1].match(/[a-z]+/g)!;
+    assert.deepEqual(WORK_WORDS.map(([k]) => k).sort(), [...kinds].sort());
   });
 });
 

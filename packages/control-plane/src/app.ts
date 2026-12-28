@@ -66,7 +66,7 @@ import {
 } from '@beercanlabs/factory-registrar';
 import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, nextFromMailbox, noteStartStages, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue, type MailboxStore } from '@beercanlabs/factory-property-manager';
 import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
-import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
+import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, workOf, workOfCall, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
   AGENT_SCOPED,
   GrantStoreUnavailableError,
@@ -5982,10 +5982,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       }
     }
     // E1.5 (#296) & #345: parent and trigger attribution come from the run record; a writer's own parent/trigger fields are dropped.
-    const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, ...fields } = event;
+    const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, work: claimedWork, ...fields } = event;
+    // GAP-551: what kind of work a model call was for is decided here too; only `background` is taken from the egress.
+    const work = event.type === 'llm' && run ? workOfCall(workOf(run), isGatekeeperEgress && claimedWork === 'background') : undefined;
     const stored = state.ledger.append({
       ...fields,
       ...(run?.trigger ? { trigger: run.trigger } : {}),
+      ...(work ? { work } : {}),
       ...(run?.parentRunId ? { parentRunId: run.parentRunId, parentAgentId: run.parentAgentId } : {}),
       ...(isGatekeeperEgress ? {} : { costUsd: undefined }),
       agentId: event.agentId,

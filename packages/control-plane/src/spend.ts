@@ -3,6 +3,7 @@
  * cluster's compute allocation, and the factory budgets.
  *
  *   GET /api/v1/spend/report?period=current|last   the full report (`buildSpendReport`)
+ *   GET /api/v1/spend/work?period=current|last     model spend by what started the work (`spendByWork`)
  *   GET /api/v1/spend/compute                       live allocation: house services and agent tasks
  *   GET /api/v1/spend/budgets                       factory budgets and their history
  *   PUT /api/v1/spend/budgets                       set them (`spend.budget.set`, admin)
@@ -22,6 +23,7 @@ import {
   HOURS_PER_MONTH,
   hourlyUsd,
   periodWindow,
+  spendByWork,
   summarizeCloud,
   TtlCache,
   validateFactoryBudgets,
@@ -34,6 +36,7 @@ import {
   type RunInterval,
   type TaskSize,
 } from '@beercanlabs/factory-budget';
+import { LedgerRangeError } from '@beercanlabs/factory-ledger';
 import type { Principal } from '@beercanlabs/factory-auth';
 import { bearerOf, json, readJson, requirePrivilege, scopedSubscriptionSpendForCaller, type FactoryState } from './app.js';
 import { houseStaffPrivileges, isHouseStaff } from './house-staff.js';
@@ -210,6 +213,17 @@ export async function checkFactoryBudgets(state: FactoryState, now = new Date())
   return crossings.map((c) => c.key);
 }
 
+/**
+ * GAP-551: a month's model spend by what started the work, read from the ledger itself so it matches the ledger's total.
+ * This month is replayed across every segment; last month is read back from the sealed ones.
+ */
+export function workReport(state: FactoryState, period: Period, now = new Date()) {
+  const { start, end } = periodWindow(now, period);
+  const from = `${start}T00:00:00.000Z`;
+  const rows = period === 'current' ? state.ledger.replay({ from, types: ['llm'] }) : state.ledger.query({ from, to: `${end}T00:00:00.000Z` });
+  return { ...spendByWork(rows, (id) => state.runs.get(id), period, now), asOf: now.toISOString() };
+}
+
 async function computeReport(state: FactoryState, now = new Date()) {
   const source = state.treasury?.compute;
   if (!source) return { unavailable: 'no compute source on this landing zone', asOf: now.toISOString() };
@@ -269,6 +283,26 @@ export async function handleSpend(state: FactoryState, req: http.IncomingMessage
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: reader.agentId, type: 'action', action: 'SPEND_REPORT_READ', actor: reader.actor });
     if (p === 'current') void checkFactoryBudgets(state).catch((e) => console.error(`[accountant] budget check: ${e instanceof Error ? e.message : String(e)}`));
     json(res, 200, { ...report, subscriptions });
+    return true;
+  }
+  if (path === '/api/v1/spend/work' && req.method === 'GET') {
+    const reader = await spendReader(state, req, res);
+    if (!reader) return true;
+    const p = new URL(req.url ?? '/', 'http://x').searchParams.get('period') ?? 'current';
+    if (p !== 'current' && p !== 'last') {
+      json(res, 400, { error: 'period must be current or last' });
+      return true;
+    }
+    let report: ReturnType<typeof workReport>;
+    try {
+      report = workReport(state, p);
+    } catch (err) {
+      if (!(err instanceof LedgerRangeError)) throw err;
+      json(res, 422, { error: err.code, message: 'That month holds too many ledger rows to add up at once.' });
+      return true;
+    }
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: reader.agentId, type: 'action', action: 'SPEND_WORK_READ', actor: reader.actor });
+    json(res, 200, report);
     return true;
   }
   if (path === '/api/v1/spend/compute' && req.method === 'GET') {

@@ -349,6 +349,15 @@ export interface AgentModelAccess {
   notices: ModelReplacedNotice[];
 }
 
+/** `GET /api/v1/spend/work` (GAP-551): a month's AI spend by what started the work. */
+export interface WorkSpendReport {
+  period: { month: string; start: string; end: string };
+  totalUsd: number;
+  calls: number;
+  byWork: Record<string, { usd: number; share: number | null; calls: number }>;
+  notConversation: { usd: number; share: number | null };
+}
+
 /** Effective and configured model selection state for an agent (M2). */
 export interface AgentModelsState {
   agentId: string;

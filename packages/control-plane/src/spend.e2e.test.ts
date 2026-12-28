@@ -133,6 +133,43 @@ describe('GET /api/v1/spend (TSK-045, E7 explicit grant)', { concurrency: false 
     assert.equal((await call(port, '/api/v1/spend', 'GET', token)).status, 401);
   });
 
+  it('GAP-551: model spend by what started the work matches the ledger to the cent and says what is not conversation', async () => {
+    const start = (over: Record<string, unknown>) => state.runs.create({ agentId: 'donna', state: 'WORKING', actor: 'test', trigger: 'conversation', ...over } as never);
+    const charge = async (runId: string, costUsd: number, over: Record<string, unknown> = {}, token = GATEKEEPER_EGRESS) => {
+      const r = await call(port, '/api/v1/ledger', 'POST', token, { agentId: 'donna', runId, type: 'llm', actor: 'run:donna', model: 'm', inputTokens: 1, outputTokens: 1, costUsd, ...over });
+      assert.ok(r.status < 300, r.text);
+    };
+    const chat = start({});
+    const schedule = start({ trigger: 'schedule' });
+    await charge(chat.runId, 0.61);
+    await charge(chat.runId, 0.05, { work: 'background' });
+    await charge(schedule.runId, 0.2, { work: 'conversation' }); // the run record decides, not the row
+    await charge(schedule.runId, 0.02, { work: 'background' });
+    await charge(start({ trigger: 'subagent', parentRunId: schedule.runId, parentAgentId: 'donna' }).runId, 0.1);
+    await charge(start({ trigger: 'agent' }).runId, 0.03);
+    await charge(start({ trigger: 'webhook' }).runId, 0.04);
+    await charge(start({ trigger: 'smoke' }).runId, 0.07);
+    // A row from before rows carried their kind, whose run is gone.
+    ledger.append({ timestamp: new Date().toISOString(), agentId: 'donna', type: 'llm', runId: 'gone', costUsd: 0.015 });
+
+    const r = await call(port, '/api/v1/spend/work', 'GET', VIEWER);
+    assert.equal(r.status, 200, r.text);
+    const usd = Object.fromEntries(Object.entries(r.body.byWork as Record<string, { usd: number }>).filter(([, w]) => w.usd > 0).map(([k, w]) => [k, w.usd]));
+    // The two calls made before the tests came from a run with a trigger the factory does not name.
+    assert.deepEqual(usd, { conversation: 0.61, schedule: 0.22, background: 0.05, helper: 0.1, agent: 0.03, event: 0.04, checks: 0.07, other: 0.007, unknown: 0.015 });
+    const rows = ledger.query().filter((e) => e.type === 'llm' && typeof e.costUsd === 'number');
+    assert.equal(r.body.totalUsd.toFixed(2), rows.reduce((n, e) => n + e.costUsd!, 0).toFixed(2));
+    assert.equal(r.body.calls, rows.length);
+    assert.deepEqual(r.body.notConversation, { usd: 0.532, share: 0.4658 });
+    assert.ok(ledger.query().some((e) => e.action === 'SPEND_WORK_READ'));
+
+    assert.equal((await call(port, '/api/v1/spend/work?period=last', 'GET', VIEWER)).body.totalUsd, 0);
+    assert.equal((await call(port, '/api/v1/spend/work?period=year', 'GET', VIEWER)).status, 400);
+    assert.equal((await call(port, '/api/v1/spend/work')).status, 401);
+    assert.equal((await call(port, '/api/v1/spend/work', 'GET', (await tokenFor('castle', 'WORKING')).token)).status, 403);
+    assert.equal((await call(port, '/api/v1/spend/work', 'GET', (await tokenFor('finley', 'WORKING')).token)).status, 200);
+  });
+
   it('viewer principals may read; anonymous callers may not', async () => {
     assert.equal((await call(port, '/api/v1/spend', 'GET', VIEWER)).status, 200);
     assert.equal((await call(port, '/api/v1/spend', 'GET', ADMIN)).status, 200);

@@ -12,6 +12,8 @@ export type LedgerEvent = {
   runId?: string;
   /** Authoritative trigger of the run (`schedule`, `cron`, `conversation`, `discord`, `api`, `smoke`, etc., #345). */
   trigger?: string;
+  /** What started the work a model call was made for (`conversation`, `schedule`, `helper`, …), decided by the control plane from the run record. */
+  work?: string;
   /** #783: the surface a DM went through (an identifier, never content). */
   surface?: string;
   /** #772: short refusal/error identifier on a handoff failure (never free text or content). */
@@ -193,6 +195,7 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'requestId',
   'runId',
   'trigger',
+  'work',
   'surface',
   'reason',
   'tightening',
@@ -433,6 +436,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (raw.turnId !== undefined) event.turnId = String(raw.turnId);
   const ident = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(v);
   if (ident(raw.trigger)) event.trigger = raw.trigger;
+  if (ident(raw.work)) event.work = raw.work;
   if (ident(raw.surface)) event.surface = raw.surface;
   if (typeof raw.reason === 'string' && !raw.reason.startsWith('fk_') && /^[a-z0-9_]{1,64}$/.test(raw.reason)) event.reason = raw.reason;
   if (typeof raw.tightening === 'boolean') event.tightening = raw.tightening;
