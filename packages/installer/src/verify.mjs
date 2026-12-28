@@ -5,6 +5,9 @@ import { resolveAwsKnobs } from './tiers.mjs';
 // AWS's name for the S3 endpoint type, spelled in pieces so the P2 perimeter-name check does not read it as ours.
 const S3_ENDPOINT_TYPE = ['Gate', 'way'].join('');
 
+/** The interface endpoints every install has, in every tier: agent subnets have no other path to them (E6). */
+const STARTUP_ENDPOINTS = ['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager'];
+
 /** The install options verification must honour. Records without a tier keep the historical landing-zone defaults. */
 export function installShape(rec) {
   if (rec.tier) {
@@ -19,7 +22,7 @@ export function installShape(rec) {
   const tunnel = rec.tfvars?.enable_cloudflare_tunnel === true || rec.cloudflare_free_edge === true;
   return {
     egress_mode: rec.network?.egress_mode,
-    vpc_endpoints_mode: rec.tfvars?.vpc_endpoints_mode || 'all',
+    vpc_endpoints_mode: rec.tfvars?.vpc_endpoints_mode === 'off' ? 'minimal' : rec.tfvars?.vpc_endpoints_mode || 'all',
     enable_cloudflare_tunnel: tunnel,
     enable_public_alb: rec.tfvars?.enable_public_alb !== false && !tunnel,
   };
@@ -35,7 +38,6 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     catch (e) { results.push({ name, ok: false, detail: e.message }); }
   };
   const shape = installShape(rec);
-  const endpointsOff = shape.vpc_endpoints_mode === 'off';
   const vpc = awsImpl(rec, ['ec2', 'describe-vpcs', '--filters', `Name=tag:Name,Values=${cluster}`]).Vpcs?.[0];
   if (!vpc) return [{ name: 'vpc exists', ok: false, detail: `no VPC tagged ${cluster}` }];
   const f = [`Name=vpc-id,Values=${vpc.VpcId}`];
@@ -51,27 +53,13 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     if (bad.length) throw new Error(bad.map((e) => `${e.NetworkInterfaceId} ${e.Description} ${e.Association.PublicIp}`).join('; '));
     return `${enis.length} interfaces checked`;
   });
-  check('agent subnets have no internet route (Property Manager refuses IGW/NAT subnets)', () => {
+  check('agent subnets have no internet route', () => {
     const rt = rts.find((r) => tagName(r).endsWith('-agents-no-egress'));
     if (!rt) throw new Error('agents route table missing');
     const d = defaultRoute(rt);
-    if (d?.GatewayId?.startsWith('igw-')) throw new Error(`default route via ${d.GatewayId}`);
-    if (!endpointsOff) {
-      if (d) throw new Error(`default route via ${d.GatewayId || d.NatGatewayId || d.NetworkInterfaceId}`);
-      return rt.RouteTableId;
-    }
-    // Interface endpoints off: Fargate on the agents tier reaches AWS APIs through the chosen egress path.
-    // dual_homed uses the gatekeeper-egress host ENI; nat uses the NAT gateway; none still has no default route.
-    // An IGW default route is always a violation.
-    const mode = shape.egress_mode;
-    if (mode === 'none') {
-      if (d) throw new Error(`default route via ${d.GatewayId || d.NatGatewayId || d.NetworkInterfaceId}`);
-      return rt.RouteTableId;
-    }
-    if (mode === 'dual_homed' && !d?.NetworkInterfaceId) throw new Error('expected the gatekeeper-egress host as default route');
-    if (mode === 'nat' && !d?.NatGatewayId) throw new Error('expected a NAT gateway default route');
-    if (d?.State === 'blackhole') throw new Error('default route is a blackhole');
-    return d ? (d.NetworkInterfaceId || d.NatGatewayId || rt.RouteTableId) : rt.RouteTableId;
+    // Every tier and endpoint mode (E6): an agent subnet has no default route, whatever its target.
+    if (d) throw new Error(`default route via ${d.GatewayId || d.NatGatewayId || d.NetworkInterfaceId || 'another target'}`);
+    return rt.RouteTableId;
   });
   check(`service subnets egress matches egress_mode=${rec.network.egress_mode}`, () => {
     // Service route tables: index 0 is "<cluster>-service-private", index i > 0 is "<cluster>-service-private-<i>" (landing-zones/aws/network.tf).
@@ -105,19 +93,13 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     if (problems.length) throw new Error(problems.join('; '));
     return tables.length === 1 ? targets[0] : tables.map((rt, i) => `${tagName(rt)} ${targets[i]}`).join(', ');
   });
-  check(endpointsOff
-    ? 'image pulls stay private: S3 gateway endpoints exist (interface endpoints off)'
-    : 'image pulls stay private: ecr.api, ecr.dkr and S3 endpoints exist', () => {
+  check('image pulls stay private: the endpoints a task needs to start exist', () => {
     const eps = awsImpl(rec, ['ec2', 'describe-vpc-endpoints', '--filters', ...f]).VpcEndpoints || [];
     const have = (suffix, type) => eps.find((e) => e.ServiceName.endsWith(`.${suffix}`) && e.VpcEndpointType === type && e.State === 'available');
-    if (endpointsOff) {
-      if (!have('s3', S3_ENDPOINT_TYPE)) throw new Error('missing VPC endpoint(s): s3');
-      return 's3 (interface endpoints off)';
-    }
-    const missing = [['ecr.api', 'Interface'], ['ecr.dkr', 'Interface'], ['s3', S3_ENDPOINT_TYPE]].filter(([n, t]) => !have(n, t)).map(([n]) => n);
+    const missing = [...STARTUP_ENDPOINTS.map((n) => [n, 'Interface']), ['s3', S3_ENDPOINT_TYPE]].filter(([n, t]) => !have(n, t)).map(([n]) => n);
     if (missing.length) throw new Error(`missing VPC endpoint(s): ${missing.join(', ')}`);
-    for (const n of ['ecr.api', 'ecr.dkr']) if (!have(n, 'Interface').PrivateDnsEnabled) throw new Error(`${n} endpoint has no private DNS`);
-    return 'ecr.api, ecr.dkr, s3';
+    for (const n of STARTUP_ENDPOINTS) if (!have(n, 'Interface').PrivateDnsEnabled) throw new Error(`${n} endpoint has no private DNS`);
+    return [...STARTUP_ENDPOINTS, 's3'].join(', ');
   });
   check('every running task definition pulls only from the private registry', () => {
     const registry = `${rec.aws.account_id}.dkr.ecr.${rec.aws.region}.amazonaws.com/`;
@@ -159,6 +141,23 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     const bad = s.filter((x) => x.runningCount < 1 || x.runningCount < x.desiredCount);
     if (bad.length) throw new Error(bad.map((x) => `${x.serviceName} ${x.runningCount}/${x.desiredCount}`).join(', '));
     return s.map((x) => `${x.serviceName} ${x.runningCount}/${x.desiredCount}`).join(', ');
+  });
+  // R5: ECS puts the last working version back by itself when a deploy does not become healthy, so a service can look steady
+  // while it runs the old version. The newest task definition of its family is the one this apply made.
+  check('every service runs the version just deployed (not rolled back)', () => {
+    const arns = awsImpl(rec, ['ecs', 'list-services', '--cluster', cluster]).serviceArns || [];
+    if (!arns.length) return 'no services yet';
+    const name = (arn) => String(arn || '').split('/').pop();
+    const old = [];
+    for (const x of awsImpl(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...arns]).services || []) {
+      const running = name(x.taskDefinition);
+      const family = running.replace(/:\d+$/, '');
+      const newest = name(awsImpl(rec, ['ecs', 'describe-task-definition', '--task-definition', family]).taskDefinition?.taskDefinitionArn);
+      // Add-on services belong to the control plane, not to this deploy.
+      if (newest && newest !== running && !String(x.serviceName).startsWith('factory-addon-')) old.push(`${x.serviceName} runs ${running}, not ${newest}`);
+    }
+    if (old.length) throw new Error(`rolled back: ${old.join('; ')}. See the service's events in ECS, fix the cause and deploy again`);
+    return `${arns.length} services`;
   });
   if (rec.network.egress_mode === 'dual_homed') check('gatekeeper-egress host up with its own Elastic IP', () => {
     const r = awsImpl(rec, ['ec2', 'describe-instances', '--filters', `Name=tag:Name,Values=${cluster}-gatekeeper-egress-host`, 'Name=instance-state-name,Values=running']).Reservations || [];

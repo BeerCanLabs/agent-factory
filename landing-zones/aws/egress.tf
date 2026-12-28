@@ -7,7 +7,7 @@
 #     in a private service subnet (it is the service subnets' default route); eth1 sits in an edge subnet with its own
 #     Elastic IP and a security group with NO inbound rules. The host forwards and source-NATs service traffic out of
 #     eth1. No NAT gateway cost. EC2 auto-recovery keeps both interfaces and the EIP on a hardware fault.
-#   nat (enterprise opt-in): a dedicated managed NAT gateway in an edge subnet; gatekeeper-egress stays on Fargate Spot.
+#   nat (enterprise opt-in): a dedicated managed NAT gateway in an edge subnet; gatekeeper-egress runs on Fargate.
 #   none: no default route at all. Needs acknowledge_no_egress = true and is flagged by validation and CI.
 
 data "aws_ssm_parameter" "ecs_ami" {
@@ -26,18 +26,6 @@ resource "aws_security_group" "egress_host" {
     to_port         = 0
     security_groups = [aws_security_group.control_plane.id, aws_security_group.gatekeeper_ingress.id, aws_security_group.gatekeeper_egress.id]
     description     = "platform services only (never agents)"
-  }
-  # Interface endpoints off: Fargate platform traffic from the agents tier (image pulls, logs, secrets, STS, Bedrock)
-  # reaches AWS APIs through this host. CIDR sources avoid a cycle with the agents security group and the S3 endpoint.
-  dynamic "ingress" {
-    for_each = var.existing_vpc_id == null && var.vpc_endpoints_mode == "off" ? [1] : []
-    content {
-      protocol    = "-1"
-      from_port   = 0
-      to_port     = 0
-      cidr_blocks = local.agents_subnet_cidrs
-      description = "agents tier when Interface endpoints are off"
-    }
   }
   egress {
     protocol    = "-1"
@@ -151,7 +139,73 @@ resource "aws_cloudwatch_metric_alarm" "egress_host_recover" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   dimensions          = { InstanceId = aws_instance.egress_host[0].id }
-  alarm_actions       = ["arn:aws:automate:${var.aws_region}:ec2:recover"]
+  alarm_actions       = concat(["arn:aws:automate:${var.aws_region}:ec2:recover"], local.alarm_actions)
+}
+
+# R5 (GAP-484): the operating system stopped answering while the hardware is fine. Recovery does not cover that; a reboot does.
+resource "aws_cloudwatch_metric_alarm" "egress_host_reboot" {
+  count               = var.egress_mode == "dual_homed" ? 1 : 0
+  alarm_name          = "${local.name}-egress-host-reboot"
+  alarm_description   = "The outbound host stopped answering its instance check. AWS reboots it."
+  namespace           = "AWS/EC2"
+  metric_name         = "StatusCheckFailed_Instance"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  dimensions          = { InstanceId = aws_instance.egress_host[0].id }
+  alarm_actions       = concat(["arn:aws:automate:${var.aws_region}:ec2:reboot"], local.alarm_actions)
+}
+
+# R5 (GAP-484): the host keeps the image it was made from (ignore_changes above), so its packages are patched in place, once
+# a week, and it reboots only when a patch needs it. Outbound traffic stops for the few minutes a reboot takes.
+resource "aws_ssm_maintenance_window" "egress_host_patch" {
+  count             = var.egress_mode == "dual_homed" ? 1 : 0
+  name              = "${local.name}-egress-host-patch"
+  schedule          = var.egress_host_patch_schedule
+  schedule_timezone = "UTC"
+  duration          = 2
+  cutoff            = 1
+}
+
+resource "aws_ssm_maintenance_window_target" "egress_host_patch" {
+  count         = var.egress_mode == "dual_homed" ? 1 : 0
+  window_id     = aws_ssm_maintenance_window.egress_host_patch[0].id
+  name          = "egress-host"
+  resource_type = "INSTANCE"
+  targets {
+    key    = "InstanceIds"
+    values = [aws_instance.egress_host[0].id]
+  }
+}
+
+resource "aws_ssm_maintenance_window_task" "egress_host_patch" {
+  count           = var.egress_mode == "dual_homed" ? 1 : 0
+  window_id       = aws_ssm_maintenance_window.egress_host_patch[0].id
+  name            = "patch"
+  task_type       = "RUN_COMMAND"
+  task_arn        = "AWS-RunPatchBaseline"
+  priority        = 1
+  max_concurrency = "1"
+  max_errors      = "1"
+  targets {
+    key    = "WindowTargetIds"
+    values = [aws_ssm_maintenance_window_target.egress_host_patch[0].id]
+  }
+  task_invocation_parameters {
+    run_command_parameters {
+      timeout_seconds = 3600
+      parameter {
+        name   = "Operation"
+        values = ["Install"]
+      }
+      parameter {
+        name   = "RebootOption"
+        values = ["RebootIfNeeded"]
+      }
+    }
+  }
 }
 
 # The private service subnets' only default route (none when egress_mode = none).

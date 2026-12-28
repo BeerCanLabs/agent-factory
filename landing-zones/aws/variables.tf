@@ -640,6 +640,16 @@ variable "enable_flow_logs" {
   description = "VPC flow logs (all traffic) to CloudWatch Logs."
 }
 
+variable "dns_threat_detection" {
+  type        = string
+  default     = "off"
+  description = "Route 53 Resolver DNS Firewall Advanced on the agents' VPC: off (default), alert (matches are marked in the DNS query log) or block. AWS bills a fixed hourly fee for each VPC (third-party figures: about $115 a month), so check the Route 53 price page first. Lookups are logged whatever this is set to."
+  validation {
+    condition     = contains(["off", "alert", "block"], var.dns_threat_detection)
+    error_message = "dns_threat_detection must be off, alert or block."
+  }
+}
+
 variable "enable_waf" {
   type        = bool
   default     = true
@@ -649,10 +659,10 @@ variable "enable_waf" {
 variable "vpc_endpoints_mode" {
   type        = string
   default     = "all"
-  description = "Interface VPC endpoints in the factory-managed VPC. all (default): the nine Interface endpoints (ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, sts, ecs, ssm, monitoring). off: those Interface endpoints are omitted; the free S3 and DynamoDB Gateway endpoints stay enabled. Existing-VPC and island placement keep their own endpoint sets and ignore this knob."
+  description = "Interface VPC endpoints in the factory-managed VPC. all (default): the seven Interface endpoints (ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, sts, ecs). minimal: only the four an agent or add-on task needs to start (ecr.api, ecr.dkr, logs, secretsmanager); platform services reach the other AWS APIs through the egress point. off: the old name for minimal. Agent subnets have no internet route in any mode (E6). The free S3 and DynamoDB Gateway endpoints are always on. Existing-VPC and island placement keep their own endpoint sets and ignore this knob."
   validation {
-    condition     = contains(["all", "off"], var.vpc_endpoints_mode)
-    error_message = "vpc_endpoints_mode must be all or off."
+    condition     = contains(["all", "minimal", "off"], var.vpc_endpoints_mode)
+    error_message = "vpc_endpoints_mode must be all or minimal (off is accepted as the old name for minimal)."
   }
 }
 
@@ -670,7 +680,8 @@ variable "enable_public_alb" {
 
 variable "cloudflared_image" {
   type        = string
-  default     = "cloudflare/cloudflared:2025.8.1"
+  # 2025.8.1, by digest (every architecture), so the image cannot change under the tag.
+  default     = "cloudflare/cloudflared@sha256:b77d84e8704db38db22c22661cf7e56468c526e3a6a5fe9c8b7c151452fa1472"
   description = "Image for the cloudflared sidecar on gatekeeper-ingress. Used only when enable_cloudflare_tunnel is true."
 }
 
@@ -898,10 +909,10 @@ variable "existing_egress_route_table_ids" {
 variable "control_plane_outbound_via_gatekeeper" {
   type        = bool
   default     = false
-  description = "The control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Allowed in island placement, and in the factory-managed VPC when vpc_endpoints_mode = off. Do not combine with control_plane_outbound_https_proxy."
+  description = "The control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Allowed in island placement, and in the factory-managed VPC when vpc_endpoints_mode = minimal. Do not combine with control_plane_outbound_https_proxy."
   validation {
-    condition     = !var.control_plane_outbound_via_gatekeeper || ((var.existing_vpc_service_placement == "island" || (var.existing_vpc_id == null && var.vpc_endpoints_mode == "off")) && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
-    error_message = "control_plane_outbound_via_gatekeeper needs island placement or vpc_endpoints_mode = off, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
+    condition     = !var.control_plane_outbound_via_gatekeeper || ((var.existing_vpc_service_placement == "island" || (var.existing_vpc_id == null && var.vpc_endpoints_mode != "all")) && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
+    error_message = "control_plane_outbound_via_gatekeeper needs island placement or vpc_endpoints_mode = minimal, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
   }
 }
 
@@ -918,9 +929,49 @@ variable "control_plane_tunnel_hosts" {
 variable "control_plane_outbound_https_proxy" {
   type        = string
   default     = ""
-  description = "An outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Applied in island placement, and in the factory-managed VPC when vpc_endpoints_mode = off. Ignored otherwise. Do not put credentials in the URL; this value appears in the task definition."
+  description = "An outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Applied in island placement, and in the factory-managed VPC when vpc_endpoints_mode = minimal. Ignored otherwise. Do not put credentials in the URL; this value appears in the task definition."
   validation {
     condition     = var.control_plane_outbound_https_proxy == "" || can(regex("^https?://[^/@:\\s]+(:[0-9]+)?/?$", var.control_plane_outbound_https_proxy))
     error_message = "control_plane_outbound_https_proxy must be empty or an http:// or https:// URL with a host, optional port and no credentials or path."
+  }
+}
+
+variable "alarm_topic_arn" {
+  type        = string
+  default     = ""
+  description = "SNS topic the alarms notify (R5): a service or the outbound host stopped, server errors at the load balancer, a refused read of a factory secret. The operator makes the topic and its subscriptions; its policy must let cloudwatch.amazonaws.com and events.amazonaws.com publish. Empty: alarms show in CloudWatch and notify nobody."
+  validation {
+    condition     = var.alarm_topic_arn == "" || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$", var.alarm_topic_arn))
+    error_message = "alarm_topic_arn must be an SNS topic ARN or empty."
+  }
+}
+
+variable "egress_host_patch_schedule" {
+  type        = string
+  default     = "cron(0 3 ? * SUN *)"
+  description = "When the outbound host (egress_mode = dual_homed) installs patches, UTC. A patch that needs a reboot stops outbound traffic for a few minutes. Default: Sunday 03:00."
+  validation {
+    condition     = can(regex("^(cron|rate)\\(.+\\)$", var.egress_host_patch_schedule))
+    error_message = "egress_host_patch_schedule must be a cron(...) or rate(...) expression."
+  }
+}
+
+variable "platform_key_secret_arns" {
+  type        = map(string)
+  default     = {}
+  description = "The platform's own key secrets (K7): FACTORY_TOKEN, GATEKEEPER_INGRESS_TOKEN, FACTORY_CALLBACK_SIGNING_KEY, FACTORY_AS_SIGNING_KEY and ECHO_WEBHOOK_SECRET, each with its Secrets Manager ARN. The installer makes them and sets this. Empty (default) looks the existing factory/<env>/ secrets up by name. Never a value."
+  validation {
+    condition     = length(var.platform_key_secret_arns) == 0 || (toset(keys(var.platform_key_secret_arns)) == toset(["FACTORY_TOKEN", "GATEKEEPER_INGRESS_TOKEN", "FACTORY_CALLBACK_SIGNING_KEY", "FACTORY_AS_SIGNING_KEY", "ECHO_WEBHOOK_SECRET"]) && alltrue([for a in values(var.platform_key_secret_arns) : can(regex("^arn:aws:secretsmanager:", a))]))
+    error_message = "platform_key_secret_arns is empty or names exactly the five platform keys, each with a Secrets Manager ARN."
+  }
+}
+
+variable "gatekeeper_private_hosts" {
+  type        = list(string)
+  default     = []
+  description = "Private systems agents may reach through the gatekeeper-egress, each by name (host or host:port). Empty (default): a host that resolves to a private address is refused, whatever an agent's policy says. Policy still decides which agent may use a host listed here. No wildcard and no IP address."
+  validation {
+    condition     = alltrue([for h in var.gatekeeper_private_hosts : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\\.[a-z][a-z0-9-]*(:[0-9]{1,5})?$", h))])
+    error_message = "gatekeeper_private_hosts takes lower-case host names, each with an optional port: no wildcard, scheme, path or IP address."
   }
 }

@@ -88,37 +88,37 @@ run "existing_two_az_nat_install" {
   command = plan
 
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 9 && length(aws_nat_gateway.egress) == 2 && length(aws_lb.factory) == 1
+    condition     = length(aws_vpc_endpoint.interface) == 7 && length(aws_nat_gateway.egress) == 2 && length(aws_lb.factory) == 1
     error_message = "the existing 2-AZ nat install plans Interface endpoints, two NAT gateways and the public ALB"
   }
   assert {
-    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(aws_secretsmanager_secret.generated) == 7
+    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 5
     error_message = "the existing install keeps EFS, S3 and generated secrets"
   }
 }
 
-run "turn_interface_endpoints_off" {
+run "switch_to_startup_endpoints_only" {
   command = plan
 
   variables {
-    vpc_endpoints_mode = "off"
+    vpc_endpoints_mode = "minimal"
   }
 
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 0
-    error_message = "turning vpc_endpoints_mode off removes the Interface endpoints"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "secretsmanager"])
+    error_message = "minimal keeps only the start-up Interface endpoints"
   }
   assert {
     condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
-    error_message = "gateway endpoints stay when Interface endpoints turn off"
+    error_message = "gateway endpoints stay when Interface endpoints are reduced"
   }
   assert {
     condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && aws_s3_bucket.ledger_worm.force_destroy == false && aws_s3_bucket.config.force_destroy == false
     error_message = "EFS and S3 data stores stay in the plan"
   }
   assert {
-    condition     = length(aws_secretsmanager_secret.generated) == 7
-    error_message = "generated Secrets Manager secrets stay in the plan"
+    condition     = length(data.aws_secretsmanager_secret.platform_key) == 5
+    error_message = "the platform keys are read by name, whatever the knobs"
   }
 }
 
@@ -134,7 +134,7 @@ run "switch_nat_to_dual_homed" {
     error_message = "switching nat to dual_homed removes NAT gateways and adds the dual-homed host"
   }
   assert {
-    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(aws_secretsmanager_secret.generated) == 7
+    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 5
     error_message = "egress mode change keeps EFS, S3 and secrets"
   }
 }
@@ -174,7 +174,7 @@ run "enable_cloudflare_tunnel_omit_alb" {
     error_message = "Starter/Standard Cloudflare Free omits the public ALB and WAF"
   }
   assert {
-    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && aws_s3_bucket.config.force_destroy == false && length(aws_secretsmanager_secret.generated) == 7
+    condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && aws_s3_bucket.config.force_destroy == false && length(data.aws_secretsmanager_secret.platform_key) == 5
     error_message = "omitting the ALB keeps EFS, S3 and secrets"
   }
 }

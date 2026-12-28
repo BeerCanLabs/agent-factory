@@ -13,8 +13,11 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
   }
 }
 
-# Execution role: used by ECS itself to pull images and inject each task definition's `secrets`.
-# Task code never receives these credentials.
+# Execution roles: used by ECS itself to pull images and inject each task definition's `secrets`. Task code never receives
+# these credentials. P3 (GAP-482): three, so none reads more than its tasks declare. `execution` starts the platform
+# services and is passed by Terraform only; `agent_execution` starts the agents this module defines; `addon_execution`
+# starts add-ons, which hold no secret (AS4). Agents registered through the API get a role each (AgentExecutionRole-*),
+# bounded by agent_role_boundary below.
 resource "aws_iam_role" "execution" {
   name               = "${local.name}-exec"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
@@ -31,7 +34,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat(
-      [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = "${local.secret_arn}/*" }],
+      [{ Sid = "InjectPlatformSecrets", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = local.platform_task_secret_arns }],
       # #939: the first-run setup code is for account admins only; no task ever gets it injected.
       [{ Sid = "NeverReadSetupCode", Effect = "Deny", Action = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"], Resource = local.setup_code_arn }],
       # E4: runtime-added system credentials are read only by the gatekeeper-egress's task role, never injected by ECS.
@@ -45,7 +48,57 @@ resource "aws_iam_role_policy" "execution_secrets" {
   })
 }
 
+resource "aws_iam_role" "agent_execution" {
+  name               = "${local.name}-agent-exec"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "agent_execution" {
+  role       = aws_iam_role.agent_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "agent_execution_secrets" {
+  name = "inject-agent-secrets"
+  role = aws_iam_role.agent_execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "InjectAgentSecrets", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = "${local.secret_arn}/*" },
+      {
+        Sid      = "NeverReadFactorySecrets"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource = concat(local.platform_secret_arns, local.provider_secret_arns, local.keymaster_grant_arns, local.keymaster_app_arns, [local.setup_code_arn, local.runtime_secret_arns])
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role" "addon_execution" {
+  count              = local.addons_on ? 1 : 0
+  name               = "${local.name}-addon-exec"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "addon_execution" {
+  count      = local.addons_on ? 1 : 0
+  role       = aws_iam_role.addon_execution[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
 locals {
+  # P3 (GAP-482): the platform's own secrets, by name (`-??????` is the suffix AWS appends to a secret's ARN).
+  # ECHO_WEBHOOK_SECRET is left out: it is made for the example agent, which declares and receives it.
+  # FACTORY_RUN_TOKEN_KEY, GATEKEEPER_INGRESS_OPERATOR_TOKEN and GATEKEEPER_EGRESS_TOKEN are left over in older installs; nothing uses them.
+  platform_secret_names = concat(tolist(setsubtract(local.platform_keys, ["ECHO_WEBHOOK_SECRET"])), ["FACTORY_RUN_TOKEN_KEY", "GATEKEEPER_INGRESS_OPERATOR_TOKEN", "GATEKEEPER_EGRESS_TOKEN", "BREAK_GLASS_KEY", "SETUP_CODE_DIGEST", "CLOUDFLARE_TUNNEL_TOKEN", "FACTORY_TOKENS"])
+  # The operator-named platform secrets, which may live outside the factory prefix.
+  platform_named_secret_arns = distinct(compact([var.agent_source_token_secret_arn, var.buzz_invite_code_secret_arn, var.cloudflare_tunnel_token_secret_arn]))
+  # Never readable by an agent's or add-on's start-up identity, nor by the gatekeeper-egress.
+  platform_secret_arns = concat([for n in local.platform_secret_names : "${local.secret_arn}/${n}-??????"], ["${local.secret_arn}/FACTORY_KEY_*"], local.platform_named_secret_arns)
+  # What the platform services' task definitions declare (ecs.tf); the operator-named ones have their own statements above.
+  platform_task_secret_arns = concat([for n in ["FACTORY_TOKEN", "GATEKEEPER_INGRESS_TOKEN", "FACTORY_CALLBACK_SIGNING_KEY"] : "${local.secret_arn}/${n}-??????"], ["${local.secret_arn}/FACTORY_KEY_*"])
+
   feature_route_catalog_default = "[{\"id\":\"discord\",\"kind\":\"http\",\"upstream\":\"https://discord.com/api/v10\",\"credential\":{\"secret\":\"{agent}_DISCORD_BOT_TOKEN\",\"header\":\"authorization\",\"format\":\"Bot {}\"},\"stripSignInLinks\":true,\"maxContentChars\":2000},{\"id\":\"notion\",\"kind\":\"http\",\"upstream\":\"https://api.notion.com\",\"credential\":{\"secret\":\"NOTION_API_KEY\",\"header\":\"authorization\",\"format\":\"Bearer {}\"}},{\"id\":\"google-calendar\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/calendar/v3\",\"connection\":\"google\"},{\"id\":\"google-oauth\",\"kind\":\"http\",\"upstream\":\"https://oauth2.googleapis.com\"},{\"id\":\"google-gmail\",\"kind\":\"http\",\"upstream\":\"https://gmail.googleapis.com\",\"connection\":\"google\"},{\"id\":\"google-drive\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/drive/v3\",\"connection\":\"google\"},{\"id\":\"google-drive-upload\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/upload/drive/v3\",\"connection\":\"google\"},{\"id\":\"google-health\",\"kind\":\"http\",\"upstream\":\"https://health.googleapis.com\",\"connection\":\"google\",\"scopes\":[\"https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly\",\"https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly\",\"https://www.googleapis.com/auth/googlehealth.sleep.readonly\"]},{\"id\":\"google-storage\",\"kind\":\"http\",\"upstream\":\"https://storage.googleapis.com\",\"connection\":\"google-service-account\",\"scopes\":[\"https://www.googleapis.com/auth/devstorage.read_write\"]},{\"id\":\"github\",\"kind\":\"http\",\"upstream\":\"https://api.github.com\",\"credential\":{\"secret\":\"{agent}_GITHUB_TOKEN\",\"header\":\"authorization\",\"format\":\"Bearer {}\",\"fallback\":false}},{\"id\":\"motion\",\"kind\":\"http\",\"upstream\":\"https://api.usemotion.com/v1\",\"credential\":{\"secret\":\"MOTION_API_KEY\",\"header\":\"x-api-key\"}},{\"id\":\"linkedin\",\"kind\":\"http\",\"upstream\":\"https://api.linkedin.com\",\"connection\":\"linkedin\",\"hold\":{\"methods\":[\"POST\",\"PUT\",\"PATCH\",\"DELETE\"],\"preview\":\"linkedin-post\"},\"oauth\":{\"kind\":\"oauth-user\",\"authUrl\":\"https://www.linkedin.com/oauth/v2/authorization\",\"tokenUrl\":\"https://www.linkedin.com/oauth/v2/accessToken\",\"clientSecret\":\"LINKEDIN_OAUTH_CLIENT\",\"authParams\":{},\"refresh\":false}},{\"id\":\"google\",\"name\":\"Google (OAuth)\",\"kind\":\"http\",\"upstream\":\"https://accounts.google.com\",\"oauth\":{\"kind\":\"oauth-user\",\"authUrl\":\"https://accounts.google.com/o/oauth2/v2/auth\",\"tokenUrl\":\"https://oauth2.googleapis.com/token\",\"clientSecret\":\"GOOGLE_OAUTH_CLIENT\",\"authParams\":{\"access_type\":\"offline\",\"prompt\":\"consent\",\"include_granted_scopes\":\"true\"}}},{\"id\":\"google-service-account\",\"name\":\"Google service account\",\"kind\":\"http\",\"upstream\":\"https://oauth2.googleapis.com\",\"oauth\":{\"kind\":\"jwt-bearer\",\"tokenUrl\":\"https://oauth2.googleapis.com/token\",\"keySecret\":\"GOOGLE_SERVICE_ACCOUNT\",\"defaultScopes\":[\"https://www.googleapis.com/auth/devstorage.read_write\"]}}]"
   # By name, not by resource: the Keymaster creates these secrets (K5). `-??????` is the suffix AWS appends to
   # a secret's ARN, so NOTION_API_KEY never also matches NOTION_API_KEY_OTHER.
@@ -145,7 +198,7 @@ resource "aws_iam_role_policy" "control_plane" {
       {
         Effect = "Allow"
         Action = ["iam:PassRole"]
-        Resource = concat([aws_iam_role.execution.arn], [for r in aws_iam_role.agent : r.arn], [
+        Resource = concat([aws_iam_role.agent_execution.arn], [for r in aws_iam_role.agent : r.arn], [
           "arn:aws:iam::${var.account_id}:role/factory-agent-exec-*",
           "arn:aws:iam::${var.account_id}:role/factory-agent-task-*"
         ])
@@ -390,6 +443,20 @@ resource "aws_iam_role_policy" "accountant" {
   })
 }
 
+# ---- console and Garrison ----------------------------------------------------------------------
+# P3 (GAP-481): neither calls a cloud API, so each has an identity of its own with no rights. Attach nothing to them.
+
+resource "aws_iam_role" "console" {
+  name               = "${local.name}-console"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
+resource "aws_iam_role" "garrison" {
+  count              = local.garrison_on ? 1 : 0
+  name               = "${local.name}-garrison"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+}
+
 # ---- gatekeeper-egress ---------------------------------------------------------------------------------
 
 resource "aws_iam_role" "gatekeeper_egress" {
@@ -408,6 +475,13 @@ resource "aws_iam_role_policy" "gatekeeper_egress" {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
         Resource = concat(local.provider_secret_arns, ["${local.secret_arn}/*"])
+      },
+      {
+        # P3 (GAP-482): the platform's own keys. ECS injects the ones this service uses at start, with the execution role.
+        Sid      = "NeverReadPlatformSecrets"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource = local.platform_secret_arns
       },
       {
         Sid      = "NeverReadSetupCode"
@@ -510,6 +584,13 @@ resource "aws_iam_policy" "agent_role_boundary" {
         Effect   = "Deny"
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
         Resource = local.provider_secret_arns
+      },
+      {
+        # P3 (GAP-482): no agent role starts a task with one of the platform's own keys.
+        Sid      = "NeverReadPlatformSecrets"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource = local.platform_secret_arns
       },
       # E4: no agent role, whatever inline policy it is given, reads or creates a runtime-added system's credential.
       local.runtime_secret_statements.boundary_deny,

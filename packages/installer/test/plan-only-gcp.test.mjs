@@ -165,12 +165,10 @@ test('plan-only skip-project path finishes a local plan without the placeholder 
     const stdin = new PassThrough();
     stdin.isTTY = true;
     const answers = [
-      'plan-skip-project', 'gcp', 'starter',
-      '', '',
+      'plan-skip-project', 'gcp', 'standard',
       '__skip__',
       'us-central1',
       'example.org',
-      '',
       'yes',
       'admin@example.org',
       'continue',
@@ -230,7 +228,7 @@ test('interactive plan-only GCP with missing ADC does not open gcloud login', as
     const stdin = new PassThrough();
     stdin.isTTY = true;
     const answers = [
-      'interactive-plan-adc', 'gcp', 'starter', 'no',
+      'interactive-plan-adc', 'gcp', 'standard',
       'acme-factory-01',
       'us-central1',
       'example.org',

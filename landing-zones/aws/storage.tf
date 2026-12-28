@@ -30,6 +30,25 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "mind" {
   }
 }
 
+# R1 (GAP-485): a replaced or deleted version of an agent's memory is kept for 90 days, and the newest 10 of each file always.
+# The current version is never touched.
+resource "aws_s3_bucket_lifecycle_configuration" "mind" {
+  bucket = aws_s3_bucket.mind.id
+  rule {
+    id     = "old-memory-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days           = 90
+      newer_noncurrent_versions = 10
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+  depends_on = [aws_s3_bucket_versioning.mind]
+}
+
 # Write-once ledger copy. COMPLIANCE-mode Object Lock: no principal, including root, can delete or
 # overwrite a checkpoint before its retention date. This bucket cannot be destroyed while locked.
 resource "aws_s3_bucket" "ledger_worm" {
@@ -280,6 +299,41 @@ resource "aws_efs_access_point" "ledger" {
   }
 }
 
+# P3 (GAP-481): the ledger is mounted by the control plane only, encrypted, through its access point. An in-place restore
+# needs a root mount: STATEFUL_RESOURCES.md, "Restore", says how to lift this policy for it.
+resource "aws_efs_file_system_policy" "ledger" {
+  file_system_id = aws_efs_file_system.ledger.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "ControlPlaneThroughItsAccessPoint"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.control_plane.arn }
+        Action    = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]
+        Resource  = aws_efs_file_system.ledger.arn
+        Condition = { StringEquals = { "elasticfilesystem:AccessPointArn" = aws_efs_access_point.ledger.arn } }
+      },
+      {
+        Sid       = "EncryptedOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.ledger.arn
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "AccessPointOnly"
+        Effect    = "Deny"
+        Principal = { AWS = "*" }
+        Action    = ["elasticfilesystem:Client*"]
+        Resource  = aws_efs_file_system.ledger.arn
+        Condition = { StringNotEquals = { "elasticfilesystem:AccessPointArn" = aws_efs_access_point.ledger.arn } }
+      },
+    ]
+  })
+}
+
 # "agent-runtime" (factory-agent-runtime, the shared agent runtime's registry, CF6/RT1) is created in every deployment, whether
 # or not shared_runtime_image is set; var.agents refuses the key "runtime" so no agent shares it.
 # "console" and "otel-collector" are the private copies of the console image and the ADOT sidecar: the tasks have no route
@@ -311,9 +365,11 @@ resource "aws_cloudwatch_event_bus" "factory" {
   name = local.name
 }
 
+# L4: a tag is written once and never moved. Needs a control plane that reuses a published tag instead of pushing it again
+# (TSK-640); an older one fails when it rebuilds an existing tag.
 resource "aws_ecr_repository" "dynamic_agents" {
   name                 = "factory-dynamic-agents"
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "IMMUTABLE"
   force_delete         = true
   image_scanning_configuration {
     scan_on_push = true
@@ -321,4 +377,20 @@ resource "aws_ecr_repository" "dynamic_agents" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# GAP-485: an agent image that can still be deployed has its tag, because no build can move a published tag (IMMUTABLE
+# above), so an image without one is a leftover of an unfinished push. Never by count or age of a tagged image: a deployed agent may be old. Only this repository: the platform's own
+# images are deployed by digest and carry no tag (packages/installer/src/mirror.mjs), so the same rule there would delete
+# images that are running.
+resource "aws_ecr_lifecycle_policy" "dynamic_agents" {
+  repository = aws_ecr_repository.dynamic_agents.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Images without a tag, 14 days after they were pushed"
+      selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 14 }
+      action       = { type = "expire" }
+    }]
+  })
 }

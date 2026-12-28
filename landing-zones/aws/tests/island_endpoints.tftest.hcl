@@ -104,8 +104,8 @@ run "mode_endpoint_set_is_fixed_without_secrets" {
   command = plan
 
   assert {
-    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs"])
-    error_message = "island interface endpoints are exactly ecr.api, ecr.dkr and logs when no agent defines secrets"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "secretsmanager"])
+    error_message = "interface endpoints are exactly the start-up set: agents registered later may declare secrets this module never sees (GAP-480)"
   }
   assert {
     condition     = alltrue([for k, e in aws_vpc_endpoint.interface : e.private_dns_enabled && e.vpc_endpoint_type == "Interface" && e.vpc_id == "vpc-island0"])
@@ -117,7 +117,7 @@ run "mode_endpoint_set_is_fixed_without_secrets" {
   }
 }
 
-run "mode_endpoint_set_adds_secretsmanager_when_secrets_defined" {
+run "mode_endpoint_set_is_the_same_with_secrets" {
   command = plan
 
   variables {
@@ -129,7 +129,7 @@ run "mode_endpoint_set_adds_secretsmanager_when_secrets_defined" {
 
   assert {
     condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "secretsmanager"])
-    error_message = "secretsmanager is present when any agent defines secrets"
+    error_message = "the start-up set does not depend on the agents this module defines"
   }
   assert {
     condition     = aws_vpc_endpoint.interface["secretsmanager"].private_dns_enabled
@@ -229,8 +229,8 @@ run "default_endpoints_and_agent_tier_unchanged" {
   }
 
   assert {
-    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring"])
-    error_message = "default mode keeps all nine interface endpoints, with or without agent secrets"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs"])
+    error_message = "default mode keeps all seven interface endpoints, with or without agent secrets"
   }
   assert {
     condition     = join(",", local.agents_subnet_ids) == "subnet-agents0,subnet-agents1" && alltrue([for s in aws_subnet.agents : s.vpc_id == "vpc-factory0"]) && aws_security_group.agents.vpc_id == "vpc-factory0"
@@ -253,7 +253,7 @@ run "default_endpoints_unchanged_with_agent_secrets" {
   }
 
   assert {
-    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring"])
-    error_message = "default mode keeps all nine interface endpoints when an agent defines secrets"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs"])
+    error_message = "default mode keeps all seven interface endpoints when an agent defines secrets"
   }
 }

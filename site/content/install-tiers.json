@@ -4,35 +4,36 @@
     "label": "Cloudflare Free Edge (Tunnel + WAF · $0/mo)",
     "title": "Cloudflare Tunnel + Free WAF · $0/mo",
     "detail": "Cloudflare Free puts unmetered DDoS protection, the Cloudflare Free Managed Ruleset for critical CVEs, 5 custom WAF rules, 1 rate-limiting rule, and Bot Fight Mode in front of the factory. Cloudflare Tunnel reaches the Gatekeeper without exposing a public origin IP.",
-    "starterStandard": "On Starter and Standard, the tunnel handles ingress, so the public cloud load balancer and the basic cloud WAF turn off.",
-    "enterprise": "On Enterprise, Cloudflare Free still adds $0/mo edge DDoS protection and a tunnel. The cloud-native WAF or Cloud Armor stays on for full OWASP ruleset coverage and defense in depth."
+    "starterStandard": "On AWS Starter and Standard, the tunnel handles ingress, so the public load balancer and the basic cloud WAF turn off.",
+    "enterprise": "On AWS Enterprise, Cloudflare Free still adds $0/mo edge DDoS protection and a tunnel. AWS WAF stays on for full OWASP ruleset coverage and defense in depth.",
+    "gcp": "Google Cloud installs do not use the tunnel. Traffic always enters through the load balancer with Cloud Armor."
   },
   "changes": {
     "aws": {
       "starter": {
-        "added": "One availability zone, a smaller control plane, dual-homed gatekeeper egress, and HTTPS calls to AWS APIs.",
-        "removed": "The second and third zones, WAF, Container Insights, flow logs, private interface endpoints, and NAT gateways stay off."
+        "added": "One availability zone, a smaller control plane, dual-homed gatekeeper egress, and the four private endpoints an agent needs to start.",
+        "removed": "The second and third zones, WAF, Container Insights, flow logs, the other private endpoints, and NAT gateways stay off."
       },
       "standard": {
-        "added": "A second availability zone, WAF, Container Insights, flow logs, and the default control-plane size.",
-        "removed": "Private interface endpoints and per-zone NAT gateways stay off. Outbound traffic still leaves through the dual-homed gatekeeper."
+        "added": "A second availability zone, WAF, Container Insights, flow logs, and the default control-plane size. Agents still start through the four private endpoints.",
+        "removed": "The other private endpoints and per-zone NAT gateways stay off. Outbound traffic still leaves through the dual-homed gatekeeper."
       },
       "enterprise": {
-        "added": "A third availability zone, nine interface VPC endpoints in every zone, a NAT gateway in every zone, WAF, and a larger control plane.",
-        "removed": "The dual-homed gatekeeper host is replaced by per-zone NAT gateways. HTTPS is no longer the main path to AWS APIs."
+        "added": "A third availability zone, seven interface VPC endpoints in every zone, a NAT gateway in every zone, WAF, and a larger control plane.",
+        "removed": "The dual-homed gatekeeper host is replaced by per-zone NAT gateways. Platform calls to AWS APIs use the private endpoints first."
       }
     },
     "gcp": {
       "starter": {
-        "added": "Cloud Run services kept warm, a warm console, Private Google Access, Secret Manager, Cloud Storage, and the dual-homed gatekeeper VM.",
-        "removed": "Cloud Load Balancing, Cloud Armor, and Cloud NAT stay off. Callers use the Cloud Run service URL."
+        "added": "Google Cloud starts at Standard.",
+        "removed": "There is no Starter tier on Google Cloud yet. Pick Standard or Enterprise to see its architecture and monthly estimate."
       },
       "standard": {
-        "added": "Cloud Load Balancing and Cloud Armor in front of Cloud Run, with the dual-homed gatekeeper still providing egress.",
-        "removed": "The always-warm console and Cloud NAT stay off. Ingress CPU stays at the warm idle rate used for this estimate."
+        "added": "Cloud Load Balancing and Cloud Armor in front of Cloud Run, a control plane and ingress with CPU always allocated, a warm console, and the dual-homed gatekeeper for egress.",
+        "removed": "Cloud NAT, the larger gatekeeper VM, and longer Cloud Logging retention stay off."
       },
       "enterprise": {
-        "added": "Cloud NAT, a larger gatekeeper VM, an always-warm console, always-allocated ingress CPU, and longer Cloud Logging retention.",
+        "added": "Cloud NAT, a larger gatekeeper VM, and longer Cloud Logging and ledger retention.",
         "removed": "The dual-homed public address on the gatekeeper VM is replaced by Cloud NAT on the egress subnet."
       }
     }

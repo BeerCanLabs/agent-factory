@@ -6,6 +6,31 @@ resource "aws_ecs_cluster" "factory" {
   }
 }
 
+# Services that name a capacity provider (gatekeeper-egress without the outbound host, Garrison) need it on the cluster.
+resource "aws_ecs_cluster_capacity_providers" "factory" {
+  cluster_name       = aws_ecs_cluster.factory.name
+  capacity_providers = ["FARGATE", "FARGATE_SPOT"]
+}
+
+# R5 (GAP-484): each image is Node, so its health check is one request from inside the container to a port that answers
+# without credentials: the private probe ports of the control plane and console, and the gatekeepers' /healthz (neither is
+# reachable from outside the VPC). ECS replaces a task that fails. The gatekeeper-egress answers from its last known routes
+# while the control plane restarts, so a control-plane deploy does not fail its check.
+locals {
+  health_check = { for port, h in {
+    # Ready 60 to 100 s after start, longer with a large ledger. 300 s is ECS's largest start period; 10 more failures at
+    # 30 s make 600 s in all, the same as the service's grace period.
+    "8089" = { retries = 10, startPeriod = 300 }
+    "8081" = { retries = 5, startPeriod = 60 }
+    "8090" = { retries = 5, startPeriod = 60 }
+    "3001" = { retries = 5, startPeriod = 60 }
+    } : port => merge(h, {
+      command  = ["CMD", "node", "-e", "fetch('http://127.0.0.1:${port}/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval = 30
+      timeout  = 15
+  }) }
+}
+
 # S10 (#376): gatekeepers authenticate with their service:<name> factory API keys (fk_, grants-backed) in
 # factory/<env>/FACTORY_KEY_<NAME>; FACTORY_TOKENS is no longer read. On an existing deployment the S8 import minted them
 # and they are looked up by name here, unchanged. The landing zone never creates them (K5): on a fresh install the
@@ -41,7 +66,16 @@ locals {
   }
   otel_env = [{ name = "OTEL_EXPORTER_OTLP_ENDPOINT", value = "http://localhost:4318" }]
 
-  secret = { for k in local.generated : k => aws_secretsmanager_secret.generated[k].arn }
+  secret = local.platform_key_arn
+
+  # A2 (GAP-483): run tokens are signed with the control plane's private key. One entry for both services, so they always
+  # agree on the kind: only this kind is accepted.
+  run_token_alg_env = { name = "FACTORY_RUN_TOKEN_ALG", value = "ES256" }
+
+  # Cloudflare's proxy and then the load balancer each add an address: 2. A load balancer alone, or the Cloudflare tunnel
+  # (which has no load balancer behind it), adds one. With both a tunnel and a load balancer it is 1: a value too high for
+  # one path lets a caller there choose its own address, and one too low only makes callers share a limit.
+  trusted_proxy_count = var.ingress_mode == "cloudflare" && local.alb_enabled && !var.enable_cloudflare_tunnel ? 2 : 1
 
   agent_task_map = join(",", [for id, _ in local.agent_images : "${id}:${local.name}-agent-${id}"])
 }
@@ -92,6 +126,7 @@ resource "aws_ecs_task_definition" "control_plane" {
       image        = var.control_plane_image
       essential    = true
       portMappings = [{ containerPort = 8088 }, { containerPort = 8089 }]
+      healthCheck  = local.health_check["8089"]
       environment = concat(local.otel_env, [
         { name = "PORT", value = "8088" },
         { name = "FACTORY_INTERNAL_HEALTH_PORT", value = "8089" },
@@ -140,6 +175,11 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_LEDGER_RECOVER_SEQ", value = var.ledger_recover_seq },
         { name = "FACTORY_LEDGER_RECOVER_REASON", value = var.ledger_recover_reason },
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
+        # A2, K7: the permanent key that signs sign-in tokens, read by name from the secret store by the control plane only.
+        { name = "FACTORY_AS_SIGNING_KEY_SECRET", value = "FACTORY_AS_SIGNING_KEY" },
+        local.run_token_alg_env,
+        # A2: how many of our own proxies add an address to X-Forwarded-For, so limits count the real client.
+        { name = "FACTORY_TRUSTED_PROXY_COUNT", value = tostring(local.trusted_proxy_count) },
         # #606: online rotation of service:break-glass writes this existing secret, then revokes the old key.
         { name = "FACTORY_BREAK_GLASS_SECRET_ID", value = "factory/${var.environment}/BREAK_GLASS_KEY" },
         { name = "FACTORY_PUBLIC_URL", value = local.cp_url },
@@ -182,7 +222,6 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_TOKEN", valueFrom = local.secret["FACTORY_TOKEN"] },
         { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_EGRESS"] },
         { name = "GATEKEEPER_INGRESS_TOKEN", valueFrom = local.secret["GATEKEEPER_INGRESS_TOKEN"] },
-        { name = "FACTORY_RUN_TOKEN_KEY", valueFrom = local.secret["FACTORY_RUN_TOKEN_KEY"] },
         { name = "FACTORY_CALLBACK_SIGNING_KEY", valueFrom = local.secret["FACTORY_CALLBACK_SIGNING_KEY"] },
         ], !var.seed_service_keys ? [] : [
         # Fresh install only: the control plane registers the gatekeepers' installer-made keys (hash only) if absent.
@@ -215,6 +254,11 @@ resource "aws_ecs_service" "control_plane" {
   # on the probe port (about 60 to 100 s before the fast start, GAP-288). Without a grace period the ALB's 3 failed probes (90 s) can stop it before it is up
   # (28 Nov 2026: b94d9b8 rolled twice and failed ELB health checks; the same image served traffic in between).
   health_check_grace_period_seconds = 600
+  # R5 (GAP-484): a deploy that does not become healthy goes back to the last working task definition by itself.
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
   network_configuration {
     subnets          = local.service_subnet_ids
     security_groups  = [aws_security_group.control_plane.id]
@@ -251,13 +295,22 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
       image        = var.gatekeeper_egress_image
       essential    = true
       portMappings = [{ containerPort = 8081 }]
+      healthCheck  = local.health_check["8081"]
+      # Model calls may stream for minutes: the longest stop time Fargate allows, for the drain on SIGTERM.
+      stopTimeout = 120
       environment = concat(local.otel_env, [
         { name = "PORT", value = "8081" },
         # Bedrock calls and the first-login model listing (epic #1002 item 17) sign for this region.
         { name = "AWS_REGION", value = var.aws_region },
         { name = "FACTORY_URL", value = local.cp_url },
         { name = "FACTORY_CONTROL_PLANE_URL", value = local.cp_url },
+        # It reads the public keys from the control plane (/jwks) and holds no key that could sign a run token.
+        local.run_token_alg_env,
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
+        # How long a stopping task lets model calls finish: 10 s less than stopTimeout below, so the last ledger rows get out.
+        { name = "FACTORY_SHUTDOWN_GRACE_MS", value = "110000" },
+        # E1: private systems agents may reach, by name. Empty: none.
+        { name = "FACTORY_GATEKEEPER_PRIVATE_HOSTS", value = join(",", var.gatekeeper_private_hosts) },
         { name = "FACTORY_GATEKEEPER_EGRESS_ROUTES", value = local.gatekeeper_egress_allowlist },
         { name = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS", value = join(",", local.held_secret_names) },
         # E4: reserved prefix of runtime-added system secrets (control plane writes only; the gatekeeper-egress reads).
@@ -281,7 +334,6 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
       ], local.addon_gatekeeper_env)
       secrets = [
         { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_EGRESS"] },
-        { name = "FACTORY_RUN_TOKEN_KEY", valueFrom = local.secret["FACTORY_RUN_TOKEN_KEY"] },
       ]
       logConfiguration = local.log["gatekeeper-egress"]
     },
@@ -294,10 +346,19 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   name            = "gatekeeper-egress"
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.gatekeeper_egress[0].arn
-  # dual_homed: one task on the gatekeeper-egress host (egress.tf), in that host's AZ; nat/none: Fargate Spot in the
+  # dual_homed: one task on the gatekeeper-egress host (egress.tf), in that host's AZ; nat/none: Fargate in the
   # private service subnets, or the egress subnets under island option B (operator VPC, see network.tf). Either way the task has no public IP.
   desired_count = var.egress_mode == "dual_homed" ? 1 : var.gatekeeper_egress_count
   launch_type   = var.egress_mode == "dual_homed" ? "EC2" : null
+  # The first task is on demand, so a Spot reclaim never takes the only one; tasks above it use Spot.
+  dynamic "capacity_provider_strategy" {
+    for_each = var.egress_mode == "dual_homed" ? [] : [1]
+    content {
+      capacity_provider = "FARGATE"
+      base              = 1
+      weight            = 0
+    }
+  }
   dynamic "capacity_provider_strategy" {
     for_each = var.egress_mode == "dual_homed" ? [] : [1]
     content {
@@ -305,6 +366,8 @@ resource "aws_ecs_service" "gatekeeper_egress" {
       weight            = 1
     }
   }
+  # Lets a changed strategy update the service in place; without it the provider replaces the service.
+  force_new_deployment = var.egress_mode == "dual_homed" ? null : true
   dynamic "placement_constraints" {
     for_each = var.egress_mode == "dual_homed" ? [1] : []
     content {
@@ -314,6 +377,11 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   }
   deployment_minimum_healthy_percent = var.egress_mode == "dual_homed" ? 0 : 100
   deployment_maximum_percent         = var.egress_mode == "dual_homed" ? 100 : 200
+  # R5 (GAP-484): a deploy that does not become healthy goes back to the last working task definition by itself.
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
   network_configuration {
     subnets          = var.egress_mode == "dual_homed" ? [local.gatekeeper_egress_subnet_ids[0]] : local.gatekeeper_egress_subnet_ids
     security_groups  = [aws_security_group.gatekeeper_egress.id]
@@ -323,7 +391,7 @@ resource "aws_ecs_service" "gatekeeper_egress" {
     registry_arn = aws_service_discovery_service.svc["gatekeeper-egress"].arn
   }
   # Safe cutover: new tasks (no public IP) start only after the service subnets route through the egress point.
-  depends_on = [aws_route_table_association.island_service, aws_route_table_association.island_egress_task, aws_vpc_endpoint.s3_services, aws_route_table_association.service]
+  depends_on = [aws_ecs_cluster_capacity_providers.factory, aws_route_table_association.island_service, aws_route_table_association.island_egress_task, aws_vpc_endpoint.s3_services, aws_route_table_association.service]
 }
 
 # ---- gatekeeper-ingress ---------------------------------------------------------------------------------
@@ -356,6 +424,7 @@ resource "aws_ecs_task_definition" "gatekeeper_ingress" {
     image        = var.gatekeeper_ingress_image
     essential    = true
     portMappings = [{ containerPort = 8090 }]
+    healthCheck  = local.health_check["8090"]
     environment = [
       { name = "PORT", value = "8090" },
       { name = "FACTORY_URL", value = local.cp_url },
@@ -398,6 +467,11 @@ resource "aws_ecs_service" "gatekeeper_ingress" {
   # On-demand, not Spot: this one task holds every agent's Discord presence, so a Spot reclaim would drop all of them
   # at once (a reclaim killed it during a deploy on 2026-09-30).
   launch_type = "FARGATE"
+  # R5 (GAP-484): a deploy that does not become healthy goes back to the last working task definition by itself.
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
   network_configuration {
     subnets          = local.service_subnet_ids
     security_groups  = [aws_security_group.gatekeeper_ingress.id]
@@ -420,7 +494,7 @@ resource "aws_ecs_task_definition" "garrison" {
   cpu                      = "1024"
   memory                   = "2048"
   execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.control_plane.arn
+  task_role_arn            = aws_iam_role.garrison[0].arn
   container_definitions = jsonencode([{
     name         = "garrison"
     image        = var.garrison_image
@@ -451,9 +525,14 @@ resource "aws_ecs_service" "garrison" {
     capacity_provider = "FARGATE_SPOT"
     weight            = 1
   }
+  # R5 (GAP-484): a deploy that does not become healthy goes back to the last working task definition by itself.
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
   network_configuration {
     subnets          = local.service_subnet_ids
-    security_groups  = [aws_security_group.control_plane.id]
+    security_groups  = [aws_security_group.garrison[0].id]
     assign_public_ip = false
   }
   dynamic "load_balancer" {
@@ -467,7 +546,7 @@ resource "aws_ecs_service" "garrison" {
   service_registries {
     registry_arn = aws_service_discovery_service.svc["garrison"].arn
   }
-  depends_on = [aws_lb_listener.https, aws_route_table_association.island_service, aws_route_table_association.island_egress_task, aws_vpc_endpoint.s3_services, aws_route_table_association.service]
+  depends_on = [aws_ecs_cluster_capacity_providers.factory, aws_lb_listener.https, aws_route_table_association.island_service, aws_route_table_association.island_egress_task, aws_vpc_endpoint.s3_services, aws_route_table_association.service]
 }
 
 # ---- agents: task definitions only; the control plane RunTasks them from zero -----------------
@@ -479,7 +558,7 @@ resource "aws_ecs_task_definition" "agent" {
   requires_compatibilities = ["FARGATE"]
   cpu                      = tostring(var.agents[each.key].cpu)
   memory                   = tostring(var.agents[each.key].memory)
-  execution_role_arn       = aws_iam_role.execution.arn
+  execution_role_arn       = aws_iam_role.agent_execution.arn
   task_role_arn            = aws_iam_role.agent[each.key].arn
   container_definitions = jsonencode([{
     name      = "worker"
@@ -509,7 +588,7 @@ resource "aws_ecs_task_definition" "console" {
   cpu                      = 512
   memory                   = 1024
   execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.control_plane.arn
+  task_role_arn            = aws_iam_role.console.arn
   container_definitions = jsonencode([
     {
       name      = "console"
@@ -517,6 +596,7 @@ resource "aws_ecs_task_definition" "console" {
       essential = true
       # 3001: private probe listener (front-door Phase 0, R17). The ALB health-checks it; no listener rule routes to it.
       portMappings = [{ containerPort = 3000, protocol = "tcp" }, { containerPort = 3001, protocol = "tcp" }]
+      healthCheck  = local.health_check["3001"]
       environment = concat([
         { name = "NODE_ENV", value = "production" },
         { name = "FACTORY_CONTROL_PLANE_URL", value = "http://control-plane.factory.internal:8088" },
@@ -548,9 +628,14 @@ resource "aws_ecs_service" "console" {
   desired_count   = var.console_count
   launch_type     = "FARGATE"
 
+  # R5 (GAP-484): a deploy that does not become healthy goes back to the last working task definition by itself.
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
   network_configuration {
     subnets          = local.service_subnet_ids
-    security_groups  = [aws_security_group.control_plane.id]
+    security_groups  = [aws_security_group.console.id]
     assign_public_ip = false
   }
   dynamic "load_balancer" {
@@ -572,7 +657,7 @@ resource "aws_ecs_service" "console" {
 # S20: opt-in outbound HTTPS proxy for the control plane's own third-party calls. Island placement only, and only when set;
 # otherwise no variable is added and the control plane connects directly as before.
 locals {
-  control_plane_outbound_proxy_env = var.existing_vpc_service_placement != "island" && !(var.existing_vpc_id == null && var.vpc_endpoints_mode == "off") ? [] : (
+  control_plane_outbound_proxy_env = var.existing_vpc_service_placement != "island" && !(var.existing_vpc_id == null && var.vpc_endpoints_mode != "all") ? [] : (
     var.control_plane_outbound_via_gatekeeper ? [
       # The gatekeeper-egress tunnels only the hosts in control_plane_tunnel_hosts, and only for the service key sent here.
       { name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = local.gatekeeper_egress_url },

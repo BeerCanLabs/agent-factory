@@ -21,7 +21,7 @@ import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
 import { RELEASE_PUBLIC_KEYS } from './update.mjs';
-import { applyTierToRecord, formatCostScreen, formatTechnicalDetails, isTier, parseTier, parseWafProvider, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, TIERS, CLOUDFLARE_LABEL, tierChoiceLabel, overrideChoices } from './tiers.mjs';
+import { applyTierToRecord, formatCostScreen, formatTechnicalDetails, isTier, parseTier, parseWafProvider, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, tiersFor, validateTierFields, CLOUDFLARE_LABEL, tierChoiceLabel, overrideChoices } from './tiers.mjs';
 import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV, rememberTunnelId, tunnelCnameTarget, configureTunnelRouting, tunnelIngressConfig, verifyTunnelEditToken, tunnelEditTokenMissingError, TUNNEL_EDIT_TOKEN_HINT } from './cloudflare-edge.mjs';
 import { createPrompter } from './prompt.mjs';
 import { ensureInstallRelease } from './release.mjs';
@@ -216,15 +216,24 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   async function chooseTier(rec) {
     if (rec.tier !== undefined && rec.tier !== null && rec.tier !== '') rec.tier = parseTier(rec.tier);
     if (!isTier(rec.tier) && interactive) {
-      rec.tier = parseTier(await prompt.select('Install tier', TIERS.map((tier) => ({
+      rec.tier = parseTier(await prompt.select('Install tier', tiersFor(rec.cloud).map((tier) => ({
         value: tier,
         label: tierChoiceLabel(rec.cloud, tier, false),
-      })), 'starter'));
+      })), tiersFor(rec.cloud)[0]));
     } else if (!isTier(rec.tier)) {
       delete rec.tier;
     }
     if (!isTier(rec.tier)) {
       rec.cloudflare_free_edge = rec.cloudflare_free_edge === true;
+      return;
+    }
+    if (rec.cloud === 'gcp') {
+      // Google Cloud has one way in, the load balancer with Cloud Armor, so there is no WAF or tunnel to choose.
+      const wrong = validateTierFields(rec);
+      if (wrong.length) throw new Error(wrong.join('\n'));
+      say('\nA tier is a t-shirt-size preset: it bulk-selects defaults. Traffic enters through the load balancer with Cloud Armor.');
+      rec.waf_provider = 'cloud_native';
+      rec.cloudflare_free_edge = false;
       return;
     }
     say('\nA tier is a t-shirt-size preset: it bulk-selects defaults. Every option, including WAF, stays independently overridable.');
@@ -234,15 +243,14 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       else {
         rec.waf_provider = parseWafProvider(await prompt.select('WAF provider', [
           { value: 'cloudflare', label: `Cloudflare Free Edge (${CLOUDFLARE_LABEL})` },
-          { value: 'cloud_native', label: rec.cloud === 'gcp' ? 'Cloud Armor' : 'AWS WAF' },
+          { value: 'cloud_native', label: 'AWS WAF' },
         ], 'cloudflare'));
         if (rec.waf_provider === 'cloudflare' && rec.tier === 'enterprise') {
           say('Enterprise can keep cloud-native WAF alongside Cloudflare Free for defense in depth.');
           const keep = await prompt.confirm('Keep cloud-native WAF as well?', { defaultYes: true });
           if (!keep) {
             rec.tier_overrides ??= {};
-            if (rec.cloud === 'gcp') rec.tier_overrides.enable_cloud_armor = false;
-            else rec.tier_overrides.enable_waf = false;
+            rec.tier_overrides.enable_waf = false;
           }
         }
       }
@@ -281,12 +289,12 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
 
   async function applyOverride(rec, action) {
     rec.tier_overrides ??= {};
-    if (action === 'waf' || action === 'waf_provider' || action === 'cloudflare') {
+    if ((action === 'waf' || action === 'waf_provider' || action === 'cloudflare') && rec.cloud !== 'gcp') {
       const enable = await prompt.confirm('Enable WAF?', { defaultYes: resolveWafChoice(rec) !== 'none' });
       if (!enable) rec.waf_provider = 'none';
       else rec.waf_provider = parseWafProvider(await prompt.select('WAF provider', [
         { value: 'cloudflare', label: `Cloudflare Free Edge (${CLOUDFLARE_LABEL})` },
-        { value: 'cloud_native', label: rec.cloud === 'gcp' ? 'Cloud Armor' : 'AWS WAF' },
+        { value: 'cloud_native', label: 'AWS WAF' },
       ], resolveWafChoice(rec) === 'cloudflare' ? 'cloudflare' : 'cloud_native'));
       rec.cloudflare_free_edge = rec.waf_provider === 'cloudflare';
       if (rec.cloudflare_free_edge) await collectCloudflareTunnelToken(rec);
@@ -304,7 +312,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       ], rec.network.egress_mode || 'dual_homed');
     } else if (action === 'vpc_endpoints_mode' && rec.cloud !== 'gcp') {
       rec.tier_overrides.vpc_endpoints_mode = await prompt.select('Private interface endpoints', [
-        { value: 'off', label: 'off' },
+        { value: 'minimal', label: 'minimal (what agents need to start)' },
         { value: 'all', label: 'all' },
       ], resolveAwsKnobs(rec).vpc_endpoints_mode);
     } else if (action === 'observability') {
