@@ -77,6 +77,10 @@ services:
       # RT1, CF6: the pinned shared runtime. New agents are created from a configuration and run on this image.
       FACTORY_RUNTIME_IMAGE: factory-agent-runtime:dev
       FACTORY_RUNTIME_COMMIT: 0123456789abcdef0123456789abcdef01234567
+      # RT10: the image and size of an agent's container when an admin gives it a workspace. 1024 is one processor.
+      FACTORY_WORKSPACE_IMAGE: factory-workspace:dev
+      FACTORY_WORKSPACE_CPU: ${FACTORY_WORKSPACE_CPU:-1024}
+      FACTORY_WORKSPACE_MEMORY_MIB: ${FACTORY_WORKSPACE_MEMORY_MIB:-4096}
       MEMORY_STORE_DIR: /data/mind
       MEMORY_EPHEMERAL_DIR: /tmp/ephemeral
       FACTORY_IDLE_MS: 300000
@@ -167,6 +171,13 @@ services:
       context: ../..
       dockerfile: runtimes/agent-runtime/Dockerfile
     image: factory-agent-runtime:dev
+  # The shared runtime with a workspace (RT10): git, build tools, and a separate user for the repository's commands.
+  agent-workspace:
+    profiles: [agents]
+    build:
+      context: ../..
+      dockerfile: runtimes/workspace/Dockerfile
+    image: factory-workspace:dev
 
 networks:
   agents:

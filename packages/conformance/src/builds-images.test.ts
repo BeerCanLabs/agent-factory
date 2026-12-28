@@ -17,6 +17,7 @@ describe('BR2 factory images are repeatable', () => {
       'runtimes/agent-runtime/Dockerfile',
       'runtimes/generic/Dockerfile',
       'runtimes/python-staff/Dockerfile',
+      'runtimes/workspace/Dockerfile',
     ]);
   });
 

@@ -47,6 +47,8 @@ export function checkManifest(manifest) {
   need(/^[0-9a-f]{64}$/.test(manifest?.module_sha256 || ''), 'module_sha256');
   const images = manifest?.images || {};
   for (const k of RELEASE_IMAGES) need(/@sha256:[0-9a-f]{64}$/.test(images[k] || ''), `images.${k} by digest`);
+  // RT10: a release from before workspaces names none.
+  if (images.workspace_image !== undefined) need(/@sha256:[0-9a-f]{64}$/.test(images.workspace_image), 'images.workspace_image by digest');
   need(/:[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(images.shared_runtime_image || ''), 'images.shared_runtime_image');
   need(/^sha256:[0-9a-f]{64}$/.test(images.shared_runtime_digest || ''), 'images.shared_runtime_digest');
   if (problems.length) throw new Error(`the release manifest does not name ${problems.join(', ')}; nothing was changed`);

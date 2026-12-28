@@ -90,6 +90,7 @@ export function toProviderConfig(rec, { planOnly = false } = {}) {
       version: rec.release?.version || 'mirror',
       images,
       ...(img.shared_runtime_image ? { shared_runtime: { image: img.shared_runtime_image, digest: img.shared_runtime_digest, commit: img.shared_runtime_commit, repo: img.shared_runtime_repo } } : {}),
+      ...(img.workspace_image ? { workspace: img.workspace_image } : {}), // RT10
     },
     secrets: rec.secrets || {},
     ...gcpTierVars(rec),

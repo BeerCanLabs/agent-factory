@@ -131,7 +131,7 @@ async function buildConfigured(
   if (skills.length === 0) return pin.image;
   const build = state.deployProvider?.buildSkillsImage;
   if (!build) throw new Error('this deployment cannot build an image with skills on the shared runtime (skills_image_not_supported)');
-  return build.call(state.deployProvider, agentId, { image: pin.image, commit: pin.commit }, skills, onBuild ? { onBuild } : undefined);
+  return build.call(state.deployProvider, agentId, { image: pin.image, commit: pin.commit, ...(workspace ? { workspace: true } : {}) }, skills, onBuild ? { onBuild } : undefined);
 }
 
 async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult> {

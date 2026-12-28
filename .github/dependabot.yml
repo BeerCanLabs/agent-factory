@@ -11,6 +11,7 @@ updates:
       - "/runtimes/agent-runtime"
       - "/runtimes/generic"
       - "/runtimes/python-staff"
+      - "/runtimes/workspace"
     schedule:
       interval: weekly
     groups:

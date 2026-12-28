@@ -1,4 +1,4 @@
-import type { BuildOptions, BuildSkill, ComputeOptions, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
+import type { BuildOptions, BuildSkill, ComputeOptions, DeployProvider, PurgeComputeResult, RuntimeBase, SourceRef } from '../runtime.js';
 import { buildAgentImage, buildSkillsImage, readAgentBuild } from './codebuild.js';
 import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, readAgentTaskRole, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
 import { deregisterAgentTaskDefinitions, readAgentRunLogs, registerAgentTaskDefinition } from './ecs.js';
@@ -10,7 +10,7 @@ export function awsDeployProvider(): DeployProvider {
       return buildAgentImage(agentId, source, { skills, onBuild: opts?.onBuild });
     },
 
-    async buildSkillsImage(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[], opts?: BuildOptions): Promise<string> {
+    async buildSkillsImage(agentId: string, base: RuntimeBase, skills: BuildSkill[], opts?: BuildOptions): Promise<string> {
       return buildSkillsImage(agentId, base, skills, { onBuild: opts?.onBuild });
     },
 

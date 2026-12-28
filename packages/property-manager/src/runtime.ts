@@ -306,6 +306,9 @@ export class IdentityStatusUnavailableError extends Error {
   }
 }
 
+/** The runtime image skills are layered on. `workspace` (RT10): it is the one with a workspace, built from the same commit, so its tag differs. */
+export type RuntimeBase = { image: string; commit: string; workspace?: boolean };
+
 /** What the Landlord says about the compute it registers. */
 export type ComputeOptions = { workspace?: boolean };
 
@@ -331,7 +334,7 @@ export type DeployProvider = {
    * without it cannot run such an agent, and the factory refuses to deploy one rather than deploy it without its skills.
    * Throws AdmissionRefusedError with the reason when a skill is refused. Returns the image URI.
    */
-  buildSkillsImage?(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[], opts?: BuildOptions): Promise<string>;
+  buildSkillsImage?(agentId: string, base: RuntimeBase, skills: BuildSkill[], opts?: BuildOptions): Promise<string>;
   /** Provision IAM / roles / service accounts for the agent. GAP-263: it reaches only `memoryPrefix`, which it must own. */
   provisionIdentity(agentId: string, secrets: string[], opts?: { memoryPrefix?: string }): Promise<{ identity: string; executionIdentity?: string }>;
   /** KPF F6 (#607): optional cloud identity inspection. Absent means 501. Throws IdentityStatusUnavailableError on provider failure. */

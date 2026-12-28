@@ -172,6 +172,19 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = var.shared_runtime_image
       }
       env {
+        # RT10: the image and size of an agent's container when an admin gives it a workspace.
+        name  = "FACTORY_WORKSPACE_IMAGE"
+        value = var.workspace_image
+      }
+      env {
+        name  = "FACTORY_WORKSPACE_CPU"
+        value = tostring(var.workspace_cpu)
+      }
+      env {
+        name  = "FACTORY_WORKSPACE_MEMORY_MIB"
+        value = tostring(var.workspace_memory_mib)
+      }
+      env {
         name  = "FACTORY_RUNTIME_COMMIT"
         value = var.shared_runtime_commit
       }

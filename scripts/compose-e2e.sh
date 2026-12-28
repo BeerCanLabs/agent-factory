@@ -187,6 +187,12 @@ api "$CP/api/v1/ledger?agent=nova" | jq -e '[.[] | select(.type=="llm")] | lengt
 if api "$CP/api/v1/ledger" | grep -q 'SOUL-MARKER-7731'; then die "the soul is in the ledger"; fi
 ok "a repository registration of a new id is refused; a new agent is created from a configuration, answers on the shared runtime image, its model call is priced in the ledger, its soul is not"
 
+echo "== a workspace keeps the repository's commands apart from the agent (RT10)"
+# The confinement the factory gives such a container, with no network at all.
+docker run --rm --network none --user 1000:1000 --read-only --cap-drop ALL --init --tmpfs /tmp:rw,exec,size=256m -e FACTORY_RUN_TOKEN=e2e-run-token-marker \
+  -v "$ROOT/runtimes/workspace/tests/isolation-check.mjs:/check.mjs:ro" --entrypoint node factory-workspace:dev /check.mjs || die "a command in a workspace reached what is the agent's"
+ok "commands run as another user: no token, no notebook, no agent tools, nothing left behind"
+
 echo "== convert in place, runtime rollout, and activation smoke pass/fail (TSK-280, TSK-281, TSK-283, TSK-284)"
 nova_dep="$(api -X POST $CP/api/v1/registry/agents/nova/deploy)"
 jq -e '.smoke.ok == true and .deployedRuntime.image == "factory-agent-runtime:dev"' >/dev/null <<<"$nova_dep" || die "deploy nova: $nova_dep"
@@ -215,6 +221,15 @@ jq -e --arg img "$rt_digest" 'map(select(.id == "nova" or .id == "llm-summarizer
 api "$CP/api/v1/ledger" | jq -e 'map(select(.action=="AGENT_SMOKE_FAILED")) | length >= 1' >/dev/null || die "AGENT_SMOKE_FAILED not in ledger"
 api -X PUT -d "{\"wait\":true,\"repo\":\"https://github.com/BeerCanLabs/agent-factory\",\"image\":\"$rt_digest\",\"commit\":\"fedcba9876543210fedcba9876543210fedcba98\"}" $CP/api/v1/runtime >/dev/null
 ok "convert in place, runtime rollout, and activation smoke pass/fail"
+
+echo "== an agent an admin gives a workspace runs the workspace image, and goes back without it (RT10)"
+nova_runs() { for _ in $(seq 1 90); do [ "$(api "$CP/api/v1/agents" | jq -r '.[] | select(.id == "nova") | .artifact')" = "$1" ] && return 0; sleep 1; done; return 1; }
+NOVA_POLICY='"routes":["models"],"models":["test-small"],"budgetUsd":{"perDay":1,"perMonth":10}'
+api -X PUT -d "{$NOVA_POLICY,\"workspace\":{\"repositories\":[\"example/app\"]}}" $CP/api/v1/agents/nova/policy | jq -e '.workspace.repositories == ["example/app"]' >/dev/null || die "give nova a workspace"
+nova_runs factory-workspace:dev || die "the agent given a workspace does not run the workspace image"
+api -X PUT -d "{$NOVA_POLICY}" $CP/api/v1/agents/nova/policy >/dev/null
+nova_runs "$rt_digest" || die "the agent did not go back to the shared runtime image"
+ok "its activation check passes on the workspace image, and it returns to the shared runtime when the workspace is taken away"
 
 echo "== add-on service (§6.20 AS1, AS2: installed through the API, digest-pinned, data kept across an upgrade)"
 docker build -q -t factory-addon-hello:dev - >/dev/null <<'DOCKERFILE' || die "build the test add-on image"
