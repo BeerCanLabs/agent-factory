@@ -101,6 +101,7 @@ describe('SK1 SK2 skill registry: register, admit, approve per version, catalog 
       callbacks: { allowHosts: [] } as unknown as FactoryState['callbacks'],
       runTokens: { issue: async () => '', verify: async () => undefined } as unknown as FactoryState['runTokens'],
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
     } as FactoryState;
     state.configs = await VersionedConfigStore.open(memoryBackend());
     await state.configs.put({ agentId: 'operator-agent', source: {}, skills: [], policy: null, owners: ['token:operator'] }, { updatedBy: 'test', reason: 'owners' });
@@ -413,6 +414,7 @@ describe('A5 raw application/gzip package upload intake, A8 role gating, and pac
       callbacks: { allowHosts: [] } as unknown as FactoryState['callbacks'],
       runTokens: { issue: async () => '', verify: async () => undefined } as unknown as FactoryState['runTokens'],
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
     } as FactoryState;
     state.configs = await VersionedConfigStore.open(memoryBackend());
     await state.configs.put({ agentId: 'operator-agent', source: {}, skills: [], policy: null, owners: ['token:operator'] }, { updatedBy: 'test', reason: 'owners' });
@@ -880,6 +882,7 @@ describe('TSK-277 Sub-slice 3b: Skill ownership, transfer, groups, and package i
       callbacks: { allowHosts: [] } as unknown as FactoryState['callbacks'],
       runTokens: new RunTokens('slice3b-test-run-token-key-0123456789'),
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
     } as FactoryState;
     state.configs = await VersionedConfigStore.open(memoryBackend());
     await state.configs.put({ agentId: 'alice-agent', source: {}, skills: [], policy: null, owners: ['token:alice'] }, { updatedBy: 'test', reason: 'owners' });
@@ -1312,6 +1315,7 @@ describe('TSK-278 Slice 4: Publishing workflow, adoption rules, retirement, and 
       idleMs: 0,
       idleTimers: new Map(),
       secretValues: new Set<string>(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       configs: new VersionedConfigStore(memoryBackend()),
       groups: await GroupStore.open(join(dataDir, 'groups')),
     } as unknown as FactoryState;

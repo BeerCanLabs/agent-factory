@@ -145,6 +145,7 @@ describe('Activation smoke gate (TSK-281, §6.8 L4, §6.14 SK1)', { concurrency:
       callbacks: { allowHosts: [] } as unknown as FactoryState['callbacks'],
       runTokens: new RunTokens('smoke-e2e-run-token-key-0123456789'),
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       sharedRuntime: {
         repo: 'https://github.com/BeerCanLabs/factory-agent-runtime',
         commit: SHA1,
