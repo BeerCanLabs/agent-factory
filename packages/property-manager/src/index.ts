@@ -4,6 +4,8 @@ export {
   AdmissionRefusedError, BuildStatusUnavailableError, IdentityStatusUnavailableError, RunLogsUnavailableError, SKILLS_DIR, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, imageTagFor, memoryRuntime, noopRuntime, skillsHash,
 } from './runtime.js';
 export { checkMindPrefix, duplicateMindPrefixes, effectiveMindPrefix, mindPrefixHolder, MindPrefixRefusedError, ownMindPrefix } from './mind-prefix.js';
+export { MemoryAccessUnavailableError, folderAccessBoundary, folderPolicyDocument, isTeamId, memoryFolder, scopedMemoryAccess } from './memory-access.js';
+export type { MemoryAccess, MemoryAccessOptions } from './memory-access.js';
 export { migrateAgentIdentities, MIGRATION_RETRY_DELAYS_MS } from './identity-migration.js';
 export type { IdentityMigrationResult } from './identity-migration.js';
 export type { AdmissionRefusal, AgentIdentityStatus, BuildDetail, BuildOptions, BuildProgress, BuildSkill, DeployProvider, NoopStart, PurgeComputeResult, RunContext, RunLogLine, RunLogPage, Runtime, SourceRef, TaskStatus } from './runtime.js';
