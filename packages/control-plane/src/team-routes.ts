@@ -1,7 +1,7 @@
 /**
  * Teams (DESIGN_AUTHORITY.md §6.18 RT9): factory records an admin keeps.
  *
- *   GET    /api/v1/teams        List teams, each with the agents that serve it
+ *   GET    /api/v1/teams        List teams, each with the agents that serve it, and how close the factory is to its limits
  *   POST   /api/v1/teams        Create a team { id, name, members, channels }
  *   GET    /api/v1/teams/:id    One team
  *   PUT    /api/v1/teams/:id    Change its name, members or channels (a list given replaces the one kept)
@@ -13,6 +13,7 @@ import type http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { TeamStoreError } from '@beercanlabs/factory-registrar';
 import type { Team } from '@beercanlabs/factory-contract';
+import { capacityOf } from './capacity.js';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 
 const TEAM_PATH = /^\/api\/v1\/teams(?:\/([a-z0-9][a-z0-9-]{0,62}))?$/;
@@ -36,7 +37,7 @@ export async function handleTeamRoutes(state: FactoryState, req: http.IncomingMe
   const row = (action: string, team: { id: string }) =>
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'factory', type: 'action', action, actor: principal.actor, teamId: team.id, payloadSha256: payloadHash(team) });
 
-  if (method === 'GET' && !id) return json(res, 200, { teams: store.list().map(shown) }), true;
+  if (method === 'GET' && !id) return json(res, 200, { teams: store.list().map(shown), capacity: capacityOf(state) }), true;
   if (method === 'GET') {
     const team = store.get(id);
     return json(res, team ? 200 : 404, team ? { team: shown(team) } : { error: 'team_not_found' }), true;

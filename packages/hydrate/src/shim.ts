@@ -290,7 +290,7 @@ export async function main(argv: string[]): Promise<number> {
   // The worker always finds its folder, whether or not a notebook is read into it.
   mkdirSync(dir, { recursive: true });
   // AM3: no complete read, no run. Returning here also means no periodic or final push.
-  const mind = usesStore && prefix && !memoryDisabled ? new Mind(store, prefix, dir, { runId: process.env.FACTORY_RUN_ID }) : undefined;
+  const mind = usesStore && prefix && !memoryDisabled ? new Mind(store, prefix, dir, { runId: process.env.FACTORY_RUN_ID, giveMerges: syncsMind }) : undefined;
   if (syncsMind && mind && !(await readMind(mind))) {
     console.error('[shim] mind_unavailable: the worker was not started and nothing was written to the store');
     const status = await postResult({ status: 'failed', error: 'mind_unavailable' });

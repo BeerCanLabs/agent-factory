@@ -784,7 +784,14 @@ const TeamCreateBodySchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchem
 const TeamUpdateBodySchema: JsonSchemaObject = jsonSchema.object(TeamBodyFields);
 const TeamRecordSchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id' }), ...TeamBodyFields, agents: jsonSchema.array(jsonSchema.string(), { description: 'Agents that serve the team' }) });
 const TeamResponseSchema: JsonSchemaObject = jsonSchema.object({ team: TeamRecordSchema });
-const TeamsResponseSchema: JsonSchemaObject = jsonSchema.object({ teams: jsonSchema.array(TeamRecordSchema, { description: 'Teams, by id' }) });
+const TeamsResponseSchema: JsonSchemaObject = jsonSchema.object({ teams: jsonSchema.array(TeamRecordSchema, { description: 'Teams, by id' }),
+  capacity: jsonSchema.object({
+    running: jsonSchema.number({ description: 'Jobs running now, of every agent' }),
+    waiting: jsonSchema.number({ description: 'Jobs waiting for an earlier one' }),
+    accountLimit: jsonSchema.number({ description: 'How many tasks the cloud account may run at once, when set' }),
+    warnings: jsonSchema.array(jsonSchema.object({ kind: jsonSchema.string(), at: jsonSchema.string(), provider: jsonSchema.string(), message: jsonSchema.string() }), { description: 'Warnings of the last day that a limit of the cloud account or a model provider is close' }),
+  }),
+});
 
 const ScheduleCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   teamId: TEAM_ID_FIELD,

@@ -16,7 +16,7 @@ from memory import (
     DEFAULT_RETENTION_DAYS,
     canonical_archetype,
 )
-from memory import ephemeral, episodic, legacy_import, workspace, notebook
+from memory import ephemeral, episodic, legacy_import, merge, workspace, notebook
 
 
 
@@ -386,6 +386,8 @@ def open_mind(
     memory_dir.mkdir(parents=True, exist_ok=True)
     kind = canonical_archetype(str(memory.get("archetype", "")))
     bounds = bounds_of(memory)
+    if kind in (ARCHETYPE_PERSONAL_ASSISTANT, ARCHETYPE_TEAM_MEMBER):
+        merge.merge_pending(memory_dir)  # RT9: what jobs of the same team saved at the same time, before anything reads it
     if kind == ARCHETYPE_PERSONAL_ASSISTANT:
         return PersonalAssistant(memory_dir, bounds, principal_aliases=principal_aliases)
     if kind == ARCHETYPE_TEAM_MEMBER:

@@ -15,6 +15,8 @@ describe('E4 budget is held before each model call (GAP-542)', { concurrency: fa
   const native: Array<Record<string, any>> = [];
   const factory: ChatRequest[] = [];
   let ctx: RunContext;
+  /** Other runs of the same agent, at work at the same time (RT9). */
+  let sameAgent: string[] = [];
   let token = '';
   let ledgerDelay = 0;
   let fail = false;
@@ -25,7 +27,10 @@ describe('E4 budget is held before each model call (GAP-542)', { concurrency: fa
   let seq = 0;
 
   const control: ControlClient = {
-    async runContext(id) { return id === ctx.run.runId ? structuredClone(ctx) : null; },
+    async runContext(id) {
+      if (id === ctx.run.runId) return structuredClone(ctx);
+      return sameAgent.includes(id) ? { ...structuredClone(ctx), run: { ...ctx.run, runId: id } } : null;
+    },
     async requestApproval() { throw new Error('unused'); },
     async consumeApproval() { return false; },
     async ledger(e) {
@@ -82,6 +87,7 @@ describe('E4 budget is held before each model call (GAP-542)', { concurrency: fa
     await sleep(25);
     rows.length = native.length = factory.length = 0;
     ledgerDelay = 0;
+    sameAgent = [];
     fail = false;
     used = { input_tokens: 0, output_tokens: 10_000 };
     const runId = `r${++seq}`;
@@ -89,9 +95,9 @@ describe('E4 budget is held before each model call (GAP-542)', { concurrency: fa
     token = await tokens.mint({ runId, agentId: ctx.run.agentId });
   });
 
-  const post = (path: string, body: unknown) =>
+  const post = (path: string, body: unknown, as = token) =>
     new Promise<{ status: number; json: any; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` } }, (r) => {
+      const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${as}` } }, (r) => {
         let t = '';
         r.on('data', (c) => (t += c));
         r.on('end', () => resolve({ status: r.statusCode ?? 0, json: t ? JSON.parse(t) : undefined, headers: r.headers }));
@@ -122,6 +128,26 @@ describe('E4 budget is held before each model call (GAP-542)', { concurrency: fa
       assert.ok(ctx.spend.run > 0.85, `spent only ${ctx.spend.run}`);
     });
   }
+
+  it('E4 RT9 jobs of one agent running at the same time share its daily budget and never settle above it', async () => {
+    ledgerDelay = 15;
+    ctx.policy.budgetUsd = { perDay: 1 };
+    sameAgent = Array.from({ length: 20 }, (_, i) => `side-${seq}-${i}`);
+    const all: number[] = [];
+    await Promise.all(sameAgent.map(async (runId) => {
+      const mine = await tokens.mint({ runId, agentId: ctx.run.agentId });
+      for (let i = 0; i < 4; i++) {
+        const { status } = await post('/anthropic/v1/messages', { model: 'm1', max_tokens: 10_000, messages: [{ role: 'user', content: 'hi' }] }, mine);
+        all.push(status);
+        if (status === 402) return;
+        await sleep(5);
+      }
+    }));
+    await settle();
+    assert.ok(all.filter((s) => s === 200).length >= 8, 'calls that fit are served');
+    assert.ok(all.includes(402));
+    assert.ok(ctx.spend.day <= 1.0001 && ctx.spend.day > 0.85, `spent ${ctx.spend.day}`);
+  });
 
   it('d2.2 a failed call releases its hold', async () => {
     fail = true;

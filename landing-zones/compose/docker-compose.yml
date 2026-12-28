@@ -80,6 +80,8 @@ services:
       MEMORY_STORE_DIR: /data/mind
       MEMORY_EPHEMERAL_DIR: /tmp/ephemeral
       FACTORY_IDLE_MS: 300000
+      # RT9: how many jobs this machine can run at once; an admin is warned at 80% of it. 0: no warning ahead.
+      FACTORY_CLOUD_TASK_LIMIT: ${FACTORY_CLOUD_TASK_LIMIT:-0}
       FACTORY_CRON: 1
       FACTORY_INTERNAL_HEALTH_PORT: 8089
     volumes:

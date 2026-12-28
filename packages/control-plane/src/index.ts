@@ -18,6 +18,7 @@ import {
   registryOf,
   VersionedConfigStore,
 } from '@beercanlabs/factory-registrar';
+import { cloudTaskLimit } from './capacity.js';
 import { createFactoryServer, createProbeServer, FactoryState, privateHealthProbeConfigured, relinkVendorModels } from './app.js';
 import { sdkAwsCli } from './aws/sdk-cli.js';
 import { sdkS3Reader } from './aws/s3-reader.js';
@@ -456,6 +457,7 @@ const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
   // #605: whether the private probe listener opened above is configured. Health returns the boolean only.
   privateHealthProbe: probeEnabled,
   maxRssMb: parseInt(process.env.FACTORY_MAX_RSS_MB || '0', 10),
+  cloudTaskLimit: cloudTaskLimit(process.env.FACTORY_CLOUD_TASK_LIMIT),
   crashLoopThreshold: parseInt(process.env.FACTORY_CRASH_LOOP_THRESHOLD || '3', 10),
   auth: authFromEnv(),
   keys,

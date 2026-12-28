@@ -315,3 +315,41 @@ describe('RT9 an agent that serves teams runs its jobs side by side', () => {
     assert.equal(envOf(two.body.runId).MEMORY_PREFIX, undefined);
   });
 });
+
+describe('RT9 an admin is warned before the account’s or a model provider’s limit', () => {
+  const capacity = async () => (await f.call('user:root', 'GET', '/teams')).body.capacity;
+
+  it('at 80% of the account’s limit, once, and no job is held back', async () => {
+    f = await factory();
+    f.state.cloudTaskLimit = 5;
+    for (let i = 0; i < 3; i++) await f.call('user:ann', 'POST', '/agents/coder/wake', {});
+    assert.deepEqual(await capacity(), { running: 3, waiting: 0, accountLimit: 5, warnings: [] });
+    for (let i = 0; i < 4; i++) assert.equal((await f.call('user:ann', 'POST', '/agents/coder/wake', {})).body.state, 'WORKING');
+    const now = await capacity();
+    assert.equal(now.running, 7);
+    assert.deepEqual(now.warnings.map((w: { kind: string }) => w.kind), ['cloud_tasks_near_limit']);
+    assert.equal(f.ledger.query().filter((r) => r.action === 'CLOUD_TASK_LIMIT_NEAR').length, 1);
+    const shown = (await f.call('user:root', 'GET', '/triage')).body;
+    assert.ok(shown.some((i: { category: string; severity: string }) => i.category === 'CAPACITY' && i.severity === 'WARNING'));
+  });
+
+  it('when the cloud had no room or a model provider was too busy, each provider once', async () => {
+    f = await factory();
+    const start = f.state.runtime.start;
+    f.state.runtime.start = async (agent, secrets, ctx) => {
+      ctx.noRoom?.();
+      ctx.noRoom?.();
+      return start.call(f.state.runtime, agent, secrets, ctx);
+    };
+    const run = (await f.call('user:ann', 'POST', '/agents/coder/wake', {})).body as Run;
+    assert.equal(run.state, 'WORKING');
+    assert.equal(f.ledger.query().filter((r) => r.action === 'START_FOUND_NO_ROOM').length, 1);
+    const row = (over: object) => f.state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'coder', runId: run.runId, type: 'action', ...over } as never);
+    row({ action: 'MODEL_BUSY_RETRY', provider: 'first', status: 429 });
+    row({ action: 'MODEL_BUSY_RETRY', provider: 'first', status: 429 });
+    row({ action: 'MODEL_BUSY_RETRY', provider: 'second', status: 503 });
+    row({ action: 'EGRESS_DENIED_THROTTLED', provider: 'third', status: 429 });
+    const kinds = (await capacity()).warnings.map((w: { kind: string; provider?: string }) => [w.kind, w.provider]).sort();
+    assert.deepEqual(kinds, [['cloud_tasks_refused', undefined], ['model_provider_busy', 'first']]);
+  });
+});

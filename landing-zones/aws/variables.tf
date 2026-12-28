@@ -975,3 +975,13 @@ variable "gatekeeper_private_hosts" {
     error_message = "gatekeeper_private_hosts takes lower-case host names, each with an optional port: no wildcard, scheme, path or IP address."
   }
 }
+
+variable "cloud_task_limit" {
+  description = "How many Fargate tasks this account can run at once: its Fargate vCPU quota divided by an agent task's vCPU. The factory warns an admin at 80% of it and never holds a job back for it. 0 (default): not known, so the first warning is the cloud's own refusal."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.cloud_task_limit >= 0 && floor(var.cloud_task_limit) == var.cloud_task_limit
+    error_message = "cloud_task_limit is a whole number, 0 or more."
+  }
+}

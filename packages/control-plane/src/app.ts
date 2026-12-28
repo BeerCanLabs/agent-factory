@@ -130,6 +130,7 @@ import { handleAddons, type AddonRecord } from './addons.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
+import { capacityOf, wireCapacityWarnings } from './capacity.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
@@ -461,6 +462,8 @@ export type FactoryState = {
   maxRssMb?: number;
   /** Consecutive failed runs within 10 minutes that pause the agent. 0 disables. */
   crashLoopThreshold?: number;
+  /** RT9: how many tasks the cloud account may run at once, when the admin has set it. Only for a warning. */
+  cloudTaskLimit?: number;
   metrics?: FactoryMetrics;
   /** The Inspector: events, run progress and the enterprise bus (§6.15). */
   inspector: Inspector;
@@ -4150,6 +4153,8 @@ export function createFactoryServer(state: FactoryState): http.Server {
     const standing = checkStanding({ limits: effectiveAgentBudgetUsd(state, agent, runId !== undefined), spend: state.spend.get(agentId, runId) });
     return standing.inGoodStanding ? undefined : standing.window;
   });
+  // RT9: an admin is told before the cloud account or a model provider runs out of room.
+  wireCapacityWarnings(state);
   // #487: a deploy whose holding run has ended releases its lock. Once here, and again only when a run ends. No timer.
   wireDeployLockRelease(state);
   // #493: finish a fleet-resumed fan-out a previous control plane did not.
@@ -4612,7 +4617,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const incidents = state.runs.list({}).flatMap((r) =>
       incidentsFromRuns([r]).map((i) => (mayListRunError(state, reader, r) ? i : { ...i, message: 'Run terminated with failure state', contentHidden: true })),
     );
-    json(res, 200, incidents);
+    const capacity = capacityOf(state).warnings.map((w) => ({ id: `capacity-${w.kind}-${w.provider ?? ''}`, timestamp: w.at, agentId: 'factory', severity: 'WARNING', category: 'CAPACITY', message: w.message }));
+    json(res, 200, [...capacity, ...incidents]);
     return;
   }
 
