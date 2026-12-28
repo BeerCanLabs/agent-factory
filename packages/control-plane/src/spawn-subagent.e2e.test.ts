@@ -133,6 +133,27 @@ describe('spawn_subagent (E1.4)', { concurrency: false }, () => {
     assert.deepEqual(helperIds(), []);
   });
 
+  it("M2 the owner's model for helpers comes before the one the agent names, only when the helper may use it (GAP-552)", async () => {
+    const pol = state.policies.get('reviewer');
+    const started = async (body: Record<string, unknown>) => {
+      const r = await spawn('reviewer', { subagent: 'juror', prompt: 'x', ...body });
+      assert.ok(r.status < 300, JSON.stringify(r.body));
+      const model = state.runs.get(r.body.runId)!.model;
+      await finishRun(state, r.body.runId, 'DONE', { actor: 'test' });
+      return model;
+    };
+    try {
+      state.policies.set('reviewer', { ...pol, models: ['claude-sonnet', 'not-for-helpers'], modelsByWork: { helper: 'claude-sonnet' } });
+      assert.equal(await started({ model: 'grok-4' }), 'claude-sonnet');
+      assert.equal(await started({}), 'claude-sonnet');
+      state.policies.set('reviewer', { ...pol, models: ['claude-sonnet', 'not-for-helpers'], modelsByWork: { helper: 'not-for-helpers' } });
+      assert.equal(await started({ model: 'grok-4' }), 'grok-4', "a helper's own approved models still bound it");
+      assert.equal((await spawn('reviewer', { subagent: 'juror', prompt: 'x' })).body.error, 'model_required');
+    } finally {
+      state.policies.set('reviewer', pol);
+    }
+  });
+
   it('a deploy provider gets one shared helper compute per helper and image; one without it refuses (501)', async () => {
     const made: string[] = [];
     state.deployProvider = { provisionHelperCompute: async (id: string, image: string) => void made.push(`${id}@${image}`) } as any;

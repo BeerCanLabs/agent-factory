@@ -24,7 +24,7 @@ everything in it can be checked against the code paths named below.
 
 ## What the code does today (checked 2026-10-10)
 
-- The owner's control is the policy's `models` list alongside `currentModel`, `primaryModel`, and `secondaryModel` (`packages/gatekeeper/src/policy/index.ts`; configured in `packages/console/src/components/ModelsView.tsx` and summarized in `PolicyEditor.tsx`, TSK-165 & TSK-169). Per-skill models remain queued under TSK-167.
+- The owner's control is the policy's `models` list alongside `currentModel`, `primaryModel`, and `secondaryModel` (`packages/gatekeeper/src/policy/index.ts`; configured in `packages/console/src/components/ModelsView.tsx` and summarized in `PolicyEditor.tsx`, TSK-165 & TSK-169). Per-skill models remain queued under TSK-167. `modelsByWork` names an approved model for scheduled, background and helper work; where none is named `currentModel` serves it (GAP-552, TSK-724).
 - A policy that names no models grants exactly the factory default, never every model (M2, E7). *(2026-10-18, GAP-181:
   the default is factory configuration, never a value in code; none configured means `no_default_model`.)*
 - *(Superseded 2026-10-18, GAP-181.)* The gatekeeper-egress used to **refuse** a model the policy does not list

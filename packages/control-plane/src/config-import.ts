@@ -3,7 +3,7 @@
  *
  *   POST /api/v1/config/import[?dryRun=false]   body: the document `GET /api/v1/config/export` returned (admin: `config.import`)
  *
- * What it restores is each agent's own settings (the `agent` section: soul, roles, memory, timezone, facts) as of the
+ * What it restores is each agent's own settings (the `agent` section: soul, roles, memory, timezone, facts, triggers) as of the
  * export's current version. Skills, policy, owners and source are live state with their own approval paths (adoption,
  * policy, grants, registration) and are never written from an export. It never creates an agent: an agent the export
  * names that this factory does not have is `missing-agent` (bundle import creates agents).
@@ -20,6 +20,7 @@ import { SYSTEM_SERVICE_IDS } from '@beercanlabs/factory-registrar';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { changeReason, configOf, ledgerVersion } from './config-store.js';
 import { effectiveSkills } from './agent-settings.js';
+import { TRIGGERS_FROM_REPOSITORY, addsTrigger } from './webhook-triggers.js';
 
 const IMPORT_PATH = '/api/v1/config/import';
 const MAX_AGENTS = 5_000;
@@ -56,7 +57,8 @@ function findSecret(value: unknown, path: string, inSettings: boolean): string |
   }
   if (isObject(value)) {
     for (const [k, v] of Object.entries(value)) {
-      if (inSettings && typeof v === 'string' && SECRET_KEY.test(k)) return `${path}.${k}`;
+      // A webhook trigger names its signing secret (`secretRef`); the parser has already held it to a plain name.
+      if (inSettings && typeof v === 'string' && SECRET_KEY.test(k) && k !== 'secretRef') return `${path}.${k}`;
       const hit = findSecret(v, `${path}.${k}`, inSettings || k === 'agent');
       if (hit) return hit;
     }
@@ -121,6 +123,7 @@ export async function handleConfigImport(state: FactoryState, req: http.Incoming
 
   const configs = state.configs;
   const entries: ImportEntry[] = [];
+  let triggersAdded = false;
   const plans: Array<{ entry: ImportEntry; settings: AgentSettings | undefined }> = [];
   for (const { agentId, settings } of parsed.entries) {
     const agent = state.agents.get(agentId);
@@ -146,10 +149,20 @@ export async function handleConfigImport(state: FactoryState, req: http.Incoming
       entries.push({ agentId, status: 'unchanged' });
       continue;
     }
+    if (addsTrigger(live?.agent, settings)) {
+      if (agent.createdFrom !== 'configuration') {
+        entries.push({ agentId, status: 'rejected', reason: TRIGGERS_FROM_REPOSITORY.error });
+        continue;
+      }
+      triggersAdded = true;
+    }
     const entry: ImportEntry = { agentId, status: 'would-update', changed: [...changed] };
     entries.push(entry);
     plans.push({ entry, settings });
   }
+
+  // A trigger lets something outside the factory start the agent: restoring one takes the same right as adding one.
+  if (triggersAdded && !(await requirePrivilege(req, res, state, 'policy.set'))) return true;
 
   if (!dryRun) {
     for (const { entry, settings } of plans) {

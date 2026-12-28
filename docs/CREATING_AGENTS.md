@@ -191,6 +191,30 @@ Content-Type: application/json
 }
 ```
 
+**A model for each kind of work (`modelsByWork`, `M2`, GAP-552).** An agent's scheduled, background and helper work can
+run on another of its approved models, for example a cheaper one. Set it in the console's **Models** tab, or:
+
+```http
+PUT /api/v1/agents/research-assistant/models
+Authorization: Bearer <token of someone who may set this agent's models>
+Content-Type: application/json
+
+{ "modelsByWork": { "schedule": "claude-haiku-4-5", "background": "claude-haiku-4-5" } }
+```
+
+- `schedule` is a run a schedule started. `background` is a background task the agent runs beside a chat. `helper` is a
+  helper this agent starts; it is used, in place of the model the agent names, only when the helper's own approved models
+  include it. Anything not named runs on the current model, and so does everything else the agent does.
+- Each choice must be in the agent's `models`. A kind left out of the request keeps its choice; `null` clears it.
+  Unapproving or retiring a model clears the choices that name it.
+- A run started with a model of its own keeps that model. If the chosen model does not answer, the current model is tried
+  next, then the primary and the secondary. The agent's current model changes only if it fails too.
+- What a run is comes from the factory's run record. A background task runs inside the chat's own run, so there the
+  agent's runtime says which calls are background work. All that can do is pick between models the agent is approved for.
+- See what each kind of work costs with `GET /api/v1/spend/work`, and check a cheaper model before choosing it:
+  `factory-bench --cartridge <dir> --agent <id> --models <current>,<cheaper> --repeat 5` runs the agent's `bench.yaml` five
+  times on each and prints the pass rate and the cost per finished task side by side. The cost of failed tries is included.
+
 **Delegated operations (`delegatedOps`, #962).** An admin can let a configuration agent build agents or skills for the
 person it is talking to: `"delegatedOps": ["agents.build"]` opens `POST /api/v1/runs/:id/builder` (catalog, validate,
 publish) and `"skills.build"` opens `POST /api/v1/runs/:id/skill-builder` (search, validate, register, attach, systems)
@@ -253,6 +277,63 @@ Authorization: Bearer <owner-or-admin-token>
 3. **Turn 1 — Soul / Model Completion (`smoke: "hello-world"`):** Verifies that the container starts, loads its soul, makes at least one metered model call through `gatekeeper-egress` (`E5`), and finishes with a non-empty `DONE` response.
 4. **Turns 2..N — Adopted Skill Verification (`smoke: "skill"`):** Executes each adopted skill's declared `smoke:` block with `context: { smoke: true, dryRun: boolean }` and verifies tool dispatch and egress route audit rows.
 5. **Pass or Automatic Rollback:** Passing activates the image (`SLEEPING`, `AGENT_DEPLOYED`). Failing rejects the candidate image, restores the prior working image if one existed, and records `AGENT_SMOKE_FAILED` with container diagnostics.
+
+### Step 6 (Optional): Let Another System Start the Agent (`triggers`, `CF1`, `S1`, `K5`)
+
+A webhook trigger lets a system such as a CI job start the agent with a signed call. The field has the shape a cartridge uses:
+
+```json
+"triggers": [{ "type": "webhook", "secretRef": "CI_HOOK" }]
+```
+
+- `type` is `webhook`, and an agent has at most one. (Add a schedule or a chat channel in its own place, not here.)
+- `secretRef` is a name you choose for the signing secret: capitals, digits and `_`, at most 64. It is never the secret.
+- `path` is optional and only a note. The address is always `POST /api/v1/hooks/<agent id>`.
+
+**1. Add the trigger.** Send it in `POST /api/v1/agents`, a bundle, a configuration import, or later:
+
+```http
+PUT /api/v1/agents/research-assistant/settings
+Authorization: Bearer <admin-token>
+Content-Type: application/json
+
+{ "triggers": [{ "type": "webhook", "secretRef": "CI_HOOK" }] }
+```
+
+Adding or changing a trigger needs `policy.set`, because it widens who can start the agent. The agent's owner can remove it.
+
+**2. Set the signing secret.** Make one with `openssl rand -hex 32`. The agent's credentials page in the console now asks for it. With the API, `GET /api/v1/keymaster/agents/research-assistant/credentials` lists it, and you send the value to that entry's `action.path`:
+
+```http
+POST <action.path>
+Authorization: Bearer <owner-or-admin-token>
+Content-Type: application/json
+
+{ "value": "<the signing secret>" }
+```
+
+The value is write-only. The factory checks calls with it and never gives it to the agent, shows it again, or exports it. Until it is set, every call is refused. Send a new value to rotate it; the old one stops working. Each agent has its own secret, so one secret starts one agent.
+
+**3. Sign each call.** `X-Factory-Signature` is `sha256=` and the hex HMAC-SHA256 of the exact body, keyed with the secret. For GitHub Actions, store the same value as the repository secret `AGENT_HOOK_SECRET`:
+
+```yaml
+- name: Start the agent
+  env:
+    HOOK_SECRET: ${{ secrets.AGENT_HOOK_SECRET }}
+    HOOK_URL: https://<your factory>/api/v1/hooks/research-assistant
+  run: |
+    body=$(jq -nc --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+      '{repo: $repo, sha: $sha, run: $run}')
+    sig=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$HOOK_SECRET" | sed 's/^.* //')
+    curl --fail-with-body -sS "$HOOK_URL" \
+      -H 'Content-Type: application/json' -H "X-Factory-Signature: sha256=$sig" --data-raw "$body"
+```
+
+The body becomes the run's input, up to 256 KB. A started run answers `202` with its `runId`. A missing or wrong signature is `401`. The same body sent again within 10 minutes starts nothing and answers `200` with `"duplicate": true`, so put something in the body that differs for each job, as `run` does above.
+
+**Removing it.** Send `{ "triggers": [] }`. Calls are refused at once. The stored secret stays in the secret manager, so adding the same `secretRef` again uses it until you set a new one.
+
+An export or a bundle carries the trigger and not the secret. An agent copied under a new id needs a secret of its own. A repository agent keeps its triggers in `cartridge.yaml` and is refused here (`422 triggers_from_repository`).
 
 ---
 
@@ -637,6 +718,10 @@ This is an intentional optimization (`AM1` runtime shim gate, `TSK-283`). When `
 
 ### 6. What happens if a shared runtime upgrade (`PUT /api/v1/runtime`) fails smoke for one agent in the fleet?
 `PUT /api/v1/runtime` isolates failures per agent (`TSK-280`, `TSK-281`). Every configuration agent whose candidate image passes `runActivationSmoke` upgrades to the new runtime (`status: "updated"`). Any agent whose smoke check fails is automatically rolled back to its previous working image and runtime commit (`status: "smoke_failed"`, ledgered as `AGENT_SMOKE_FAILED` and `AGENT_DEPLOY_FAILED`) and remains online without blocking the rest of the fleet.
+
+### 7. Why was my agent refused with `409 no_default_model`?
+The agent names no model and this factory has no default one (M2). Both ways of adding an agent (`POST /api/v1/agents` and `POST /api/v1/registry/agents`) refuse it and record no agent.
+- **Resolution:** An admin sets a default on the console's AI models page, or name a `model` for the agent.
 
 ## 8. Raising a Running Agent's Budget
 

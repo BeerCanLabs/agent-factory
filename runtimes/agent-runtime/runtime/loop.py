@@ -968,7 +968,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     real_answer = True
     step = 0
     while step < rounds:
-        answer = factory.complete(messages, specs or None)
+        answer = factory.complete(messages, specs or None, **({"background": True} if payload.get("backgroundTask") else {}))
         filtered = answer.get("finish_reason") == CONTENT_FILTER
         if filtered and calls_made == 0 and history and frame is None:
             calls_made += 1

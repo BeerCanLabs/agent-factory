@@ -102,6 +102,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/triage', privilege: 'triage.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend/report', privilege: 'spend.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/spend/work', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend/compute', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend/budgets', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/approvals', privilege: 'approvals.read', role: 'viewer' },

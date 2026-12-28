@@ -78,6 +78,7 @@ describe('the roles an agent declares (E12, TSK-172)', { concurrency: false }, (
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
     } as unknown as FactoryState;

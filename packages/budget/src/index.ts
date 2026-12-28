@@ -30,6 +30,8 @@ export type {
   SubscriptionTokenTotals,
 } from './spend.js';
 export { spendDetail, SpendTracker } from './spend.js';
+export type { StartedRun, WorkKind, WorkSpend, WorkSpendReport } from './work.js';
+export { WORK_KINDS, spendByWork, workOf, workOfCall } from './work.js';
 export type { Price, Rates, TokenUsage } from './pricing.js';
 export { ZERO_PRICE, costUsd, isZeroPrice, priceFor, ratesFor } from './pricing.js';
 export { validateBudgetLimits } from './limits.js';

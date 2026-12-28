@@ -9,7 +9,7 @@
  */
 import { canonicalArchetype, SYSTEM_TEMPLATES, systemBaseUrlVariable } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
-import { checkStanding, isZeroPrice, ZERO_BUDGET_LIMITS, type BudgetLimits, type SpendTracker } from '@beercanlabs/factory-budget';
+import { checkStanding, isZeroPrice, workOf, ZERO_BUDGET_LIMITS, type BudgetLimits, type SpendTracker } from '@beercanlabs/factory-budget';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import type { FactoryMetrics } from '@beercanlabs/factory-inspector';
 import type { LedgerStore } from '@beercanlabs/factory-ledger';
@@ -34,6 +34,8 @@ export type PropertyManagerPolicies = {
     currentModel?: string | null;
     primaryModel?: string | null;
     secondaryModel?: string | null;
+    /** M2 (GAP-552): the approved model chosen for a kind of work. */
+    modelsByWork?: { schedule?: string; background?: string; helper?: string };
     /** GAP-255: an admin's non-secret deployment settings for the agent's runs. */
     env?: Record<string, string>;
     /** §6.20 AS6: the add-ons the agent is granted, by name. */
@@ -628,6 +630,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     const hasExplicitModels = state.policies.has(agentId) && policy.models !== undefined;
     const candidateModel =
       opts.model ??
+      (workOf({ trigger: opts.trigger, parentRunId: opts.parentRunId }) === 'schedule' ? policy.modelsByWork?.schedule : undefined) ??
       (policy.currentModel !== undefined
         ? (policy.currentModel ?? undefined)
         : hasExplicitModels

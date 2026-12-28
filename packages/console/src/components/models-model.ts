@@ -1,4 +1,4 @@
-import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, SetAgentModelsInput } from '../api/types.js';
+import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, ModelWorkKind, ModelsByWork, SetAgentModelsInput } from '../api/types.js';
 import { isOwnerOf, actorOf } from '../views/skills/agent-skills-model.js';
 
 export { isOwnerOf, actorOf };
@@ -10,6 +10,22 @@ export interface ModelSelectionDraft {
   currentModel: string | null;
   primaryModel: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
+}
+
+/** The kinds of work that can have a model of their own (GAP-552), in the order shown. */
+export const WORK_MODEL_CHOICES: ReadonlyArray<{ kind: ModelWorkKind; label: string; hint: string }> = [
+  { kind: 'schedule', label: 'Scheduled work', hint: 'Runs a schedule starts' },
+  { kind: 'background', label: 'Background tasks', hint: 'Longer work it does while you chat' },
+  { kind: 'helper', label: 'Helpers', hint: 'Used when the helper may use this model' },
+];
+
+/** Chooses the model for one kind of work; an empty choice leaves that work to the current model. */
+export function selectWorkModel(state: ModelSelectionDraft, kind: ModelWorkKind, model: string): ModelSelectionDraft {
+  const modelsByWork = { ...state.modelsByWork };
+  if (model) modelsByWork[kind] = model;
+  else delete modelsByWork[kind];
+  return { ...state, modelsByWork };
 }
 
 export interface BudgetFormData {
@@ -328,6 +344,7 @@ export function toggleApprovedModel(
     approvedModels: remaining,
     currentModel: current,
     primaryModel: primary,
+    ...(state.modelsByWork ? { modelsByWork: Object.fromEntries(Object.entries(state.modelsByWork).filter(([, m]) => m !== modelName)) } : {}),
   };
   if (secondary !== undefined) {
     next.secondaryModel = secondary;
@@ -351,6 +368,7 @@ export function toSetAgentModelsPayload(state: ModelSelectionDraft): SetAgentMod
     currentModel: state.currentModel,
     primaryModel: state.primaryModel,
     secondaryModel: state.secondaryModel ?? null,
+    ...(state.modelsByWork ? { modelsByWork: Object.fromEntries(WORK_MODEL_CHOICES.map(({ kind }) => [kind, state.modelsByWork?.[kind] ?? null])) } : {}),
   };
 }
 
@@ -457,6 +475,7 @@ export function initialDraftFromState(modelsState: AgentModelsState): ModelSelec
     currentModel: modelsState.currentModel,
     primaryModel: modelsState.primaryModel,
     secondaryModel: modelsState.secondaryModel,
+    modelsByWork: { ...modelsState.modelsByWork },
   };
 }
 
@@ -464,6 +483,7 @@ export function isDraftDirty(initial: ModelSelectionDraft, draft: ModelSelection
   if (initial.currentModel !== draft.currentModel) return true;
   if (initial.primaryModel !== draft.primaryModel) return true;
   if ((initial.secondaryModel ?? undefined) !== (draft.secondaryModel ?? undefined)) return true;
+  if (WORK_MODEL_CHOICES.some(({ kind }) => initial.modelsByWork?.[kind] !== draft.modelsByWork?.[kind])) return true;
   if (initial.approvedModels.length !== draft.approvedModels.length) return true;
   const initialSet = new Set(initial.approvedModels);
   return draft.approvedModels.some((m) => !initialSet.has(m));

@@ -152,6 +152,7 @@ export const TOOLS: Tool[] = [
   cliTool('factory_metrics', (c) => c.request('GET', '/api/v1/metrics')),
   cliTool('get_spend', (c) => c.request('GET', '/api/v1/spend')),
   cliTool('get_spend_report', (c, a) => c.request('GET', `/api/v1/spend/report${query({ period: a.period === 'last' ? 'last' : 'current' })}`)),
+  cliTool('get_spend_by_work', (c, a) => c.request('GET', `/api/v1/spend/work${query({ period: a.period === 'last' ? 'last' : 'current' })}`)),
   cliTool('get_compute_spend', (c) => c.request('GET', '/api/v1/spend/compute')),
   cliTool('get_factory_budgets', (c) => c.request('GET', '/api/v1/spend/budgets')),
   cliTool('set_factory_budgets', (c, a) => {

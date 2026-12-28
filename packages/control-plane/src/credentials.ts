@@ -18,6 +18,7 @@ import { requirePrivilege, json, type FactoryState } from './app.js';
 import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { browserSessionOrigin } from './browser-origin.js';
 import { consentUnavailable, effectiveConnections, getConnections } from './connections.js';
+import { webhookCredentials } from './webhook-triggers.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { isGithubAppKeyMaterial } from './github-app-setup.js';
 import { invalidateGithubApp } from './github-app-install.js';
@@ -105,7 +106,7 @@ export async function agentCredentials(state: FactoryState, agentId: string): Pr
   const base = browserSessionOrigin(state) ?? '';
   const items = await assessCredentials({
     agentId,
-    secrets: declaredCredentials(agent),
+    secrets: [...declaredCredentials(agent), ...webhookCredentials(state, agent)],
     connections: await effectiveConnections(state, agentId),
     getProvider: (name) => state.systems?.getConnectionProvider(name),
     gatekeeperEgressHeld: state.gatekeeperEgressHeldSecrets ?? new Set(),
@@ -183,7 +184,7 @@ async function submitCredential(state: FactoryState, req: http.IncomingMessage, 
   const held = state.gatekeeperEgressHeldSecrets ?? new Set<string>();
   if (held.has(name)) return noStore(res, 409, { error: 'managed_by_platform', name, message: 'the factory gatekeeper-egress holds this credential for every agent; supply it as a platform credential', path: platformSubmitPath(name) });
   const allowed = submittableSecrets({
-    secrets: declaredCredentials(agent),
+    secrets: [...declaredCredentials(agent), ...webhookCredentials(state, agent)],
     connections: await effectiveConnections(state, agentId),
     gatekeeperEgressHeld: held,
     getProvider: (name) => state.systems?.getConnectionProvider(name),

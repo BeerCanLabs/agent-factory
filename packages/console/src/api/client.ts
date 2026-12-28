@@ -44,6 +44,7 @@ import type {
   SubscriptionDiscoveryMeta,
   SubscriptionDiscoveredModel,
   SubscriptionSpendReport,
+  WorkSpendReport,
   UnreadDmsSummary,
   ConsoleReplyCause,
   ConsoleRepliesResponse,
@@ -986,6 +987,11 @@ export const factoryApi = {
 
   async getSubscriptionSpend(): Promise<SubscriptionSpendReport> {
     return request<SubscriptionSpendReport>('/subscriptions/spend');
+  },
+
+  /** GAP-551: this month's or last month's AI spend by what started the work. */
+  async getSpendByWork(period: 'current' | 'last' = 'current'): Promise<WorkSpendReport> {
+    return request<WorkSpendReport>(`/spend/work?period=${period}`);
   },
 
   async getSpend(): Promise<{

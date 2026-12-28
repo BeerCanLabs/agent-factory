@@ -65,7 +65,7 @@ export const ROUTE_EXCEPTIONS = {
   'webhook-hooks': {
     id: 'webhook-hooks',
     protection: 'webhook-hmac',
-    rationale: 'Generic agent webhook endpoint verified fail-closed via HMAC signature against the agent cartridge secret, or for a config-only agent its own GitHub App webhook secret (D18, D22, S15, GAP-258)',
+    rationale: 'Generic agent webhook endpoint verified fail-closed via HMAC signature against the agent cartridge secret, or for a config-only agent the signing secret of its configured trigger or its own GitHub App webhook secret (D18, D22, S15, GAP-258, GAP-555)',
   },
   'authz-check': {
     id: 'authz-check',
@@ -660,16 +660,25 @@ const AgentRenameResponseSchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'New name' }),
 });
 
+// M2 (GAP-552): the approved model chosen for each kind of work; a kind left out runs on the current model.
+const modelsByWorkSchema = (description: string): JsonSchemaObject => jsonSchema.object({
+  schedule: jsonSchema.string({ description: 'Model for runs a schedule started' }),
+  background: jsonSchema.string({ description: 'Model for background tasks' }),
+  helper: jsonSchema.string({ description: 'Model for the helpers this agent starts, when the helper may use it' }),
+}, { description });
+
 const AgentModelsResponseSchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent identifier' }),
   defaultModel: jsonSchema.string({ description: 'Default model name' }),
   approvedModels: jsonSchema.array(jsonSchema.string(), { description: 'Allowed models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; a kind not named runs on the current model'),
 });
 
 const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   revision: jsonSchema.string({ description: 'Content revision of the stored policy (also the ETag). Send it back on PUT to refuse a stale write' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; a kind not named runs on the current model'),
   budgetUsd: jsonSchema.object({
     perDay: jsonSchema.number({ description: 'Daily limit' }),
     perMonth: jsonSchema.number({ description: 'Monthly limit' }),
@@ -750,6 +759,13 @@ const DecisionHoldRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
 });
 
 // Reusable Request Body Schemas
+// GAP-555: a webhook that starts an agent created from a configuration. It names the signing secret, never holds it.
+const webhookTriggersSchema: JsonSchemaObject = jsonSchema.array(jsonSchema.object({
+  type: jsonSchema.string({ description: 'Always webhook', enum: ['webhook'] }),
+  secretRef: jsonSchema.string({ description: 'A name for the signing secret (capitals, digits, _), never its value. Supply the value on the agent\'s credentials page' }),
+  path: jsonSchema.string({ description: 'Optional note, as in a cartridge manifest; deliveries go to /api/v1/hooks/<agent id>' }),
+}, { required: ['type', 'secretRef'] }), { description: 'At most one webhook that may start this agent. Adding or changing it needs policy.set. An empty list or null removes it' });
+
 const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Agent slug ID (1 to 128 letters, digits, dot, dash or underscore)' }),
   name: jsonSchema.string({ description: 'Human-readable agent name (defaults to id)' }),
@@ -769,6 +785,7 @@ const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   }), { description: 'Initial adopted skills' }),
   includeDefaultSkills: jsonSchema.boolean({ description: 'Whether to adopt platform default skills' }),
   excludeDefaultSkills: jsonSchema.array(jsonSchema.string(), { description: 'Default skill IDs to exclude' }),
+  triggers: webhookTriggersSchema,
 }, { required: ['id'] });
 
 const ScheduleCreateBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1126,6 +1143,7 @@ const AgentSettingsBodySchema: JsonSchemaObject = jsonSchema.object({
     fact: jsonSchema.string({ description: 'The fact itself (at most 2000 characters)' }),
     source: jsonSchema.string({ description: 'Where it came from, e.g. "Dale, 22 Nov 2026"' }),
   }, { required: ['subject', 'fact'] }), { description: 'Standing facts the owner sets (#552): kept in configuration, shown in every turn\'s prompt, never a secret. null or [] removes them.' }),
+  triggers: webhookTriggersSchema,
 });
 
 const AgentRenameBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1151,6 +1169,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   revision: jsonSchema.string({ description: 'Optional precondition: the revision GET returned. When it no longer matches the stored policy the write is refused with 409 policy_revision_conflict. Same as an If-Match header' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed egress network routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed AI models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; each must be in models'),
   budgetUsd: jsonSchema.object({
     perDay: jsonSchema.number({ description: 'Daily budget limit in USD', minimum: 0 }),
     perMonth: jsonSchema.number({ description: 'Monthly budget limit in USD', minimum: 0 }),
@@ -1185,6 +1204,7 @@ const AgentModelsBodySchema: JsonSchemaObject = jsonSchema.object({
   defaultModel: jsonSchema.string({ description: 'Primary model name' }),
   allowedModels: jsonSchema.array(jsonSchema.string(), { description: 'List of allowed model names' }),
   failoverModels: jsonSchema.array(jsonSchema.string(), { description: 'Ordered failover fallback models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work. Kinds left out keep their choice; null clears one'),
 });
 
 const AgentOwnersBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -3194,6 +3214,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "get_spend_by_work",
+    method: "GET",
+    pattern: "/api/v1/spend/work",
+    summary: "Model spend by what started the work",
+    staff: "accountant",
+    mcpExposure: "tool",
+    toolset: "spend",
+    mcpToolName: "get_spend_by_work",
+    privilege: "spend.read",
+    querySchema: SpendReportQuerySchema,
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "get_compute_spend",
     method: "GET",
     pattern: "/api/v1/spend/compute",
@@ -3347,7 +3380,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     toolset: "agents",
     mcpToolName: "create_agent",
     inCoreToolset: true,
-    privilege: "agents.create",
+    privilege: ["agents.create","policy.set"],
     requestBodySchema: AgentCreateBodySchema,
     responseSchema: AgentRecordResponseSchema,
     statusCodes: [201],
@@ -3361,7 +3394,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "tool-confirm",
     toolset: "agents",
     mcpToolName: "import_agent_bundle",
-    privilege: "agents.create",
+    privilege: ["agents.create","policy.set"],
     requestBodySchema: AgentImportBodySchema,
     responseSchema: AgentRecordResponseSchema,
     statusCodes: [200, 201],
@@ -3544,7 +3577,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "tool-confirm",
     toolset: "agents",
     mcpToolName: "update_agent_settings",
-    privilege: "agents.settings.set",
+    privilege: ["agents.settings.set","policy.set"],
     requestBodySchema: AgentSettingsBodySchema,
     responseSchema: AgentSettingsResponseSchema,
     statusCodes: [200],
@@ -5024,7 +5057,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "human-decision",
     toolset: "submissions",
     mcpToolName: "admit_submission",
-    privilege: "content.admit",
+    privilege: ["content.admit","policy.set"],
     noRequestBody: true,
     responseSchema: SubmissionRecordResponseSchema,
     statusCodes: [200, 201],
@@ -6029,7 +6062,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "tool-confirm",
     toolset: "agents",
     mcpToolName: "import_factory_config",
-    privilege: "config.import",
+    privilege: ["config.import","policy.set"],
     querySchema: jsonSchema.object({
       dryRun: jsonSchema.string({ description: "true (default) reports only; false applies", enum: ["true", "false"] }),
     }),

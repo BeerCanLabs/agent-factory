@@ -87,6 +87,17 @@ export const COMMANDS: CommandSpec[] = [
       return { period: a[0] ?? 'current' };
     },
   },
+  {
+    name: 'work',
+    tool: 'get_spend_by_work',
+    usage: '/work [current|last]',
+    summary: 'AI spend by what started the work',
+    group: 'Money',
+    parse: (a) => {
+      if (a.length > 1 || (a[0] && a[0] !== 'current' && a[0] !== 'last')) throw new UsageError('say current or last');
+      return { period: a[0] ?? 'current' };
+    },
+  },
   { name: 'compute', tool: 'get_compute_spend', usage: '/compute', summary: 'infrastructure spend', group: 'Money', parse: (a) => none(a) },
   { name: 'budgets', tool: 'get_factory_budgets', usage: '/budgets', summary: 'the factory-wide monthly budgets', group: 'Money', parse: (a) => none(a) },
   {

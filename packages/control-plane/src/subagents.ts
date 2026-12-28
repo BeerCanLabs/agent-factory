@@ -173,8 +173,11 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
   }
   const helper = subagentsOf(state).get(helperId);
   if (!helper) return { status: 403, body: { error: 'subagent_not_allowed' } };
-  const model = args.model;
   const granted = helperModels(state, helper);
+  // M2 (GAP-552): the model the owner chose for this agent's helpers comes before the one the agent names, when the
+  // helper's own grant has it; otherwise the agent names one as before.
+  const chosen = state.policies.get(parent.agentId)?.modelsByWork?.helper;
+  const model = chosen && granted.includes(chosen) ? chosen : args.model;
   if (typeof model !== 'string' || !model) return { status: 400, body: { error: 'model_required', message: `name one of ${helperId}'s approved models (list_models with subagent)`, approvedModels: granted } };
   // #332: the helper's own grant decides, not the whole factory catalog.
   if (!granted.includes(model)) return { status: 400, body: { error: 'model_not_approved', model, approvedModels: granted } };

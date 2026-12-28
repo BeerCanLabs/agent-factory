@@ -116,7 +116,7 @@ resource "google_project_iam_member" "cp_secret_grant" {
   condition {
     title       = "agent-secrets-only"
     description = "Grant an agent its own secrets, never a platform secret or a key the egress holds (S1)"
-    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !(resource.name.endsWith('_API_KEY') || resource.name.endsWith('_API_TOKEN') || resource.name.endsWith('_GITHUB_TOKEN') || resource.name.endsWith('_DISCORD_BOT_TOKEN') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}FACTORY_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}GATEKEEPER_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE'))"
+    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !(resource.name.endsWith('_API_KEY') || resource.name.endsWith('_API_TOKEN') || resource.name.endsWith('_GITHUB_TOKEN') || resource.name.endsWith('_DISCORD_BOT_TOKEN') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}FACTORY_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}GATEKEEPER_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}WEBHOOK_SIGNING_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE'))"
   }
 }
 
