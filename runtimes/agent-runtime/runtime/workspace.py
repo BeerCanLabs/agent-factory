@@ -37,6 +37,18 @@ def _ask(path: str, method: str, url: str, body: dict | None = None, timeout: fl
         conn.close()
 
 
+def workspace_call(name: str, arguments: dict) -> dict:
+    """One workspace tool, for a skill's own code: the whole answer, without the model in between. `{"error": ...}` when it
+    failed or the run has no workspace. A supported contract: docs/design/workspaces.md."""
+    path = os.environ.get("FACTORY_WORKSPACE_SOCKET")
+    if not path:
+        return {"error": "this run has no workspace"}
+    try:
+        return _ask(path, "POST", "/call", {"name": name, "arguments": arguments})
+    except (OSError, ValueError, http.client.HTTPException) as err:
+        return {"error": f"the workspace did not answer: {type(err).__name__}"}
+
+
 def workspace_tools() -> list[Tool]:
     """The workspace's tools, or none when this run has no workspace."""
     path = os.environ.get("FACTORY_WORKSPACE_SOCKET")
@@ -45,11 +57,7 @@ def workspace_tools() -> list[Tool]:
 
     def handler(name: str):
         def call(arguments: dict, _context: dict) -> str:
-            try:
-                answer = _ask(path, "POST", "/call", {"name": name, "arguments": arguments})
-            except (OSError, ValueError, http.client.HTTPException) as err:
-                answer = {"error": f"the workspace did not answer: {type(err).__name__}"}
-            return json.dumps(answer, ensure_ascii=False)[:MAX_RESULT_CHARS]
+            return json.dumps(workspace_call(name, arguments), ensure_ascii=False)[:MAX_RESULT_CHARS]
 
         return call
 

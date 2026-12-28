@@ -32,6 +32,27 @@ The factory needs the `github` and `github-git` systems (`factory connector add 
 
 Two jobs never share a workspace, even for one team and one repository: each run has its own container and its own copy.
 
+## From a skill's own code
+
+A skill can use the workspace itself, for example to see tests pass before it marks a pull request ready, instead of believing what the model reports:
+
+```python
+from runtime.workspace import workspace_call
+
+done = workspace_call("workspace_run", {"repository": "acme/app", "command": "make test", "timeout_seconds": 600})
+passed = done.get("exitCode") == 0 and "stopped" not in done
+```
+
+It takes the names and arguments of the workspace tools and returns their answer as a dict. A failure, or a run without a workspace, is `{"error": "..."}`. It has the same limits as the tools.
+
+| Tool | Answer |
+| --- | --- |
+| `workspace_open` | `ok`, `branch`, `defaultBranch` |
+| `workspace_run` | `exitCode`, `output`; `stopped` when it ran too long |
+| `workspace_push` | `ok`, `branch`, `commit` (the full id of the pushed commit) |
+
+The code being tested can influence its own result, as in any CI.
+
 ## The network of a command
 
 RT10 says a workspace never holds a real key. Some platforms answer any program in a container with the container's own identity, so a command does not share the container's network. It gets one with nothing in it but itself; one local port leads to the workspace service, which passes on git for approved repositories and connections to approved package sites. The gatekeeper-egress, other containers and the platform's own services cannot be reached directly. A test can still start and use servers of its own.

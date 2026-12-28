@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from runtime.workspace import workspace_tools  # noqa: E402
+from runtime.workspace import workspace_call, workspace_tools  # noqa: E402
 from test_runtime import Base, PA, turn  # noqa: E402
 
 SPEC = {"name": "workspace_run", "description": "Run a command.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}
@@ -78,6 +78,20 @@ class WorkspaceTools(Base):
         finally:
             ws.close()
         self.assertIn("did not answer", tool.handler({}, {}))
+
+    def test_a_skills_own_code_runs_a_command_and_reads_the_result_itself(self):
+        skill = "def check():\n    from runtime.workspace import workspace_call\n    return workspace_call('workspace_run', {'repository': 'a/b', 'command': 'make test'})\n"
+        scope: dict = {}
+        exec(skill, scope)
+        self.assertEqual(scope["check"](), {"error": "this run has no workspace"})
+        os.environ["FACTORY_WORKSPACE_SOCKET"] = self.path
+        self.assertIn("did not answer", scope["check"]()["error"])
+        ws = FakeWorkspace(self.path)
+        try:
+            self.assertEqual(scope["check"](), {"exitCode": 1, "output": "step 1"})
+            self.assertEqual(ws.calls, [{"name": "workspace_run", "arguments": {"repository": "a/b", "command": "make test"}}])
+        finally:
+            ws.close()
 
     def test_a_coding_turn_may_take_more_steps_than_a_chat_turn(self):
         os.environ["FACTORY_WORKSPACE_SOCKET"] = self.path
