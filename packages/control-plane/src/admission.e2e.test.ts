@@ -112,6 +112,7 @@ describe('§6.8 L3/L4: pinned registration, admission build, and SHA-tagged depl
       registryDir: regDir,
       ledger,
       auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),
+      defaultModel: 'test-model',
       version: '0.1.0',
       providers: [envProvider({})],
       runtime: noopRuntime(),

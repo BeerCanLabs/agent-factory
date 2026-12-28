@@ -638,6 +638,10 @@ This is an intentional optimization (`AM1` runtime shim gate, `TSK-283`). When `
 ### 6. What happens if a shared runtime upgrade (`PUT /api/v1/runtime`) fails smoke for one agent in the fleet?
 `PUT /api/v1/runtime` isolates failures per agent (`TSK-280`, `TSK-281`). Every configuration agent whose candidate image passes `runActivationSmoke` upgrades to the new runtime (`status: "updated"`). Any agent whose smoke check fails is automatically rolled back to its previous working image and runtime commit (`status: "smoke_failed"`, ledgered as `AGENT_SMOKE_FAILED` and `AGENT_DEPLOY_FAILED`) and remains online without blocking the rest of the fleet.
 
+### 7. Why was my agent refused with `409 no_default_model`?
+The agent names no model and this factory has no default one (M2). Both ways of adding an agent (`POST /api/v1/agents` and `POST /api/v1/registry/agents`) refuse it and record no agent.
+- **Resolution:** An admin sets a default on the console's AI models page, or name a `model` for the agent.
+
 ## 8. Raising a Running Agent's Budget
 
 This section is for an agent that is already deployed and in service. For a new agent, set its budget in the policy at Step 4 instead.

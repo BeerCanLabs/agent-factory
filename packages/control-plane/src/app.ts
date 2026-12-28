@@ -130,7 +130,7 @@ import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-g
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
-import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
+import { NO_DEFAULT_MODEL, agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
 import {
   applyApprovedPrivacyChange,
@@ -7379,6 +7379,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, taken ? 409 : 400, { error: taken ? 'mind_prefix_taken' : 'invalid_mind_prefix', message: err.message });
       return;
     }
+    // M2: the default is what an admin set, never a name in code. Refused before anything about the agent is recorded.
+    const model = [cartridge.model, body.model].find((m): m is string => typeof m === 'string' && m !== '') ?? defaultModelOf(state);
+    if (!model) {
+      state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: `AGENT_REGISTRATION_REFUSED:${NO_DEFAULT_MODEL.error}`, actor: principal.actor });
+      json(res, 409, NO_DEFAULT_MODEL);
+      return;
+    }
     const hasCartridgeWrapper = Boolean(body.cartridge && typeof body.cartridge === 'object');
     const rawKind = body.kind !== undefined ? body.kind : cartridge.kind;
     // On re-registration (`previousAgent !== undefined`), `cartridge.accountableLead` inside `body.cartridge` is the
@@ -7560,7 +7567,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       ? Number((cartridge.runtime as { warmDownSeconds: number }).warmDownSeconds)
       : undefined;
 
-    const model = typeof cartridge.model === 'string' ? cartridge.model : (typeof body.model === 'string' ? body.model : 'gemini-2.0-flash');
     // M2: the models the cartridge was built for, preferred first. A request shown to the admin, never a grant.
     const requestedModels = Array.isArray(cartridge.requestedModels)
       ? cartridge.requestedModels

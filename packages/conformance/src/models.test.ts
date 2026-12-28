@@ -104,8 +104,10 @@ describe('M1: OpenAI-compatible factory model API', () => {
 
 describe('M2: Model policy, failback selection, and retirement transitions', () => {
   it('M2 no package falls back to a model named in code', () => {
-    const named = /(?:\?\?|\|\|)\s*['"`](?:claude|gemini|gpt|grok|llama|mistral|nova)-/;
+    // `a ?? 'name'`, `a || 'name'` and `a ? b : 'name'`.
+    const named = /(?:\?\?|\|\||\?\s[^:]*:)\s*['"`](?:claude|gemini|gpt|grok|llama|mistral|nova)-/;
     assert.match("state.defaultModel ?? 'gemini-2.0-flash'", named, 'the pattern finds what it is for');
+    assert.match("typeof m === 'string' ? m : 'gemini-2.0-flash'", named, 'the pattern finds what it is for');
     const sources = files('packages', (f) => /^packages\/[^/]+\/src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !/\.test\./.test(f));
     assert.ok(sources.includes('packages/control-plane/src/agent-creation.ts'));
     const found = sources.flatMap((f) => read(f).split('\n').flatMap((line, i) => (named.test(line) ? [`${f}:${i + 1}`] : [])));

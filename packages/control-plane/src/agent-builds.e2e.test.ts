@@ -141,6 +141,7 @@ describe('agent image build status and logs (KPF F3, #604)', { concurrency: fals
       resolveCommit: async () => SHA,
       secretValues: new Set([SECRET, RUN_TOKEN]),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
     } as unknown as FactoryState;
     state.configs = await VersionedConfigStore.open(new FileConfigBackend(join(dir, 'config')));
