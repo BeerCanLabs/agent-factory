@@ -1,5 +1,5 @@
 /**
- * Connected model providers: list, edit a provider's models, and remove a provider (#852, GAP-563).
+ * Connected model providers: list, edit a provider's models, and remove a provider (#852, GAP-564).
  *
  * Existing DELETE /api/v1/models/:model and DELETE /api/v1/subscriptions/:id keep today's behaviour.
  * These routes are admin-only (`models.manage`). Removal asks for a replacement model for every affected

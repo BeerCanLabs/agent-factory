@@ -169,6 +169,9 @@ describe('d3: the model step does what is missing', () => {
     assert.equal(modal(), null, 'Get started does not open the window by itself');
     await act(async () => rowButton('models')!.click());
     await waitFor(() => modal() !== null, 'the provider window');
+    const modelsDisclosure = document.querySelector('[data-testid="get-started-models"]') as HTMLDetailsElement | null;
+    assert.ok(modelsDisclosure, 'the models disclosure is on Get started');
+    assert.equal(modelsDisclosure!.open, true, 'Connect a model opens the disclosure so the window can show');
     assert.equal(modal()!.getAttribute('role'), 'dialog');
     assert.equal(modal()!.getAttribute('aria-modal'), 'true');
     await act(async () => buttonText('Cancel')!.click());
@@ -181,6 +184,19 @@ describe('d3: the model step does what is missing', () => {
     await waitFor(() => modal() !== null, 'the provider window again');
     await act(async () => void modal()!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     assert.equal(modal(), null, 'Escape closes it');
+
+    // Closing the models list after Cancel must not trap the next Connect a model click.
+    const modelsAgain = document.querySelector('[data-testid="get-started-models"]') as HTMLDetailsElement;
+    await act(async () => {
+      modelsAgain.open = false;
+      modelsAgain.dispatchEvent(new window.Event('toggle'));
+    });
+    assert.equal(modelsAgain.open, false, 'the person closed AI models');
+    await act(async () => rowButton('models')!.click());
+    await waitFor(() => modal() !== null, 'the provider window after the list was closed');
+    assert.equal((document.querySelector('[data-testid="get-started-models"]') as HTMLDetailsElement).open, true, 'Connect a model reopens the disclosure');
+    await act(async () => buttonText('Cancel')!.click());
+    assert.equal(modal(), null, 'Cancel closes the reopened window');
 
     // The admin adds test-small elsewhere and the factory reports it; the row now runs the test call in place.
     f.models = [testSmall];

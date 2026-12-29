@@ -6,6 +6,7 @@ import { connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessToke
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
@@ -124,7 +125,8 @@ export const KeysView: React.FC<{ part?: KeysPart; owner?: string }> = ({ part, 
         </ConfirmDialog>
       )}
       {showSignIn && (
-      <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4">
+      <Disclosure label="Issuer details" className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4 text-xs">
+        <div className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Factory issuer</h2>
         <p className="text-slate-500 dark:text-slate-400">{keysAccessTokenCopy().issuer}</p>
         <dl className="grid gap-2 sm:grid-cols-1 font-mono text-[11px]">
@@ -141,7 +143,8 @@ export const KeysView: React.FC<{ part?: KeysPart; owner?: string }> = ({ part, 
             <dd className="break-all text-slate-800 dark:text-slate-200">{issuer.jwksUri || '—'}</dd>
           </div>
         </dl>
-      </div>
+        </div>
+      </Disclosure>
       )}
 
       {showSessions && (<>

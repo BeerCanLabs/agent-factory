@@ -6,6 +6,7 @@ import { screenTitle } from '../copy/screen-names.js';
 import { FACTORY_MANAGER_ABOUT, FINLEY_ABOUT, agentDisplayName, plainState } from '../copy/plain-state.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
+import { Disclosure } from '../components/Disclosure.js';
 import {
   CHUCK_HANDOFF_MESSAGE,
   FIRST_QUESTION,
@@ -625,6 +626,11 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
   const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
   const attention = staffAttention(fleet);
   const managerId = c.managerId;
+  // The add-a-model window lives inside ExecutiveOfficeView and is not portaled, so a closed disclosure hides it.
+  const [modelsOpen, setModelsOpen] = useState(false);
+  useEffect(() => {
+    if (c.onboardRequested) setModelsOpen(true);
+  }, [c.onboardRequested]);
   return (
     <>
       {c.error ? <ErrorBanner error={c.error} className="mb-2" /> : null}
@@ -652,6 +658,7 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
         embedded={embedded}
         onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
+        <Disclosure label="AI models" open={modelsOpen} onToggle={setModelsOpen} testId="get-started-models">
         <ExecutiveOfficeView
           openOnboard={c.onboardRequested}
           onOnboardOpened={c.onboardOpened}
@@ -662,6 +669,7 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
             onModelsChanged?.();
           }}
         />
+        </Disclosure>
       </GuideSteps>
     </>
   );

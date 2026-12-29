@@ -10,6 +10,11 @@ import {
   canManageConnectionModels,
   canMutateConnection,
   connectionSpendSummary,
+  isHelperRunId,
+  rollupUsageRows,
+  topAgentsRolledUp,
+  usageDisclosureCount,
+  usageRowsMonthTotal,
   DEFAULT_NOT_OFFERED_VENDORS,
   defaultSubscriptionTabFor,
   discoveryStatusBanner,
@@ -336,5 +341,34 @@ describe('subscriptions-model: attestation, discovery, model admission, caps & e
     assert.equal(summary.byAgent.length, 1);
     assert.equal(summary.byAgent[0].agentId, 'alice-personal');
     assert.equal(summary.byAgent[0].monthTokens, 1500);
+  });
+
+  it('rolls helper ids matching <template>.helper.<hex> into one Helper runs row ranked by tokens this month', () => {
+    assert.equal(isHelperRunId('juror.helper.0b0a745a5130'), true);
+    assert.equal(isHelperRunId('donna'), false);
+    assert.equal(isHelperRunId('helper.abc'), false);
+    const rows = rollupUsageRows([
+      { agentId: 'donna', dayTokens: 0, dayCalls: 0, monthTokens: 1000, monthCalls: 2 },
+      { agentId: 'juror.helper.aaaaaaaaaaaa', dayTokens: 10, dayCalls: 1, monthTokens: 400, monthCalls: 3 },
+      { agentId: 'juror.helper.bbbbbbbbbbbb', dayTokens: 20, dayCalls: 1, monthTokens: 700, monthCalls: 4 },
+      { agentId: 'archie', dayTokens: 0, dayCalls: 0, monthTokens: 50, monthCalls: 1 },
+    ]);
+    assert.deepEqual(rows.map((r) => r.label), ['Helper runs (2)', 'donna', 'archie']);
+    assert.equal(rows[0].kind, 'helpers');
+    assert.equal(rows[0].helperCount, 2);
+    assert.equal(rows[0].monthTokens, 1100);
+    assert.equal(rows[0].monthCalls, 7);
+    assert.equal(usageRowsMonthTotal(rows), 2150);
+    assert.equal(usageDisclosureCount(rows), '2 agents, 2 helper runs');
+  });
+
+  it('overview top-agent chips use the same helper roll-up', () => {
+    const chips = topAgentsRolledUp({
+      donna: { day: { totalTokens: 0, calls: 0, inputTokens: 0, outputTokens: 0, byModel: {}, byConnection: {} }, month: { totalTokens: 100, calls: 1, inputTokens: 0, outputTokens: 0, byModel: {}, byConnection: {} } },
+      'juror.helper.aaaaaaaaaaaa': { day: { totalTokens: 0, calls: 0, inputTokens: 0, outputTokens: 0, byModel: {}, byConnection: {} }, month: { totalTokens: 40, calls: 1, inputTokens: 0, outputTokens: 0, byModel: {}, byConnection: {} } },
+      'juror.helper.bbbbbbbbbbbb': { day: { totalTokens: 0, calls: 0, inputTokens: 0, outputTokens: 0, byModel: {}, byConnection: {} }, month: { totalTokens: 80, calls: 1, inputTokens: 0, outputTokens: 0, byModel: {}, byConnection: {} } },
+    });
+    assert.deepEqual(chips.map((c) => c.label), ['Helper runs (2)', 'donna']);
+    assert.equal(chips[0].monthTokens, 120);
   });
 });
