@@ -728,9 +728,35 @@ export function firstSentence(text: string): string {
   return (match ? match[1] : trimmed).trim();
 }
 
+/** Known producer pairs. First names approve, second names reject. Order in the brief is not used. */
+const KNOWN_CHOICES: Record<string, 'approve' | 'reject'> = {
+  'accept and plan it': 'approve',
+  'reject and close it': 'reject',
+  'approve with a cap': 'approve',
+  'do not approve': 'reject',
+  'raise the cap': 'approve',
+  'leave it paused': 'reject',
+  approve: 'approve',
+  reject: 'reject',
+  yes: 'approve',
+  no: 'reject',
+};
+
+function normalizeChoice(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function recommendationName(raw: unknown): string | undefined {
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  const rec = asRecord(raw);
+  const option = rec ? text(rec.option) : '';
+  return option || undefined;
+}
+
 /**
  * Map a choice name to approve or reject. Returns null when the name is not a clear yes or no,
  * so the card can fall back instead of recording the wrong outcome.
+ * Known pairs win over keyword matching. A negated approve is a reject. Unknown names stay unmapped.
  */
 export function mapChoiceOutcome(name: string, explicit?: unknown): 'approve' | 'reject' | null {
   const fromField =
@@ -741,14 +767,10 @@ export function mapChoiceOutcome(name: string, explicit?: unknown): 'approve' | 
         : typeof explicit === 'string' && /^(reject|rejected|no)$/i.test(explicit.trim())
           ? 'reject'
           : null;
-  const n = name.trim().toLowerCase();
-  const fromName = !n
-    ? null
-    : /\b(reject|decline|deny)\b/.test(n) || n === 'no' || /^close\b/.test(n)
-      ? 'reject'
-      : /\b(accept|approve)\b/.test(n) || n === 'yes'
-        ? 'approve'
-        : null;
+  const n = normalizeChoice(name);
+  const known = n ? KNOWN_CHOICES[n] : undefined;
+  const negated = /^(do not|don't|dont|never)\s+(approve|accept)\b/.test(n);
+  const fromName = known ?? (negated ? 'reject' : null);
   if (fromField && fromName && fromField !== fromName) return null;
   return fromField ?? fromName;
 }
@@ -802,7 +824,9 @@ function structuredBrief(payload: Record<string, unknown> | undefined): Record<s
   return undefined;
 }
 
-function parsePlainBrief(summary: string): { question: string; whyNow: string; options: Array<{ name: string; recommended: boolean }> } | null {
+const PLAIN_SECTION = /^(MY RECOMMENDATION|WHAT I NEED FROM YOU|ALSO RELEVANT|THE DECISION|WHY NOW|WHAT HAPPENS NEXT)\b/i;
+
+function parsePlainBrief(summary: string): { question: string; whyNow: string; options: Array<{ name: string; recommended: boolean }>; recommendation?: string } | null {
   const textBlock = summary.replace(/\r\n/g, '\n');
   const decision = textBlock.match(/THE DECISION:\s*(.+)/i);
   const question = decision?.[1]?.trim() ?? '';
@@ -813,15 +837,18 @@ function parsePlainBrief(summary: string): { question: string; whyNow: string; o
   const block = textBlock.slice(optionsAt).split('\n').slice(1);
   const options: Array<{ name: string; recommended: boolean }> = [];
   for (const line of block) {
+    if (PLAIN_SECTION.test(line.trim())) break;
     const m = line.match(/^\s*(?:[-*]|\d+[.)])\s+(.+)$/);
     if (!m) continue;
     const raw = m[1].trim();
+    if (/^to choose\b/i.test(raw)) continue;
     const recommended = /\(\s*recommended\s*\)/i.test(raw);
     const name = raw.replace(/\(\s*recommended\s*\)/i, '').split(':')[0].trim();
     if (name) options.push({ name, recommended });
   }
   if (options.length < 2) return null;
-  return { question, whyNow, options };
+  const rec = textBlock.match(/MY RECOMMENDATION:\s*([^,\n]+)/i);
+  return { question, whyNow, options, recommendation: rec?.[1]?.trim() };
 }
 
 function fallbackBrief(question: string, details: string): DecisionBriefView {
@@ -843,14 +870,14 @@ export function decisionBrief(a: ApprovalItem): DecisionBriefView | null {
     const question = text(structured.decision ?? structured.question) || title;
     const whyNow = firstSentence(text(structured.whyNow ?? structured.why_now ?? structured.why));
     const listed = asChoiceList(structured.options ?? structured.choices);
-    const mapped = listed ? choicesFromMapped(listed, text(structured.recommendation) || undefined) : null;
+    const mapped = listed ? choicesFromMapped(listed, recommendationName(structured.recommendation)) : null;
     if (question && mapped) {
       return { readable: true, question, whyNow, choices: approveFirst(mapped), details: summary || text(structured.details) };
     }
   }
   const parsed = summary ? parsePlainBrief(summary) : null;
   if (parsed) {
-    const mapped = choicesFromMapped(parsed.options);
+    const mapped = choicesFromMapped(parsed.options, parsed.recommendation);
     if (mapped) return { readable: true, question: parsed.question, whyNow: parsed.whyNow, choices: approveFirst(mapped), details: summary };
   }
   return fallbackBrief(title, summary);

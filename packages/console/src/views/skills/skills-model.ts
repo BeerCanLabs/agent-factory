@@ -121,7 +121,7 @@ export function adopterCounts(adopters: readonly SkillAdopter[] | undefined): { 
 
 /** Versions whose checks passed and that wait for an admin. */
 export const queueCount = (skills: readonly Pick<SkillSummary, 'versions'>[]): number =>
-  skills.reduce((n, s) => n + s.versions.filter((v) => v.status === 'pending' && v.tests === 'passed').length, 0);
+  skills.reduce((n, s) => n + (s.versions ?? []).filter((v) => v.status === 'pending' && v.tests === 'passed').length, 0);
 
 export const adoptionRequestCount = (skills: readonly Pick<SkillSummary, 'adopters'>[]): number =>
   skills.reduce((n, s) => n + (s.adopters ?? []).filter((a) => a.state === 'requested').length, 0);
@@ -148,47 +148,67 @@ export interface SkillReviewItem {
   description: string;
   versionRecord?: SkillVersion;
   adopter?: SkillAdopter;
+  /** True once `GET /skills/:id/versions/:version` has filled the pending version's manifest. */
+  recordLoaded?: boolean;
+}
+
+/** List versions have no id. The approve and reject routes need the parent skill id. */
+export function versionRecordFromList(skillId: string, version: SkillVersion): SkillVersion {
+  return { ...version, id: version.id || skillId };
+}
+
+/** Fill a review item from the full version record. Requirements come from that version, never the latest approved one. */
+export function applyVersionRecord(item: SkillReviewItem, record: SkillVersion | null | undefined): SkillReviewItem {
+  if (!record) return { ...item, requires: undefined, actions: undefined, recordLoaded: false };
+  const versionRecord = versionRecordFromList(item.skillId, record);
+  return {
+    ...item,
+    requires: record.manifest?.requires,
+    actions: record.manifest?.actions,
+    versionRecord: item.kind === 'version' ? versionRecord : item.versionRecord,
+    recordLoaded: Boolean(record.manifest),
+  };
 }
 
 /** Pending versions whose checks passed, and adoption requests, from the existing skill list. */
 export function skillReviewItems(skills: readonly SkillSummary[] | null | undefined): SkillReviewItem[] {
   const items: SkillReviewItem[] = [];
-  for (const skill of skills ?? []) {
-    if (skill.retired) continue;
-    for (const version of skill.versions) {
-      if (version.status === 'pending' && version.tests === 'passed' && !version.retired) {
-        items.push({
-          id: `version:${skill.id}@${version.version}`,
-          kind: 'version',
-          skillId: skill.id,
-          skillName: skill.name,
-          version: version.version,
-          registeredBy: version.registeredBy,
-          tests: version.tests,
-          requires: version.manifest?.requires ?? skill.requires,
-          actions: version.manifest?.actions,
-          skill,
-          description: skill.description,
-          versionRecord: version,
-        });
-      }
+  if (!Array.isArray(skills)) return items;
+  for (const skill of skills) {
+    if (!skill || skill.retired) continue;
+    for (const version of skill.versions ?? []) {
+      if (!version || version.status !== 'pending' || version.tests !== 'passed' || version.retired) continue;
+      items.push({
+        id: `version:${skill.id}@${version.version}`,
+        kind: 'version',
+        skillId: skill.id,
+        skillName: skill.name,
+        version: version.version,
+        registeredBy: version.registeredBy,
+        tests: version.tests,
+        requires: version.manifest?.requires,
+        actions: version.manifest?.actions,
+        skill,
+        description: skill.description,
+        versionRecord: versionRecordFromList(skill.id, version),
+        recordLoaded: Boolean(version.manifest),
+      });
     }
     for (const adopter of skill.adopters ?? []) {
-      if (adopter.state === 'requested') {
-        items.push({
-          id: `adoption:${adopter.agentId}:${skill.id}`,
-          kind: 'adoption',
-          skillId: skill.id,
-          skillName: skill.name,
-          version: adopter.version,
-          agentId: adopter.agentId,
-          requestedBy: adopter.requestedBy,
-          requires: skill.requires,
-          skill,
-          description: skill.description,
-          adopter,
-        });
-      }
+      if (!adopter || adopter.state !== 'requested') continue;
+      items.push({
+        id: `adoption:${adopter.agentId}:${skill.id}`,
+        kind: 'adoption',
+        skillId: skill.id,
+        skillName: skill.name,
+        version: adopter.version,
+        agentId: adopter.agentId,
+        requestedBy: adopter.requestedBy,
+        skill,
+        description: skill.description,
+        adopter,
+        recordLoaded: false,
+      });
     }
   }
   return items;
@@ -201,7 +221,11 @@ export function filterSkillReview(items: readonly SkillReviewItem[], filter: Ski
 }
 
 export function skillReviewCount(skills: readonly SkillSummary[] | null | undefined): number {
-  return skillReviewItems(Array.isArray(skills) ? skills : []).length;
+  try {
+    return skillReviewItems(Array.isArray(skills) ? skills : []).length;
+  } catch {
+    return 0;
+  }
 }
 
 /** After a decision, pick the next remaining request, or the previous one if this was last. */
@@ -216,10 +240,10 @@ export function nextSkillReviewId(items: readonly SkillReviewItem[], decidedId: 
 export function requiresSummary(requires: SkillSummary['requires'] | undefined): string {
   if (!requires) return 'No requirements listed.';
   const parts = [
-    ...requires.connections.map((c) => `${c.provider} connection`),
-    ...requires.routes.map((r) => `${r} route`),
-    ...requires.credentials.map((c) => `${c.name} credential`),
-    ...requires.models.map((m) => `${m} model`),
+    ...(requires.connections ?? []).map((c) => `${c.provider} connection`),
+    ...(requires.routes ?? []).map((r) => `${r} route`),
+    ...(requires.credentials ?? []).map((c) => `${c.name} credential`),
+    ...(requires.models ?? []).map((m) => `${m} model`),
   ];
   if (!parts.length) return 'Needs no extra connections, routes, credentials or models.';
   if (parts.length === 1) return `Needs a ${parts[0]}.`;

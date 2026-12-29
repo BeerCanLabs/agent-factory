@@ -19,6 +19,7 @@ import {
   openByDefault,
   queueCount,
   skillReviewItems,
+  skillReviewCount,
   filterSkillReview,
   nextSkillReviewId,
   requiresSummary,
@@ -285,5 +286,23 @@ describe('skill review queue', () => {
     assert.equal(nextSkillReviewId(items, items[0].id), items[1].id);
     assert.match(requiresSummary({ routes: [], connections: [{ provider: 'factory', scopes: [] }], credentials: [], models: [] }), /factory connection/);
     assert.match(actionsSummary([{ id: 'ask', route: 'r', method: 'POST', path: '/', hold: true }]), /ask waits for a person/);
+  });
+
+  it('uses the parent skill id when list versions have none, and does not copy latest approved requirements', () => {
+    const listed = skill({
+      id: 'agent-connect',
+      requires: { routes: [], connections: [{ provider: 'factory', scopes: [] }], credentials: [], models: [] },
+      versions: [{ version: '1.0.4', status: 'pending', tests: 'passed', repo: 'https://github.com/example/skills', path: '.', commit: 'c'.repeat(40), registeredBy: 'user:sam', registeredAt: 't' } as SkillVersion],
+    });
+    const items = skillReviewItems([listed]);
+    assert.equal(items[0].versionRecord?.id, 'agent-connect');
+    assert.equal(items[0].requires, undefined);
+  });
+
+  it('survives a skill payload with missing versions, adopters or requires arrays', () => {
+    const broken = { id: 'broken', name: 'Broken', description: 'x', latestApproved: null } as SkillSummary;
+    assert.equal(skillReviewCount([broken]), 0);
+    assert.equal(skillReviewCount(null), 0);
+    assert.equal(requiresSummary({} as SkillSummary['requires']), 'Needs no extra connections, routes, credentials or models.');
   });
 });

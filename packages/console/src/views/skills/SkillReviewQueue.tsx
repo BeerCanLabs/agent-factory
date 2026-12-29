@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, X } from 'lucide-react';
-import type { SkillSummary } from '../../api/types.js';
+import type { SkillSummary, SkillVersion } from '../../api/types.js';
+import { factoryApi } from '../../api/client.js';
 import { displayPrincipal } from '../../api/principal.js';
 import { AdoptionDialog, DecisionDialog, type AdoptionAction, type Decision } from './dialogs.js';
 import {
   actionsSummary,
+  applyVersionRecord,
   filterSkillReview,
   nextSkillReviewId,
   requiresSummary,
@@ -14,8 +16,33 @@ import {
 } from './skills-model.js';
 import { card } from './ui.js';
 
+/** Load the selected version's full record. List rows have no id and no manifest. */
+export function useLoadedSkillReviewItem(item: SkillReviewItem | null): SkillReviewItem | null {
+  const [record, setRecord] = useState<SkillVersion | null>(null);
+  useEffect(() => {
+    setRecord(null);
+    if (!item) return;
+    let live = true;
+    factoryApi.getSkillVersion(item.skillId, item.version).then(
+      (loaded) => {
+        if (live) setRecord(loaded);
+      },
+      () => {
+        if (live) setRecord(null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [item?.id, item?.skillId, item?.version]);
+  if (!item) return null;
+  if (item.recordLoaded && item.versionRecord?.manifest) return item;
+  return applyVersionRecord(item, record);
+}
+
 export const SkillReviewDetails: React.FC<{ item: SkillReviewItem }> = ({ item }) => {
   const checks = item.kind === 'version' ? (item.tests === 'passed' ? 'Checks passed.' : 'Checks have not passed.') : null;
+  const pendingRecord = !item.recordLoaded;
   return (
     <div className="space-y-3" data-skill-review-detail={item.id}>
       <div>
@@ -33,7 +60,7 @@ export const SkillReviewDetails: React.FC<{ item: SkillReviewItem }> = ({ item }
             Registered by {displayPrincipal(item.registeredBy)}. {checks}
           </p>
           <p>
-            {requiresSummary(item.requires)} {actionsSummary(item.actions)}
+            {pendingRecord ? 'Loading the version record.' : `${requiresSummary(item.requires)} ${actionsSummary(item.actions)}`}
           </p>
         </div>
       ) : (
@@ -43,7 +70,7 @@ export const SkillReviewDetails: React.FC<{ item: SkillReviewItem }> = ({ item }
             {item.requestedBy ? `, asked by ${displayPrincipal(item.requestedBy)}` : ''}.
           </p>
           <p>Approving adds this skill to {item.agentId} at the systems its rules already allow.</p>
-          <p>{requiresSummary(item.requires)}</p>
+          <p>{pendingRecord ? 'Loading the version record.' : requiresSummary(item.requires)}</p>
         </div>
       )}
       <details key={item.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 text-xs" data-skill-details>
@@ -55,7 +82,7 @@ export const SkillReviewDetails: React.FC<{ item: SkillReviewItem }> = ({ item }
                 {item.skillId}@{item.version}
                 {item.versionRecord?.commit ? ` · ${item.versionRecord.commit.slice(0, 7)}` : ''}
               </p>
-              <p>{requiresSummary(item.requires)}</p>
+              <p>{pendingRecord ? 'Loading the version record.' : requiresSummary(item.requires)}</p>
               {(item.actions ?? []).length > 0 && (
                 <ul className="list-disc pl-4 space-y-0.5">
                   {(item.actions ?? []).map((a) => (
@@ -72,7 +99,7 @@ export const SkillReviewDetails: React.FC<{ item: SkillReviewItem }> = ({ item }
               <p>
                 Agent {item.agentId} asked for {item.skillId}@{item.version}.
               </p>
-              <p>{requiresSummary(item.requires)}</p>
+              <p>{pendingRecord ? 'Loading the version record.' : requiresSummary(item.requires)}</p>
             </>
           )}
         </div>
@@ -88,20 +115,21 @@ export const SkillReviewActions: React.FC<{
   onAdoption: (a: AdoptionAction) => void;
 }> = ({ item, canDecide, onDecide, onAdoption }) => {
   if (!canDecide) return null;
+  const versionReady = item.kind !== 'version' || Boolean(item.versionRecord?.id && item.recordLoaded);
   const approve = () => {
-    if (item.kind === 'version' && item.versionRecord) onDecide({ kind: 'approve', skill: item.skill, version: item.versionRecord });
+    if (item.kind === 'version' && item.versionRecord && versionReady) onDecide({ kind: 'approve', skill: item.skill, version: item.versionRecord });
     if (item.kind === 'adoption' && item.adopter) onAdoption({ kind: 'approve', skill: item.skill, adopter: item.adopter });
   };
   const reject = () => {
-    if (item.kind === 'version' && item.versionRecord) onDecide({ kind: 'reject', skill: item.skill, version: item.versionRecord });
+    if (item.kind === 'version' && item.versionRecord?.id) onDecide({ kind: 'reject', skill: item.skill, version: item.versionRecord });
     if (item.kind === 'adoption' && item.adopter) onAdoption({ kind: 'reject', skill: item.skill, adopter: item.adopter });
   };
   return (
     <div className="flex flex-wrap items-center justify-end gap-2" data-skill-review-actions>
-      <button type="button" onClick={approve} className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow">
+      <button type="button" onClick={approve} disabled={item.kind === 'version' && !versionReady} className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow">
         <Check className="w-3.5 h-3.5" /> Approve
       </button>
-      <button type="button" onClick={reject} className="px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+      <button type="button" onClick={reject} disabled={item.kind === 'version' && !item.versionRecord?.id} className="px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 disabled:opacity-40 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5">
         <X className="w-3.5 h-3.5" /> Reject
       </button>
     </div>
@@ -124,7 +152,8 @@ export const SkillReviewQueue: React.FC<{
     setSelectedLocal(id);
     onSelect?.(id);
   };
-  const selected = shown.find((i) => i.id === selectedId) ?? shown[0] ?? null;
+  const selectedListed = shown.find((i) => i.id === selectedId) ?? shown[0] ?? null;
+  const selected = useLoadedSkillReviewItem(selectedListed);
   const [decision, setDecision] = useState<Decision | null>(null);
   const [adoption, setAdoption] = useState<AdoptionAction | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -184,7 +213,7 @@ export const SkillReviewQueue: React.FC<{
               type="button"
               onClick={() => setSelectedId(item.id)}
               className={`w-full text-left p-3 rounded-xl border transition ${
-                selected?.id === item.id
+                selectedListed?.id === item.id
                   ? 'bg-amber-500/10 border-amber-500 shadow-md'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
               }`}

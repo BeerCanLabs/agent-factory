@@ -4,42 +4,26 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ApprovalItem } from '../api/types.js';
 import { ApprovalsPanel } from './ApprovalsView.js';
+import { FEATURE_BRIEF, FEATURE_TEXT, PLAN_BUDGET_BRIEF, PLAN_BUDGET_TEXT } from './decision-brief-fixtures.js';
 
 const requestedAt = '2026-12-19T22:39:39.000Z';
 
-const PLAN_BRIEF = `THE DECISION: Should the architect draft a plan for this request?
-
-WHY NOW: The request is too big to build as one story, so it only moves if you say yes. Otherwise it sits.
-
-Known: The request is called 'QA agent (Tessa) for the fleet'.
-Known: Triage rated it a feature of XL size (scope cross-repo, effort weeks, risk high).
-
-YOUR OPTIONS
-* Accept and plan it (recommended): The architect writes a plan for it, which goes through plan review and to you for a budget.
-  People: You are asked once more later, to approve the plan's budget. Nothing is built before that.
-  Time: A planning step comes first, so building starts later than if it were a single story.
-  Cost: A small planning cost now. The build cost is decided later, when you set the budget.
-  Risk: Low. The plan is reviewed before any build money is spent.
-  Product: The request is on its way to being built.
-* Reject and close it: The request is closed with your reason.
-  People: Your reason is written on the request, which is closed as not planned.
-  Time: Done now.`;
-
 const plan: ApprovalItem = {
-  approvalId: 'plan-tessa',
+  approvalId: 'plan-report',
   agentId: 'flow',
   runId: '2aa3ccbf-38ae-42b7-a1b7-d7969bb18748',
   route: 'decision',
-  tool: "Plan this request: 'QA agent (Tessa) for the fleet'?",
+  tool: FEATURE_BRIEF.title,
   argsSha256: 'abc',
   state: 'pending',
   requestedAt,
   kind: 'decision',
   hold: {
-    requestKey: 'plan:tessa',
+    requestKey: 'plan:report',
     kind: 'plan-request',
-    title: "Plan this request: 'QA agent (Tessa) for the fleet'?",
-    summary: PLAN_BRIEF,
+    title: FEATURE_BRIEF.title,
+    summary: FEATURE_TEXT,
+    payload: { brief: FEATURE_BRIEF },
   },
 };
 
@@ -64,27 +48,35 @@ it('approval-choices: a Plan this request card leads with the question, why now,
   assert.doesNotMatch(markup, /<details[^>]*data-approval-details[^>]*\sopen/);
   assert.match(markup, /YOUR OPTIONS/);
   assert.match(markup, /Known: The request is called/);
+  const actions = markup.match(/data-approval-actions[\s\S]*?<\/div>/)?.[0] ?? '';
+  assert.doesNotMatch(actions, /To choose/);
+  assert.match(actions, /Accept and plan it/);
+  assert.match(actions, /Reject and close it/);
 });
 
 it('approval-choices: a budget hold keeps the spending cap on the recommended approve path', () => {
   const budget: ApprovalItem = {
     ...plan,
+    tool: PLAN_BUDGET_BRIEF.title,
     hold: {
       ...plan.hold!,
+      title: PLAN_BUDGET_BRIEF.title,
+      summary: PLAN_BUDGET_TEXT,
       requiresCap: true,
-      payload: { budget: { total_p90_usd: 16.63 } },
+      payload: { brief: PLAN_BUDGET_BRIEF, budget: { total_p90_usd: 16.63 } },
     },
   };
   const markup = html(budget);
   assert.match(markup, /Spending cap/);
-  assert.match(markup, /Accept and plan it/);
+  assert.match(markup, /Approve with a cap/);
+  assert.match(markup, /Do not approve/);
   assert.match(markup, /id="approval-cap"/);
 });
 
 it('approval-choices: an unreadable brief falls back to Approve and Reject with the text under Details', () => {
   const markup = html({
     ...plan,
-    hold: { ...plan.hold!, summary: 'Nothing goes to the story-breaker until you approve.' },
+    hold: { ...plan.hold!, summary: 'Nothing goes to the story-breaker until you approve.', payload: undefined },
   });
   assert.match(markup, /data-decision-brief="fallback"/);
   assert.match(markup, /Approve/);
@@ -147,7 +139,7 @@ it('approval-choices: clicking a choice opens the confirm dialog naming that cho
   const confirm = [...dialog.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Approve') as HTMLButtonElement;
   await act(async () => confirm.click());
   await act(async () => new Promise((r) => setTimeout(r, 20)));
-  assert.equal(calls[0]?.url.includes('/approvals/plan-tessa'), true);
+  assert.equal(calls[0]?.url.includes('/approvals/plan-report'), true);
   assert.equal((calls[0]?.body as { decision?: string }).decision, 'approve');
   globalThis.fetch = realFetch;
   await act(async () => root.unmount());

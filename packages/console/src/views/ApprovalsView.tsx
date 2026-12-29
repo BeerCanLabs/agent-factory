@@ -5,9 +5,9 @@ import { canDecideApproval, whoCanDecide } from '../auth/decide-model.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
-import { SkillReviewActions, SkillReviewDetails } from './skills/SkillReviewQueue.js';
+import { SkillReviewActions, SkillReviewDetails, useLoadedSkillReviewItem } from './skills/SkillReviewQueue.js';
 import { AdoptionDialog, DecisionDialog, type AdoptionAction, type Decision as SkillDecision } from './skills/dialogs.js';
-import { skillReviewItems } from './skills/skills-model.js';
+import { nextSkillReviewId, skillReviewItems } from './skills/skills-model.js';
 import { Dialog } from '../components/Dialog.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import {
@@ -452,7 +452,8 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
     };
   }, [skillsGiven, canDecideSkills, loadSkills, decidedVersion]);
 
-  const selectedSkill = skillItems.find((item) => item.id === selectedId) ?? (!approvals.length ? skillItems[0] ?? null : null);
+  const selectedSkillListed = skillItems.find((item) => item.id === selectedId) ?? (!approvals.length ? skillItems[0] ?? null : null);
+  const selectedSkill = useLoadedSkillReviewItem(selectedSkillListed);
   const selected = selectedSkill ? null : (approvals.find((a) => a.approvalId === selectedId) ?? approvals[0] ?? null);
   const shownCap = !selected
     ? ''
@@ -606,7 +607,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                 onClick={() => setSelectedId(item.id)}
                 data-skill-item={item.kind}
                 className={`w-full text-left p-3 rounded-xl border transition ${
-                  selectedSkill?.id === item.id
+                  selectedSkillListed?.id === item.id
                     ? 'bg-amber-500/10 border-amber-500 shadow-md'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
@@ -724,8 +725,8 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                     disabled={!canDecideSelected || (choice.records === 'approve' && capBlocks)}
                     className={
                       choice.records === 'approve'
-                        ? 'px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow'
-                        : 'px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 disabled:opacity-40 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5'
+                        ? 'px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow whitespace-nowrap'
+                        : 'px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 disabled:opacity-40 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap'
                     }
                   >
                     {choice.records === 'approve' ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
@@ -840,8 +841,13 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
           decision={skillDecision}
           onClose={() => setSkillDecision(null)}
           onDone={(message) => {
+            const decidedId = selectedSkillListed?.id;
             setSkillDecision(null);
             setNotice(message);
+            if (decidedId) {
+              const next = nextSkillReviewId(skillItems, decidedId);
+              if (next) setSelectedId(next);
+            }
             setDecidedVersion((v) => v + 1);
             onRefresh();
           }}
@@ -852,8 +858,13 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
           action={skillAdoption}
           onClose={() => setSkillAdoption(null)}
           onDone={(message) => {
+            const decidedId = selectedSkillListed?.id;
             setSkillAdoption(null);
             setNotice(message);
+            if (decidedId) {
+              const next = nextSkillReviewId(skillItems, decidedId);
+              if (next) setSelectedId(next);
+            }
             setDecidedVersion((v) => v + 1);
             onRefresh();
           }}

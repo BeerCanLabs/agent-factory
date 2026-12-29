@@ -245,7 +245,16 @@ const MainLayout: React.FC = () => {
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
       if (whoamiRef.current?.roles?.includes('admin')) {
-        void factoryApi.listSkills().then((list) => setSkillWaitingCount(skillReviewCount(Array.isArray(list) ? list : [])), () => setSkillWaitingCount(0));
+        void factoryApi.listSkills().then(
+          (list) => {
+            try {
+              setSkillWaitingCount(skillReviewCount(Array.isArray(list) ? list : []));
+            } catch {
+              setSkillWaitingCount(0);
+            }
+          },
+          () => setSkillWaitingCount(0),
+        );
       } else {
         setSkillWaitingCount(0);
       }

@@ -28,6 +28,16 @@ import {
   rejectConfirm,
   revisionLines,
 } from './approvals-model.js';
+import {
+  BUDGET_REAPPROVAL_BRIEF,
+  BUDGET_REAPPROVAL_TEXT,
+  FEATURE_BRIEF,
+  FEATURE_TEXT,
+  NEEDS_HUMAN_BRIEF,
+  NEEDS_HUMAN_TEXT,
+  PLAN_BUDGET_BRIEF,
+  PLAN_BUDGET_TEXT,
+} from './decision-brief-fixtures.js';
 
 const requestedAt = '2026-11-19T08:46:57.000Z';
 
@@ -330,40 +340,22 @@ it('GAP-456 (d17 r5 d2): the approve banner and the Decided card say one sentenc
   assert.match(sendHint('Ada', 'not_delivered'), /could not start Ada to send it, so it has not gone/);
 });
 
-const PLAN_BRIEF = `THE DECISION: Should the architect draft a plan for this request?
-
-WHY NOW: The request is too big to build as one story, so it only moves if you say yes. Otherwise it sits.
-
-Known: The request is called 'QA agent (Tessa) for the fleet'.
-Known: Triage rated it a feature of XL size (scope cross-repo, effort weeks, risk high).
-
-YOUR OPTIONS
-* Accept and plan it (recommended): The architect writes a plan for it, which goes through plan review and to you for a budget.
-  People: You are asked once more later, to approve the plan's budget. Nothing is built before that.
-  Time: A planning step comes first, so building starts later than if it were a single story.
-  Cost: A small planning cost now. The build cost is decided later, when you set the budget.
-  Risk: Low. The plan is reviewed before any build money is spent.
-  Product: The request is on its way to being built.
-* Reject and close it: The request is closed with your reason.
-  People: Your reason is written on the request, which is closed as not planned.
-  Time: Done now.`;
-
 function planHold(over: Partial<ApprovalItem> = {}): ApprovalItem {
   return {
-    approvalId: 'plan-tessa',
+    approvalId: 'plan-report',
     agentId: 'flow',
     runId: '2aa3ccbf-38ae-42b7-a1b7-d7969bb18748',
     route: 'decision',
-    tool: "Plan this request: 'QA agent (Tessa) for the fleet'?",
+    tool: FEATURE_BRIEF.title,
     argsSha256: 'abc',
     state: 'pending',
     requestedAt,
     kind: 'decision',
     hold: {
-      requestKey: 'plan:tessa',
+      requestKey: 'plan:report',
       kind: 'plan-request',
-      title: "Plan this request: 'QA agent (Tessa) for the fleet'?",
-      summary: PLAN_BRIEF,
+      title: FEATURE_BRIEF.title,
+      summary: FEATURE_TEXT,
     },
     ...over,
   };
@@ -382,6 +374,7 @@ it('approval-choices: a stored plain-text brief yields the question, one why-now
       ['Reject and close it', 'reject', false],
     ],
   );
+  assert.equal(brief.choices.some((c) => /^To choose\b/i.test(c.name)), false);
 });
 
 it('approval-choices: payload.brief is preferred when it maps cleanly', () => {
@@ -389,23 +382,76 @@ it('approval-choices: payload.brief is preferred when it maps cleanly', () => {
     planHold({
       hold: {
         ...planHold().hold!,
+        payload: { brief: FEATURE_BRIEF },
+      },
+    }),
+  );
+  assert.equal(brief?.readable, true);
+  assert.equal(brief?.question, FEATURE_BRIEF.decision);
+  assert.equal(brief?.whyNow, 'The request is too big to build as one story, so it only moves if you say yes.');
+  assert.equal(brief?.choices[0].name, 'Accept and plan it');
+  assert.equal(brief?.choices[0].records, 'approve');
+  assert.equal(brief?.choices[0].recommended, true);
+});
+
+it('approval-choices: producer pairs map, including negation and a raised cap', () => {
+  assert.equal(mapChoiceOutcome('Do not approve'), 'reject');
+  assert.equal(mapChoiceOutcome("Don't approve"), 'reject');
+  assert.equal(mapChoiceOutcome('Raise the cap'), 'approve');
+  assert.equal(mapChoiceOutcome('Leave it paused'), 'reject');
+  assert.equal(mapChoiceOutcome('Approve with a cap'), 'approve');
+  const budget = decisionBrief(
+    planHold({
+      hold: { ...planHold().hold!, title: PLAN_BUDGET_BRIEF.title, summary: PLAN_BUDGET_TEXT, payload: { brief: PLAN_BUDGET_BRIEF } },
+    }),
+  );
+  assert.deepEqual(
+    budget?.choices.map((c) => [c.name, c.records, c.recommended]),
+    [
+      ['Approve with a cap', 'approve', true],
+      ['Do not approve', 'reject', false],
+    ],
+  );
+  const raised = decisionBrief(
+    planHold({
+      hold: { ...planHold().hold!, title: BUDGET_REAPPROVAL_BRIEF.title, summary: BUDGET_REAPPROVAL_TEXT, payload: { brief: BUDGET_REAPPROVAL_BRIEF } },
+    }),
+  );
+  assert.deepEqual(
+    raised?.choices.map((c) => [c.name, c.records]),
+    [
+      ['Raise the cap', 'approve'],
+      ['Leave it paused', 'reject'],
+    ],
+  );
+  const reversed = decisionBrief(
+    planHold({
+      hold: {
+        ...planHold().hold!,
         payload: {
           brief: {
-            decision: 'Spend the planned budget?',
-            whyNow: 'The plan is ready. Building waits.',
-            options: [
-              { name: 'Accept and plan it', recommended: true, records: 'approve' },
-              { name: 'Reject and close it', records: 'reject' },
-            ],
+            ...FEATURE_BRIEF,
+            options: [...FEATURE_BRIEF.options].reverse(),
           },
         },
       },
     }),
   );
-  assert.equal(brief?.readable, true);
-  assert.equal(brief?.question, 'Spend the planned budget?');
-  assert.equal(brief?.whyNow, 'The plan is ready.');
-  assert.equal(brief?.choices[0].records, 'approve');
+  assert.equal(reversed?.choices.find((c) => c.name === 'Accept and plan it')?.records, 'approve');
+  assert.equal(reversed?.choices.find((c) => c.name === 'Reject and close it')?.records, 'reject');
+});
+
+it('approval-choices: a three-option brief falls back instead of guessing order', () => {
+  const brief = decisionBrief(
+    planHold({
+      hold: { ...planHold().hold!, title: NEEDS_HUMAN_BRIEF.title, summary: NEEDS_HUMAN_TEXT, payload: { brief: NEEDS_HUMAN_BRIEF } },
+    }),
+  );
+  assert.equal(brief?.readable, false);
+  assert.deepEqual(
+    brief?.choices.map((c) => c.name),
+    ['Approve', 'Reject'],
+  );
 });
 
 it('approval-choices: an unreadable brief falls back to Approve and Reject', () => {
