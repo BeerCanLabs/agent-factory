@@ -18,6 +18,12 @@ import {
   key,
   openByDefault,
   queueCount,
+  skillReviewItems,
+  skillReviewCount,
+  filterSkillReview,
+  nextSkillReviewId,
+  requiresSummary,
+  actionsSummary,
   retireConfirmed,
   retireEffect,
   retireImpact,
@@ -175,8 +181,8 @@ describe('where an admin has work (SK1, SK3)', () => {
     assert.equal(adoptionRequestCount(queue), 2);
   });
 
-  it('opens, at first load, the skills with a pending version of any kind or a request', () => {
-    assert.deepEqual(openByDefault(queue), ['a', 'b', 'd']);
+  it('starts every catalog skill closed, including those with pending work', () => {
+    assert.deepEqual(openByDefault(queue), []);
   });
 });
 
@@ -247,5 +253,56 @@ describe('default skills (GAP-216, SK3, CF6)', () => {
     assert.equal(canSetDefaultSkill(privSkill, { canDecideSkills: true }), false, 'private skill cannot be default');
     assert.equal(canSetDefaultSkill(retiredSkill, { canDecideSkills: true }), false, 'retired skill cannot be default');
     assert.equal(canSetDefaultSkill(noApprovedSkill, { canDecideSkills: true }), false, 'needs at least one approved version');
+  });
+});
+
+describe('skill review queue', () => {
+  it('lists pending versions with passed checks and adoption requests from the skill list', () => {
+    const items = skillReviewItems([
+      skill({
+        id: 'agent-connect',
+        name: 'Agent connect',
+        versions: [version({ id: 'agent-connect', version: '1.0.4', tests: 'passed', registeredBy: 'user:dale' })],
+        requires: { routes: [], connections: [{ provider: 'factory', scopes: [] }], credentials: [], models: [] },
+      }),
+      skill({
+        id: 'notes',
+        name: 'Notes',
+        versions: [version({ id: 'notes', version: '1.0.0', status: 'approved', tests: 'passed' })],
+        adopters: [adopter({ agentId: 'rosie', version: '1.0.0', state: 'requested', requestedBy: 'user:sam' })],
+      }),
+      skill({
+        id: 'failed',
+        name: 'Failed',
+        versions: [version({ id: 'failed', tests: 'failed' })],
+      }),
+    ]);
+    assert.deepEqual(
+      items.map((i) => i.id),
+      ['version:agent-connect@1.0.4', 'adoption:rosie:notes'],
+    );
+    assert.equal(filterSkillReview(items, 'versions').length, 1);
+    assert.equal(filterSkillReview(items, 'adoptions')[0].agentId, 'rosie');
+    assert.equal(nextSkillReviewId(items, items[0].id), items[1].id);
+    assert.match(requiresSummary({ routes: [], connections: [{ provider: 'factory', scopes: [] }], credentials: [], models: [] }), /factory connection/);
+    assert.match(actionsSummary([{ id: 'ask', route: 'r', method: 'POST', path: '/', hold: true }]), /ask waits for a person/);
+  });
+
+  it('uses the parent skill id when list versions have none, and does not copy latest approved requirements', () => {
+    const listed = skill({
+      id: 'agent-connect',
+      requires: { routes: [], connections: [{ provider: 'factory', scopes: [] }], credentials: [], models: [] },
+      versions: [{ version: '1.0.4', status: 'pending', tests: 'passed', repo: 'https://github.com/example/skills', path: '.', commit: 'c'.repeat(40), registeredBy: 'user:sam', registeredAt: 't' } as SkillVersion],
+    });
+    const items = skillReviewItems([listed]);
+    assert.equal(items[0].versionRecord?.id, 'agent-connect');
+    assert.equal(items[0].requires, undefined);
+  });
+
+  it('survives a skill payload with missing versions, adopters or requires arrays', () => {
+    const broken = { id: 'broken', name: 'Broken', description: 'x', latestApproved: null } as SkillSummary;
+    assert.equal(skillReviewCount([broken]), 0);
+    assert.equal(skillReviewCount(null), 0);
+    assert.equal(requiresSummary({} as SkillSummary['requires']), 'Needs no extra connections, routes, credentials or models.');
   });
 });

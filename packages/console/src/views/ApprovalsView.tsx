@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { CheckSquare, Check, X, Clock, FileCode, MessageSquare, Globe, Lock, Send, Eye } from 'lucide-react';
-import type { AgentRecord, ApprovalItem, HeldRequestCopy } from '../api/types.js';
+import type { AgentRecord, ApprovalItem, HeldRequestCopy, SkillSummary } from '../api/types.js';
 import { canDecideApproval, whoCanDecide } from '../auth/decide-model.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
+import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
+import { SkillReviewActions, SkillReviewDetails, useLoadedSkillReviewItem } from './skills/SkillReviewQueue.js';
+import { AdoptionDialog, DecisionDialog, type AdoptionAction, type Decision as SkillDecision } from './skills/dialogs.js';
+import { nextSkillReviewId, skillReviewItems } from './skills/skills-model.js';
 import { Dialog } from '../components/Dialog.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import {
@@ -17,6 +21,8 @@ import {
   connectionName,
   decidedApprovals,
   deciderName,
+  SKILL_PAGE_INTRO,
+  decisionBrief,
   decisionCard,
   decisionNotice,
   decisionResult,
@@ -62,12 +68,16 @@ interface ApprovalsPanelProps extends ApprovalsViewProps {
   initialCap?: string;
   /** GAP-451 (d6): how often to read the decided list again while a send is still to come (tests shorten it). */
   recheckMs?: number;
+  /** Pending skill versions and adoption requests, shown only to admins. */
+  skills?: SkillSummary[];
+  canDecideSkills?: boolean;
+  loadSkills?: () => Promise<SkillSummary[]>;
 }
 
 /** LinkedIn's limit for a post's text. */
 const LINKEDIN_POST_LIMIT = 3000;
 
-type Decision = { approval: ApprovalItem; decision: 'approve' | 'reject'; notes: string; capUsd?: number };
+type Decision = { approval: ApprovalItem; decision: 'approve' | 'reject'; notes: string; capUsd?: number; choiceName?: string };
 
 function bodyText(req: HeldRequestCopy): string {
   if (req.bodyEncoding === 'utf8') return req.body;
@@ -395,6 +405,9 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
   decided: decidedGiven,
   loadAll = factoryApi.listAllApprovals,
   recheckMs = SEND_RECHECK_MS,
+  skills: skillsGiven,
+  canDecideSkills = false,
+  loadSkills = factoryApi.listSkills,
 }) => {
   const nameOf = (agentId: string) => approvalAgentName(agentId, agents);
   // GAP-448: an item decided here leaves Waiting at once, so the heading never says "nothing here has been sent" over
@@ -417,8 +430,31 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
   // GAP-456: how the factory told the agent of each decision made on this page, so the Decided card says the banner's sentence.
   const [deliveredById, setDeliveredById] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [skillsRead, setSkillsRead] = useState<SkillSummary[] | null>(skillsGiven ?? null);
+  const skills = skillsGiven ?? skillsRead ?? [];
+  const skillItems = canDecideSkills ? skillReviewItems(skills) : [];
+  const [skillDecision, setSkillDecision] = useState<SkillDecision | null>(null);
+  const [skillAdoption, setSkillAdoption] = useState<AdoptionAction | null>(null);
+  const waitingCount = approvals.length + skillItems.length;
 
-  const selected = approvals.find((a) => a.approvalId === selectedId) ?? approvals[0] ?? null;
+  useEffect(() => {
+    if (skillsGiven || !canDecideSkills) return;
+    let live = true;
+    loadSkills()
+      .then((list) => {
+        if (live) setSkillsRead(list);
+      })
+      .catch(() => {
+        if (live) setSkillsRead([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [skillsGiven, canDecideSkills, loadSkills, decidedVersion]);
+
+  const selectedSkillListed = skillItems.find((item) => item.id === selectedId) ?? (!approvals.length ? skillItems[0] ?? null : null);
+  const selectedSkill = useLoadedSkillReviewItem(selectedSkillListed);
+  const selected = selectedSkill ? null : (approvals.find((a) => a.approvalId === selectedId) ?? approvals[0] ?? null);
   const shownCap = !selected
     ? ''
     : Object.prototype.hasOwnProperty.call(drafts, selected.approvalId)
@@ -427,6 +463,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
         ? initialCap
         : defaultCapText(selected);
   const card = selected && isDecisionHold(selected) ? decisionCard(selected) : null;
+  const brief = selected && isDecisionHold(selected) ? decisionBrief(selected) : null;
   const change = selected && isChangeApproval(selected) ? changeSummary(selected) : null;
   const canDecideSelected = selected ? (canDecideFor ? canDecideFor(selected) : canDecide) : canDecide;
   useEffect(() => {
@@ -499,18 +536,18 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
             <CheckSquare className="w-5 h-5 text-amber-500 dark:text-amber-400" />
             <span>{screenTitle('approvals')}</span>
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{pageIntro(tab, approvals.length, selected)}</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{tab === 'waiting' && selectedSkill ? SKILL_PAGE_INTRO : pageIntro(tab, waitingCount, selected)}</p>
         </div>
         {/* GAP-452: nothing waiting is not an alert; the badge is neutral then. */}
         <div
-          data-waiting-badge={approvals.length > 0 ? 'alert' : 'neutral'}
+          data-waiting-badge={waitingCount > 0 ? 'alert' : 'neutral'}
           className={`text-xs font-semibold px-3 py-1.5 rounded-lg border ${
-            approvals.length > 0
+            waitingCount > 0
               ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400 border-amber-300 dark:border-amber-800'
               : 'bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-400 border-slate-200 dark:border-slate-800'
           }`}
         >
-          {approvals.length} waiting
+          {waitingCount} waiting
         </div>
       </div>
 
@@ -525,7 +562,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
               tab === t ? 'border-amber-500 text-slate-900 dark:text-white' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
             }`}
           >
-            {t === 'waiting' ? `Waiting (${approvals.length})` : 'Decided'}
+            {t === 'waiting' ? `Waiting (${waitingCount})` : 'Decided'}
           </button>
         ))}
       </div>
@@ -536,20 +573,20 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
 
       {tab === 'decided' ? (
         <DecidedList decided={decided} error={decidedError} nameOf={nameOf} me={me} deliveredById={deliveredById} />
-      ) : approvals.length === 0 || !selected ? (
+      ) : waitingCount === 0 || (!selected && !selectedSkill) ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center space-y-2 shadow-sm">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">Nothing waiting for you</h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Posts and other actions an agent takes in your name appear here before anything is sent.</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="space-y-3">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:h-[calc(100vh-14rem)]">
+          <div className="space-y-2 overflow-y-auto min-h-0">
             {approvals.map((a) => (
               <button
                 key={a.approvalId}
                 onClick={() => setSelectedId(a.approvalId)}
-                className={`w-full text-left p-4 rounded-xl border transition ${
-                  a.approvalId === selected.approvalId
+                className={`w-full text-left p-3 rounded-xl border transition ${
+                  selected?.approvalId === a.approvalId
                     ? 'bg-amber-500/10 border-amber-500 shadow-md'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
@@ -564,10 +601,36 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                 </div>
               </button>
             ))}
+            {skillItems.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => setSelectedId(item.id)}
+                data-skill-item={item.kind}
+                className={`w-full text-left p-3 rounded-xl border transition ${
+                  selectedSkillListed?.id === item.id
+                    ? 'bg-amber-500/10 border-amber-500 shadow-md'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-bold text-slate-900 dark:text-white mb-1 truncate">
+                  {item.kind === 'version' ? `${item.skillName} ${item.version}` : `${item.agentId}: ${item.skillName}`}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.kind === 'version' ? 'Skill version' : 'Skill adoption'}</div>
+              </button>
+            ))}
           </div>
 
-          <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 shadow-sm">
-            <div className="flex items-start justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm flex flex-col min-h-0">
+            {selectedSkill ? (
+              <>
+                <SkillReviewDetails item={selectedSkill} />
+                <div className="pt-3 mt-3 border-t border-slate-200 dark:border-slate-800">
+                  <SkillReviewActions item={selectedSkill} canDecide={canDecideSkills} onDecide={setSkillDecision} onAdoption={setSkillAdoption} />
+                </div>
+              </>
+            ) : selected ? (
+              <>
+            <div className="flex items-start justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">{approvalLabel(selected)}</h3>
                 {isDecisionHold(selected) ? (
@@ -593,8 +656,12 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
               )}
             </div>
 
-            {card ? (
-              <DecisionHoldBody card={card} />
+            <div className="space-y-3 pt-3">
+            {brief ? (
+              <div className="space-y-2" data-decision-brief={brief.readable ? 'readable' : 'fallback'}>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">{brief.question}</p>
+                {brief.whyNow && <p className="text-sm text-slate-700 dark:text-slate-300">{brief.whyNow}</p>}
+              </div>
             ) : change ? (
               <div className="text-xs text-slate-700 dark:text-slate-300 space-y-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
                 <div>{change.detail}</div>
@@ -604,11 +671,9 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                 </div>
               </div>
             ) : selected.request ? (
-              // GAP-448: the default view is the post preview or a plain summary; the exact request is behind Technical details.
-              <div className="space-y-3">
-                {post ? <LinkedInPostPreview approval={selected} post={post} who={nameOf(selected.agentId)} /> : <RequestSummaryView summary={requestSummary(nameOf(selected.agentId), selected.route, selected.request.method, bodyText(selected.request))} />}
-                {showRaw && <RawRequest request={selected.request} />}
-              </div>
+              <p className="text-sm text-slate-800 dark:text-slate-100">
+                {post ? `${nameOf(selected.agentId)} asks to post on LinkedIn. Nothing is sent until you decide.` : `${nameOf(selected.agentId)} asks to send something through ${connectionName(selected.route)}. Nothing is sent until you decide.`}
+              </p>
             ) : (
               <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1">
                 <div>
@@ -620,8 +685,9 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                 {showRaw && <div className="font-mono text-[10px] text-slate-400" data-raw-request>{selected.tool} · {selected.argsSha256}</div>}
               </div>
             )}
+            </div>
 
-            <div className="space-y-2 pt-2">
+            <div className="space-y-2 pt-3 mt-2 border-t border-slate-200 dark:border-slate-800">
               {isDecisionHold(selected) && selected.hold?.requiresCap && (
                 <div className="space-y-1">
                   <label htmlFor="approval-cap" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -642,35 +708,33 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                   {capBlocks && <p className="text-[11px] text-rose-600 dark:text-rose-400">Enter a dollar amount, such as 16.63, to approve.</p>}
                 </div>
               )}
-              <label htmlFor="approval-notes" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <MessageSquare className="w-3.5 h-3.5" /> Notes for {nameOf(selected.agentId)}
-              </label>
-              <textarea
-                id="approval-notes"
-                rows={3}
-                placeholder="What to change, or why. Sent with your decision."
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500"
-              />
               {!canDecideSelected && (
                 <p className="text-[11px] text-slate-500">
                   {whoCanDecide(selected)}
                 </p>
               )}
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                <button
-                  onClick={() => {
-                    const req = decisionSubmit(selected, 'reject', notes, shownCap);
-                    if (req.blocked) return;
-                    setPending({ approval: selected, decision: 'reject', notes: req.notes ?? '' });
-                  }}
-                  disabled={!canDecideSelected}
-                  className="px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 disabled:opacity-40 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5"
-                >
-                  <X className="w-3.5 h-3.5" /> Reject
-                </button>
-                {selected.kind === 'held' && (
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1" data-approval-actions>
+                {(brief?.choices ?? [{ name: post ? 'Approve and post' : 'Approve', recommended: false, records: 'approve' as const }, { name: 'Reject', recommended: false, records: 'reject' as const }]).map((choice) => (
+                  <button
+                    key={`${choice.records}:${choice.name}`}
+                    onClick={() => {
+                      const req = decisionSubmit(selected, choice.records, notes, shownCap);
+                      if (req.blocked) return;
+                      setPending({ approval: selected, decision: choice.records, notes: req.notes ?? '', capUsd: req.capUsd, choiceName: brief?.readable ? choice.name : undefined });
+                    }}
+                    disabled={!canDecideSelected || (choice.records === 'approve' && capBlocks)}
+                    className={
+                      choice.records === 'approve'
+                        ? 'px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow whitespace-nowrap'
+                        : 'px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 disabled:opacity-40 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap'
+                    }
+                  >
+                    {choice.records === 'approve' ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+                    {choice.name}
+                    {choice.recommended ? <span className="ml-1 text-[10px] font-semibold uppercase tracking-wide">Recommended</span> : null}
+                  </button>
+                ))}
+                {selected.kind === 'held' && !brief && (
                   <button
                     onClick={() => setPending({ approval: selected, decision: 'reject', notes: notes.trim() })}
                     disabled={!canDecideSelected || !notes.trim()}
@@ -680,19 +744,35 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                     <Send className="w-3.5 h-3.5" /> Send back with notes
                   </button>
                 )}
-                <button
-                  onClick={() => {
-                    const req = decisionSubmit(selected, 'approve', notes, shownCap);
-                    if (req.blocked) return;
-                    setPending({ approval: selected, decision: 'approve', notes: req.notes ?? '', capUsd: req.capUsd });
-                  }}
-                  disabled={!canDecideSelected || capBlocks}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow"
-                >
-                  <Check className="w-3.5 h-3.5" /> {post ? 'Approve and post' : 'Approve'}
-                </button>
               </div>
+              <label htmlFor="approval-notes" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <MessageSquare className="w-3.5 h-3.5" /> Notes for {nameOf(selected.agentId)} (optional)
+              </label>
+              <textarea
+                id="approval-notes"
+                rows={1}
+                placeholder="What to change, or why. Sent with your decision."
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500"
+              />
+              {brief && (
+                <details key={selected.approvalId} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 text-xs" data-approval-details>
+                  <summary className="cursor-pointer font-semibold text-slate-700 dark:text-slate-200">Details</summary>
+                  <div className="mt-2">
+                    {card ? <DecisionHoldBody card={card} /> : <p className="whitespace-pre-wrap">{brief.details}</p>}
+                  </div>
+                </details>
+              )}
+              {selected.request && (
+                <div className="space-y-3">
+                  {post ? <LinkedInPostPreview approval={selected} post={post} who={nameOf(selected.agentId)} /> : <RequestSummaryView summary={requestSummary(nameOf(selected.agentId), selected.route, selected.request.method, bodyText(selected.request))} />}
+                  {showRaw && <RawRequest request={selected.request} />}
+                </div>
+              )}
             </div>
+              </>
+            ) : null}
           </div>
         </div>
       )}
@@ -700,7 +780,9 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
       {pending && (
         <Dialog
           title={
-            pending.decision === 'approve'
+            pending.choiceName
+              ? `${pending.choiceName}?`
+              : pending.decision === 'approve'
               ? isDecisionHold(pending.approval)
                 ? pending.approval.hold?.requiresCap
                   ? 'Approve this spend?'
@@ -744,6 +826,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
           }
         >
           <p>
+            {pending.choiceName ? `${pending.choiceName}. ` : ''}
             {pending.decision === 'approve'
               ? approveConfirm(pending.approval, { capUsd: pending.capUsd, linkedIn: Boolean(post) && !isDecisionHold(pending.approval), agentName: nameOf(pending.approval.agentId) })
               : rejectConfirm(pending.approval, pending.notes, nameOf(pending.approval.agentId))}
@@ -752,13 +835,49 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
           {error ? <ErrorBanner error={error} /> : null}
         </Dialog>
       )}
+
+      {skillDecision && (
+        <DecisionDialog
+          decision={skillDecision}
+          onClose={() => setSkillDecision(null)}
+          onDone={(message) => {
+            const decidedId = selectedSkillListed?.id;
+            setSkillDecision(null);
+            setNotice(message);
+            if (decidedId) {
+              const next = nextSkillReviewId(skillItems, decidedId);
+              if (next) setSelectedId(next);
+            }
+            setDecidedVersion((v) => v + 1);
+            onRefresh();
+          }}
+        />
+      )}
+      {skillAdoption && (
+        <AdoptionDialog
+          action={skillAdoption}
+          onClose={() => setSkillAdoption(null)}
+          onDone={(message) => {
+            const decidedId = selectedSkillListed?.id;
+            setSkillAdoption(null);
+            setNotice(message);
+            if (decidedId) {
+              const next = nextSkillReviewId(skillItems, decidedId);
+              if (next) setSelectedId(next);
+            }
+            setDecidedVersion((v) => v + 1);
+            onRefresh();
+          }}
+        />
+      )}
     </div>
   );
 };
 
 export const ApprovalsView: React.FC<ApprovalsViewProps> = ({ approvals, onRefresh, agents }) => {
   const { whoami, user } = useAuth();
+  const { canDecideSkills } = usePermissions();
   // X1203: no fleet-wide approver role. An admin, the agent's owner, or a person named on a decision hold decides.
   const canDecideFor = (a: ApprovalItem): boolean => canDecideApproval(whoami, a);
-  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={false} canDecideFor={canDecideFor} agents={agents} me={{ actor: whoami?.actor, name: user?.name }} />;
+  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={false} canDecideFor={canDecideFor} agents={agents} me={{ actor: whoami?.actor, name: user?.name }} canDecideSkills={canDecideSkills} />;
 };

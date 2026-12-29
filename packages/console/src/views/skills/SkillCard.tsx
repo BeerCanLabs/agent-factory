@@ -5,6 +5,7 @@ import { AdoptersPanel } from './AdoptersPanel.js';
 import { StatusBadge, VisibilityBadge } from './StatusBadge.js';
 import { VersionRow } from './VersionRow.js';
 import type { AdoptionAction, Decision } from './dialogs.js';
+import { displayPrincipal } from '../../api/principal.js';
 import { adopterCounts, approvedVersions, canRetire, canSetDefaultSkill, key, sourceLinks, visibilityOf } from './skills-model.js';
 import { btnQuiet, card } from './ui.js';
 
@@ -95,44 +96,6 @@ export const SkillCard: React.FC<{
       </button>
       {expanded && (
         <div className="border-t border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-          <div className="px-4 py-3 space-y-3">
-            <AdoptersPanel skill={summary} canDecide={canDecide} onAct={onAdoption} />
-            {canSetDefaultSkill(summary, { canDecideSkills: canDecide }) && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 text-xs">
-                <div className="space-y-0.5">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200">Default for new agents</span>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    When enabled, new or converted configuration agents automatically adopt this skill at creation.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {savingDefault && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />}
-                  <select
-                    value={selectedDefault}
-                    onChange={(e) => handleDefaultChange(e.target.value)}
-                    disabled={savingDefault}
-                    className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-xs text-slate-800 dark:text-slate-200"
-                    aria-label="Default version for new agents"
-                  >
-                    <option value="">Disabled (Not Default)</option>
-                    {approvedVersions(summary).map((v) => (
-                      <option key={v} value={v}>
-                        Default: {v} {v === summary.latestApproved ? '(latest approved)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
-            {canRetire(summary, { canRetireSkills }) && (
-              <div className="flex justify-end">
-                <button className={`${btnQuiet} text-rose-700 dark:text-rose-400`} onClick={() => onRetire(summary)} title="No new version can be approved or adopted; every version stays on record">
-                  <Archive className="w-3.5 h-3.5" />
-                  Retire this skill
-                </button>
-              </div>
-            )}
-          </div>
           {versions.map((v) => (
             <VersionRow
               key={v.version}
@@ -143,8 +106,61 @@ export const SkillCard: React.FC<{
               following={following.has(key(summary.id, v.version))}
               onDecide={onDecide}
               onRerun={onRerun}
+              hideManage
             />
           ))}
+          <details className="px-4 py-3 text-xs" data-manage-history>
+            <summary className="cursor-pointer font-semibold text-slate-700 dark:text-slate-200">Manage and history</summary>
+            <div className="mt-3 space-y-3">
+              <AdoptersPanel skill={summary} canDecide={canDecide} onAct={onAdoption} />
+              {canSetDefaultSkill(summary, { canDecideSkills: canDecide }) && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 text-xs">
+                  <div className="space-y-0.5">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Default for new agents</span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      When enabled, new or converted configuration agents automatically adopt this skill at creation.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {savingDefault && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />}
+                    <select
+                      value={selectedDefault}
+                      onChange={(e) => handleDefaultChange(e.target.value)}
+                      disabled={savingDefault}
+                      className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-2 py-1 text-xs text-slate-800 dark:text-slate-200"
+                      aria-label="Default version for new agents"
+                    >
+                      <option value="">Disabled (Not Default)</option>
+                      {approvedVersions(summary).map((v) => (
+                        <option key={v} value={v}>
+                          Default: {v} {v === summary.latestApproved ? '(latest approved)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+              {canRetire(summary, { canRetireSkills }) && (
+                <div className="flex justify-end">
+                  <button className={`${btnQuiet} text-rose-700 dark:text-rose-400`} onClick={() => onRetire(summary)} title="No new version can be approved or adopted; every version stays on record">
+                    <Archive className="w-3.5 h-3.5" />
+                    Retire this skill
+                  </button>
+                </div>
+              )}
+              {versions.filter((v) => v.status !== 'pending' && v.decidedBy).map((v) => (
+                <div key={`audit-${v.version}`} className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {v.version}: {v.status === 'approved' ? 'Approved' : v.revoked ? 'Revoked' : 'Rejected'} by {displayPrincipal(v.decidedBy)}
+                  {v.reason ? `: “${v.reason}”` : ''}
+                  {canDecide && v.status === 'approved' && !v.retired && (
+                    <button className={`${btnQuiet} ml-2 text-rose-700 dark:text-rose-400`} onClick={() => onDecide({ kind: 'reject', skill: summary, version: v as SkillVersion })}>
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </details>
         </div>
       )}
     </div>
