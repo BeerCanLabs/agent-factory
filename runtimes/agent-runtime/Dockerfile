@@ -5,14 +5,14 @@
 # own, in its own container, and the factory never opens it. The adopted skills are the factory's skills layer at
 # /opt/factory/skills (SK4).
 #   docker build -f runtimes/agent-runtime/Dockerfile -t factory-agent-runtime .     (from the repository root)
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages ./packages
 RUN npm ci --no-audit --no-fund
 RUN npm run build -w @beercanlabs/factory-hydrate
 
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 # The shim reads and saves the notebook over signed HTTPS itself: no cloud CLI in an agent's image.
 RUN apk add --no-cache python3
 WORKDIR /app
