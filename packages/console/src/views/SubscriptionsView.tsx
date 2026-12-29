@@ -50,9 +50,13 @@ import {
   validateConnectInput,
   validateDailyTokenCapInput,
   validateSubscriptionModelForm,
+  rollupUsageRows,
+  topAgentsRolledUp,
+  usageDisclosureCount,
   type SubscriptionTab,
 } from './subscriptions-model.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 interface SubscriptionsViewProps {
   onNavigateModels?: () => void;
@@ -76,6 +80,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [justConnectedId, setJustConnectedId] = useState<string | null>(null);
 
   // Connect / Reconnect device-code flow state
   const [connectOpenForScope, setConnectOpenForScope] = useState<SubscriptionScope | null>(null);
@@ -150,6 +155,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               ? `Reconnected "${res.connection.name}" (${res.connection.scope}).`
               : `Connected "${res.connection.name}" (${res.connection.scope}). Select models below to add them to the factory.`,
           );
+          if (!res.reconnect) setJustConnectedId(res.connection.id);
           await loadAll();
         }
       } catch (err) {
@@ -649,15 +655,12 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
             <div className="col-span-2">
               <div className="text-[10px] uppercase tracking-wider font-bold text-slate-500">Top Agents by Subscription Tokens (Month)</div>
               <div className="flex flex-wrap gap-2 mt-1.5">
-                {Object.entries(spend.agents)
-                  .sort(([, a], [, b]) => b.month.totalTokens - a.month.totalTokens)
-                  .slice(0, 5)
-                  .map(([agentId, usage]) => (
+                {topAgentsRolledUp(spend.agents).map((row) => (
                     <span
-                      key={agentId}
+                      key={row.id}
                       className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
                     >
-                      {agentId}: {fmtTokens(usage.month.totalTokens)} tok
+                      {row.label}: {fmtTokens(row.monthTokens)} tok
                     </span>
                   ))}
               </div>
@@ -695,6 +698,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               whoami={whoami}
               catalogModels={catalogModelsForConnection(conn, catalogModels)}
               usage={connectionSpendSummary(conn.id, spend)}
+              justConnected={justConnectedId === conn.id}
               reconnecting={reconnectingId === conn.id}
               reconnectAttested={reconnectAttested}
               onToggleReconnect={(open) => {
@@ -712,6 +716,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
       </div>
 
       {/* Vendor Permission Records & Prohibited ("Not Offered") Vendors (M5(2)) */}
+      <Disclosure label="Subscriptions you can connect, and those you cannot" count={templates.length + notOffered.length}>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
         {/* Permitted Templates */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
@@ -755,14 +760,14 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                   ))}
                 </div>
                 {t.instructions && (
-                  <details className="pt-1 text-xs">
-                    <summary className="cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
-                      Setup instructions ({t.instructions.reviewState === 'approved' ? 'Approved' : t.instructions.label ?? 'Pending human review'})
-                    </summary>
-                    <p className="mt-1.5 text-[11px] whitespace-pre-line text-slate-600 dark:text-slate-400">
+                  <Disclosure
+                    className="pt-1 text-xs"
+                    label={`Setup instructions (${t.instructions.reviewState === 'approved' ? 'Approved' : t.instructions.label ?? 'Pending human review'})`}
+                  >
+                    <p className="text-[11px] whitespace-pre-line text-slate-600 dark:text-slate-400">
                       {t.instructions.instructions}
                     </p>
-                  </details>
+                  </Disclosure>
                 )}
               </div>
             ))}
@@ -815,6 +820,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           </div>
         </div>
       </div>
+      </Disclosure>
     </div>
   );
 };
@@ -824,6 +830,7 @@ const ConnectionCard: React.FC<{
   whoami: ReturnType<typeof useAuth>['whoami'];
   catalogModels: StoredModel[];
   usage: ReturnType<typeof connectionSpendSummary>;
+  justConnected: boolean;
   reconnecting: boolean;
   reconnectAttested: boolean;
   onToggleReconnect: (open: boolean) => void;
@@ -837,6 +844,7 @@ const ConnectionCard: React.FC<{
   whoami,
   catalogModels,
   usage,
+  justConnected,
   reconnecting,
   reconnectAttested,
   onToggleReconnect,
@@ -1305,14 +1313,40 @@ const ConnectionCard: React.FC<{
           </div>
           <div className="text-[11px] text-slate-500">
             {usage.monthCalls} calls
-            {usage.byAgent.length > 0
-              ? ` · Agents: ${usage.byAgent.map((a) => `${a.agentId} (${fmtTokens(a.monthTokens)})`).join(', ')}`
-              : ''}
           </div>
         </div>
       </div>
 
+      {usage.byAgent.length > 0 && (() => {
+        const rows = rollupUsageRows(usage.byAgent);
+        return (
+          <Disclosure label="Usage by agent" count={usageDisclosureCount(rows)} testId="usage-by-agent">
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 font-semibold text-[11px]">
+                  <tr>
+                    <th className="py-2 px-3">Agent</th>
+                    <th className="py-2 px-3 text-right">Tokens this month</th>
+                    <th className="py-2 px-3 text-right">Calls</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {rows.map((row) => (
+                    <tr key={row.id} data-usage-row={row.kind === 'helpers' ? 'helper-runs' : row.id}>
+                      <td className="py-2 px-3 font-mono text-slate-800 dark:text-slate-200">{row.label}</td>
+                      <td className="py-2 px-3 text-right font-mono">{fmtTokens(row.monthTokens)}</td>
+                      <td className="py-2 px-3 text-right font-mono">{row.monthCalls}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Disclosure>
+        );
+      })()}
+
       {/* Admitted Catalog Entries on This Connection */}
+      <Disclosure label="Models added from this subscription" count={catalogModels.length}>
       <div className="space-y-2">
         <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
           <span>Models added from this subscription ({catalogModels.length})</span>
@@ -1358,8 +1392,21 @@ const ConnectionCard: React.FC<{
           </div>
         )}
       </div>
+      </Disclosure>
+
+      {/* Discovery warnings stay visible even when the add-model section is closed. */}
+      {discBanner.tone === 'warning' && (
+        <div role="alert" data-discovery-warning={conn.id} className="text-xs text-amber-700 dark:text-amber-400">
+          {discBanner.text}
+        </div>
+      )}
 
       {/* Discovery & Add Model Section */}
+      <Disclosure
+        label="Discover and add models"
+        defaultOpen={catalogModels.length === 0 || justConnected || discBanner.tone === 'warning'}
+        testId="discover-and-add-models"
+      >
       <div className="border-t border-slate-200 dark:border-slate-800 pt-3.5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div
@@ -1531,6 +1578,7 @@ const ConnectionCard: React.FC<{
           </form>
         )}
       </div>
+      </Disclosure>
     </div>
   );
 };

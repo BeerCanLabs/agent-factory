@@ -6,6 +6,7 @@ import { TOKENS_EXPLAINED } from '../components/spend-model.js';
 import { SetupGuide, useSetupGuide, type AdmitView, type SetupGuideController } from './SetupGuide.js';
 import { setupState, type ModelStepStatus, type StaffPresence } from './setup-guide-model.js';
 import { defaultCandidate, factoryChecks, failingCheckRows, getStartedRows, modelChoices, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 const btn = 'px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800';
 const primary = 'px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold';
@@ -83,9 +84,12 @@ export const GetStartedPanel: React.FC<{
         })}
       </ol>
       {children}
-      <details className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-xs" data-testid="factory-checks">
-        <summary className="cursor-pointer font-semibold">Factory checks{failing ? ` (${failing} to fix, listed above)` : checks.length ? ' (all pass)' : ''}</summary>
-        <ul className="mt-2 space-y-2">
+      <Disclosure
+        testId="factory-checks"
+        label="Factory checks"
+        count={failing ? `${failing} to fix, listed above` : checks.length ? 'all pass' : undefined}
+      >
+        <ul className="space-y-2">
           {/* GAP-454: the failing ones are rows of the list above, each with its button; here are the ones that pass. */}
           {checks.filter((c) => c.ok).map((c) => (
             <li key={c.id} className="flex items-center justify-between gap-3" data-check={c.id} data-ok={c.ok ? 'true' : 'false'}>
@@ -102,7 +106,7 @@ export const GetStartedPanel: React.FC<{
             <li key={label} className="text-slate-500">{label}: not on this list of checks yet, so check it yourself.</li>
           ))}
         </ul>
-      </details>
+      </Disclosure>
     </div>
   );
 };

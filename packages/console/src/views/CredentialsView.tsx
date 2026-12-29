@@ -5,6 +5,7 @@ import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi, PLATFORM_CREDENTIALS, type AppSetupAction, type AppSetupProvider } from '../api/client.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 // DESIGN_AUTHORITY.md §6.11 K5: a client of the Keymaster API only. It adds no logic of its own, and a credential
 // value typed here is sent once, write-only, and never shown again.
@@ -354,10 +355,11 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ agents, agentI
         </section>
       )}
       {done.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">Present</h2>
+        <Disclosure label="Present" count={done.length}>
+          <div className="space-y-3">
           {done.map((c) => <CredentialCard key={`${c.kind}:${c.name}`} agentId={agentId} item={c} canWrite={permissions.canManageCredentials} onSaved={onSaved} />)}
-        </section>
+          </div>
+        </Disclosure>
       )}
     </div>
   );

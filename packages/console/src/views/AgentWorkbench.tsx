@@ -948,8 +948,6 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         </div>
       </div>
 
-      <HouseStaffPanel agent={agent} />
-
       {/* GAP-443 (d2): never had a budget, so the factory refuses its wakes: say so and offer Set budget. */}
       {needsFirstBudget(agent) && (
         <div
@@ -1065,6 +1063,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         </div>
       )}
 
+      {activeTab === 'status' && <HouseStaffPanel agent={agent} />}
+
       {/* Tab 2: Chat (tab id stays `terminal` for existing tests and unread-DM routing) */}
       {activeTab === 'terminal' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4 shadow-sm transition-colors" data-chat-panel={agent.id}>
@@ -1096,7 +1096,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             );
           })()}
 
-          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-4 min-h-[28rem] max-h-[36rem] overflow-y-auto space-y-3">
+          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-4 min-h-[12rem] max-h-[min(22rem,calc(100vh-28rem))] overflow-y-auto space-y-3">
             {currentEntries.map((entry) => {
               const stamp = formatChatTimestamp(entry.at);
               if (entry.kind === 'error') {
