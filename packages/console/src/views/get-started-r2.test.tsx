@@ -169,6 +169,9 @@ describe('d3: the model step does what is missing', () => {
     assert.equal(modal(), null, 'Get started does not open the window by itself');
     await act(async () => rowButton('models')!.click());
     await waitFor(() => modal() !== null, 'the provider window');
+    const modelsDisclosure = document.querySelector('[data-testid="get-started-models"]') as HTMLDetailsElement | null;
+    assert.ok(modelsDisclosure, 'the models disclosure is on Get started');
+    assert.equal(modelsDisclosure!.open, true, 'Connect a model opens the disclosure so the window can show');
     assert.equal(modal()!.getAttribute('role'), 'dialog');
     assert.equal(modal()!.getAttribute('aria-modal'), 'true');
     await act(async () => buttonText('Cancel')!.click());

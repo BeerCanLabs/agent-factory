@@ -628,7 +628,11 @@ export const SystemsView: React.FC = () => {
 
       <ErrorBanner error={pageError} onDismiss={() => setPageError(null)} />
       <ErrorBanner error={connectorError} />
-      <Disclosure label="Optional connector packages" count={connectors.length}>
+      <Disclosure
+        label="Optional connector packages"
+        count={connectors.length}
+        defaultOpen={connectors.some((pkg) => !connectorAdded(pkg, systems))}
+      >
       <ConnectorPackagesPanel
         connectors={connectors}
         systems={systems}

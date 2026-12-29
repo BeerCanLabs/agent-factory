@@ -80,6 +80,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [justConnectedId, setJustConnectedId] = useState<string | null>(null);
 
   // Connect / Reconnect device-code flow state
   const [connectOpenForScope, setConnectOpenForScope] = useState<SubscriptionScope | null>(null);
@@ -154,6 +155,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               ? `Reconnected "${res.connection.name}" (${res.connection.scope}).`
               : `Connected "${res.connection.name}" (${res.connection.scope}). Select models below to add them to the factory.`,
           );
+          if (!res.reconnect) setJustConnectedId(res.connection.id);
           await loadAll();
         }
       } catch (err) {
@@ -696,6 +698,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               whoami={whoami}
               catalogModels={catalogModelsForConnection(conn, catalogModels)}
               usage={connectionSpendSummary(conn.id, spend)}
+              justConnected={justConnectedId === conn.id}
               reconnecting={reconnectingId === conn.id}
               reconnectAttested={reconnectAttested}
               onToggleReconnect={(open) => {
@@ -827,6 +830,7 @@ const ConnectionCard: React.FC<{
   whoami: ReturnType<typeof useAuth>['whoami'];
   catalogModels: StoredModel[];
   usage: ReturnType<typeof connectionSpendSummary>;
+  justConnected: boolean;
   reconnecting: boolean;
   reconnectAttested: boolean;
   onToggleReconnect: (open: boolean) => void;
@@ -840,6 +844,7 @@ const ConnectionCard: React.FC<{
   whoami,
   catalogModels,
   usage,
+  justConnected,
   reconnecting,
   reconnectAttested,
   onToggleReconnect,
@@ -1389,8 +1394,19 @@ const ConnectionCard: React.FC<{
       </div>
       </Disclosure>
 
+      {/* Discovery warnings stay visible even when the add-model section is closed. */}
+      {discBanner.tone === 'warning' && (
+        <div role="alert" data-discovery-warning={conn.id} className="text-xs text-amber-700 dark:text-amber-400">
+          {discBanner.text}
+        </div>
+      )}
+
       {/* Discovery & Add Model Section */}
-      <Disclosure label="Discover and add models">
+      <Disclosure
+        label="Discover and add models"
+        defaultOpen={catalogModels.length === 0 || justConnected || discBanner.tone === 'warning'}
+        testId="discover-and-add-models"
+      >
       <div className="border-t border-slate-200 dark:border-slate-800 pt-3.5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div

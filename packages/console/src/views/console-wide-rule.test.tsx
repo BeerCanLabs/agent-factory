@@ -41,6 +41,16 @@ describe('console-wide layout rule', () => {
     assert.match(html, /data-testid="get-started-rows"/);
   });
 
+  it('Get started keeps the AI models disclosure closed until Connect a model asks for the window', () => {
+    const html = renderToStaticMarkup(
+      <Disclosure label="AI models" testId="get-started-models">
+        <p>Models agents can use</p>
+      </Disclosure>,
+    );
+    assert.match(html, /data-testid="get-started-models"/);
+    assert.doesNotMatch(html, /data-testid="get-started-models"[^>]*\sopen/);
+  });
+
   it('issuer details on the keys screen start closed behind the shared disclosure', () => {
     const html = asAdmin(<KeysView part="sign-in" />);
     assert.match(html, /data-disclosure="Issuer details"/);

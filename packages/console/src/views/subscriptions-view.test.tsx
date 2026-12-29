@@ -144,5 +144,55 @@ describe('subscriptions totals card', () => {
     const monthCells = [...document.querySelectorAll('[data-usage-row] td:nth-child(2)')].map((td) => Number((td.textContent ?? '').replace(/,/g, '')));
     assert.equal(monthCells.reduce((a, b) => a + b, 0), 2150);
     assert.match(html, /Helper runs \(2\): 1,100 tok/);
+    const discover = document.querySelector('[data-testid="discover-and-add-models"]') as HTMLDetailsElement | null;
+    assert.ok(discover, 'discover section is on the card');
+    assert.equal(discover!.open, true, 'a card with no models opens Discover and add models');
+  });
+
+  it('keeps a discovery warning visible and opens Discover and add models', async () => {
+    originalFetch = globalThis.fetch;
+    const warned = {
+      ...conn,
+      discovery: { status: 'needs_reconsent', discoveredAt: '2026-12-29T00:00:00Z', listAvailable: false },
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/subscriptions/spend')) return json(spend);
+      if (url.includes('/subscriptions')) return json({ connections: [warned], templates: [], notOffered: [] });
+      if (url.includes('/models')) return json({ models: [{ name: 'grok-4.6-factory', connection: 'c-xai', credentialMode: 'subscription' }] });
+      return json({});
+    }) as typeof fetch;
+
+    root = createRoot(document.getElementById('root')!);
+    await act(async () => {
+      root!.render(
+        <AuthContext.Provider
+          value={{
+            user: { roles: ['admin'] } as never,
+            activeRole: 'admin',
+            setActiveRole: () => {},
+            isLoading: false,
+            hasRole: (r) => r === 'admin',
+            whoami: admin,
+            actAs: null,
+            setActAs: () => {},
+          }}
+        >
+          <SubscriptionsView />
+        </AuthContext.Provider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const factoryTab = [...document.querySelectorAll('[role="tab"]')].find((el) => (el.textContent ?? '').includes('Factory Subscriptions'));
+    await act(async () => {
+      factoryTab!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    });
+    const warning = document.querySelector('[data-discovery-warning="c-xai"]');
+    assert.ok(warning, 'discovery warning is outside the closed disclosure');
+    assert.match(warning!.textContent ?? '', /re-consent/i);
+    const discover = document.querySelector('[data-testid="discover-and-add-models"]') as HTMLDetailsElement | null;
+    assert.equal(discover!.open, true);
   });
 });

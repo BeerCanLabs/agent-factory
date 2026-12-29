@@ -17,6 +17,15 @@ describe('shared collapsed disclosure', () => {
     assert.match(html, /Hidden until opened/);
   });
 
+  it('stays open when a parent needs a dialog or next step inside it to show', () => {
+    const html = renderToStaticMarkup(
+      <Disclosure label="AI models" open>
+        <p>Connect an AI provider</p>
+      </Disclosure>,
+    );
+    assert.match(html, /<details[^>]*\sopen/);
+  });
+
   it('opens in place when asked, still using the same summary', () => {
     const html = renderToStaticMarkup(
       <Disclosure label="Issuer details" defaultOpen>

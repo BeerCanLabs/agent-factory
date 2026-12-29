@@ -626,6 +626,11 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
   const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
   const attention = staffAttention(fleet);
   const managerId = c.managerId;
+  // The add-a-model window lives inside ExecutiveOfficeView and is not portaled, so a closed disclosure hides it.
+  const [modelsOpen, setModelsOpen] = useState(false);
+  useEffect(() => {
+    if (c.onboardRequested) setModelsOpen(true);
+  }, [c.onboardRequested]);
   return (
     <>
       {c.error ? <ErrorBanner error={c.error} className="mb-2" /> : null}
@@ -653,7 +658,7 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
         embedded={embedded}
         onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
-        <Disclosure label="AI models">
+        <Disclosure label="AI models" open={modelsOpen} testId="get-started-models">
         <ExecutiveOfficeView
           openOnboard={c.onboardRequested}
           onOnboardOpened={c.onboardOpened}

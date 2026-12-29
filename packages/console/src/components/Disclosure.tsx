@@ -11,17 +11,19 @@ export const Disclosure: React.FC<{
   children: React.ReactNode;
   /** Tests and rare cases that must start open. Default is closed. */
   defaultOpen?: boolean;
+  /** When true, keep the disclosure open so a dialog or next step inside it can show. */
+  open?: boolean;
   testId?: string;
   className?: string;
   summaryClassName?: string;
-}> = ({ label, count, children, defaultOpen = false, testId, className, summaryClassName }) => {
+}> = ({ label, count, children, defaultOpen = false, open, testId, className, summaryClassName }) => {
   const text = count === undefined || count === '' ? label : `${label} (${count})`;
   return (
     <details
       className={className ?? 'rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-xs'}
       data-disclosure={label}
       data-testid={testId}
-      {...(defaultOpen ? { open: true } : {})}
+      {...(open || defaultOpen ? { open: true } : {})}
     >
       <summary className={summaryClassName ?? 'cursor-pointer font-semibold text-slate-700 dark:text-slate-300'}>{text}</summary>
       <div className="mt-2">{children}</div>
