@@ -107,11 +107,19 @@ describe('RT10 workspaces', { concurrency: false }, () => {
     }
   });
 
-  it('RT10 the image has one program that changes user, and it only steps down to the build user', () => {
+  it('RT10 BR1 the first program alone is root: it keeps two rights, reads no request, and starts the agent and the commands as other users', async () => {
     const docker = read(`${AT}/Dockerfile`);
     assert.match(docker, /find \/ -xdev -type f -perm \/6000 -exec chmod a-s/);
-    assert.equal(docker.match(/chmod [0-7]*6[0-7]{3}|chmod \S*\+s/g)?.length, 1);
-    assert.match(docker, /chown builder:builder \/opt\/factory\/workspace\/as-builder && chmod 6511/);
+    assert.doesNotMatch(docker, /chmod [2467][0-7]{3}|chmod \S*\+s/, 'no file of the image changes its user when it runs');
+    const c = read(`${AT}/as-builder.c`);
+    const launch = c.slice(c.indexOf('static int launch('), c.indexOf('int main('));
+    assert.match(launch, /limit_to\(1u << CAP_SETUID \| 1u << CAP_SETGID\)/);
+    assert.match(c, /who\.uid == AGENT\) return fd;/, 'only the agent’s user is answered');
+    assert.equal(launch.match(/accept4?\(/g), null, 'and nobody is answered another way');
+    assert.doesNotMatch(launch, /recv|read\(fd/, 'root reads nothing the agent sends');
+    assert.equal(launch.match(/fork\(\)/g)?.length, launch.match(/become\((?:AGENT|BUILDER|STOPPER), (?:AGENT|BUILDER)\)/g)?.length, 'every process it starts leaves root first');
+    const { WORKSPACE_LAUNCH: at } = await import('@beercanlabs/factory-property-manager');
+    assert.ok(docker.includes(`ENTRYPOINT ${JSON.stringify(at.entrypoint).replaceAll(',', ', ')}\nCMD ${JSON.stringify(at.command).replaceAll(',', ', ')}`), 'the image and the factory name the same first program');
     assert.match(read(`${AT}/entry.sh`), /^umask 077$/m);
     assert.match(read('scripts/compose-e2e.sh'), /isolation-check\.mjs/, 'the real image is checked in CI');
     // Whether commands are kept from the platform's identity is decided by what is found, never by a setting.

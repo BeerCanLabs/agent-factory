@@ -16,14 +16,15 @@ COPY --from=builder /app/packages/hydrate/dist ./packages/hydrate/dist
 COPY runtimes/agent-runtime/runtime ./runtime
 COPY runtimes/agent-runtime/memory ./memory
 COPY runtimes/workspace/entry.sh runtimes/workspace/start.mjs runtimes/workspace/workspace.mjs runtimes/workspace/proxy.mjs runtimes/workspace/platform.mjs runtimes/workspace/files.mjs runtimes/workspace/as-builder.c /opt/factory/workspace/
-# The one program with a set-user-id bit: it steps from the agent's user down to the build user, and from no other. Every
-# other such bit in the image is removed first.
-RUN adduser -D -H -u 2000 builder \
+# No file changes its user when it runs: every set-user-id and set-group-id bit is removed.
+RUN addgroup -g 2000 builder && adduser -D -H -u 2000 -G builder builder \
  && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
  && cc -O2 -Wall -Wextra -Werror -o /opt/factory/workspace/as-builder /opt/factory/workspace/as-builder.c \
  && rm /opt/factory/workspace/as-builder.c \
- && chown builder:builder /opt/factory/workspace/as-builder && chmod 6511 /opt/factory/workspace/as-builder
+ && chmod 755 /opt/factory/workspace/as-builder
 ENV MEMORY_DIR=/tmp/mind SKILLS_DIR=/opt/factory/skills PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-USER node
-ENTRYPOINT ["/opt/factory/workspace/entry.sh"]
+# BR1: the one image that starts as root. as-builder keeps the right to change user and no other, and starts the agent as
+# `node` and the workspace's commands as `builder`; neither can become root. Everything after --launch runs as `node`.
+USER root
+ENTRYPOINT ["/opt/factory/workspace/as-builder", "--launch", "/opt/factory/workspace/entry.sh"]
 CMD ["node", "/opt/factory/workspace/start.mjs", "python3", "-m", "runtime"]

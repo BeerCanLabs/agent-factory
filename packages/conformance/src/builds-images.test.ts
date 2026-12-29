@@ -31,6 +31,12 @@ describe('BR2 factory images are repeatable', () => {
       for (const base of bases) assert.match(base, /^[a-z0-9./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/, `${base} is pinned by digest, with its tag for the updater`);
       const last = `\n${text}`.slice(`\n${text}`.lastIndexOf('\nFROM '));
       const user = [...last.matchAll(/^USER\s+(\S+)/gm)].at(-1)?.[1];
+      // BR1's one exception: a workspace's image starts as root, and only through the program that leaves root behind.
+      if (file === 'runtimes/workspace/Dockerfile') {
+        assert.equal(user, 'root');
+        assert.match(last, /^ENTRYPOINT \["\/opt\/factory\/workspace\/as-builder", "--launch", "\/opt\/factory\/workspace\/entry\.sh"\]$/m);
+        return;
+      }
       assert.ok(user && !/^(?:root|0)(?::|$)/.test(user), `the image runs as ${user ?? 'root'}`);
     });
   }

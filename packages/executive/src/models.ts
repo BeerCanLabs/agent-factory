@@ -1,6 +1,7 @@
 import type { Price } from '@beercanlabs/factory-budget';
 import { callModel, streamBody } from './stream-assemble.js';
 import { callProvider, refused } from './upstream.js';
+import { geminiParameters } from './gemini-schema.js';
 import { anthropicUsage, converseUsage, geminiUsage, openAiUsage, type ModelUsage } from './usage.js';
 import { awsCredentialsFromEnv, signV4, type AwsCredentials } from './sigv4.js';
 import { applyMaxTokens, claudeEffort, isEffort, EFFORTS, modelCapabilities, type Effort, type ModelCapabilities } from './capabilities.js';
@@ -964,14 +965,14 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
               functionDeclarations.push({
                 name: fn.name,
                 ...(typeof fn.description === 'string' ? { description: fn.description } : {}),
-                parameters: (fn.parameters && typeof fn.parameters === 'object' ? fn.parameters : { type: 'object', properties: {} }) as Record<string, unknown>,
+                parameters: geminiParameters(fn.parameters),
               });
             }
           } else if (typeof toolObj.name === 'string') {
             functionDeclarations.push({
               name: toolObj.name,
               ...(typeof toolObj.description === 'string' ? { description: toolObj.description } : {}),
-              parameters: (toolObj.parameters && typeof toolObj.parameters === 'object' ? toolObj.parameters : { type: 'object', properties: {} }) as Record<string, unknown>,
+              parameters: geminiParameters(toolObj.parameters),
             });
           }
         }
