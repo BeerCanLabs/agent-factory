@@ -332,7 +332,7 @@ const MainLayout: React.FC = () => {
           onSelectAgentDm={handleSelectAgentDm}
         />
 
-        <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72 lg:pr-80' : ''}`}>
+        <main data-first-screen={currentScreen} className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72 lg:pr-80' : ''}`}>
           {fleetLoadError ? <ErrorBanner className="mb-4" error={failed('load the agents', fleetLoadError)} /> : null}
           <LazyArea key={currentScreen}>
           {currentScreen === 'get-started' && !isAdmin && (

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
+import { Disclosure } from '../components/Disclosure.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi, type GrantView, type PrincipalView } from '../api/client.js';
@@ -156,8 +157,9 @@ export const PeopleView: React.FC<{ section?: 'people' | 'roles'; onSeeSessions?
       {error ? <ErrorBanner error={error} /> : null}
       {showPeople && agents.some((a) => a.houseStaff) && (
         <section className={box} aria-label="Factory helpers">
-          <h2 className="font-semibold mb-2">Factory helpers</h2>
-          {agents.filter((a) => a.houseStaff).map((a) => <HouseStaffPanel key={a.id} agent={a} />)}
+          <Disclosure label="Factory helpers" count={agents.filter((a) => a.houseStaff).length} className="text-xs">
+            {agents.filter((a) => a.houseStaff).map((a) => <HouseStaffPanel key={a.id} agent={a} />)}
+          </Disclosure>
         </section>
       )}
       {showPeople && <section className={box}>

@@ -48,6 +48,7 @@ import {
   policyWithGrantedRoutes,
 } from './connectors-model.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; icon: React.ReactNode }> = {
   approved: {
@@ -627,6 +628,7 @@ export const SystemsView: React.FC = () => {
 
       <ErrorBanner error={pageError} onDismiss={() => setPageError(null)} />
       <ErrorBanner error={connectorError} />
+      <Disclosure label="Optional connector packages" count={connectors.length}>
       <ConnectorPackagesPanel
         connectors={connectors}
         systems={systems}
@@ -635,6 +637,7 @@ export const SystemsView: React.FC = () => {
         onAdd={(id) => void addConnector(id)}
         onGrant={setGrantPkg}
       />
+      </Disclosure>
 
       {/* Systems List */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">

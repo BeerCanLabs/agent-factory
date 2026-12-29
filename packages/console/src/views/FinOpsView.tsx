@@ -16,6 +16,7 @@ import { screenTitle } from '../copy/screen-names.js';
 import { DAY_RESETS, MESSAGE_ESTIMATE_NOTE, NO_BUDGET, TOKENS_EXPLAINED, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, perMessageText, shareText, totalSpend } from '../components/spend-model.js';
 import { SpendByWork } from '../components/SpendByWork.js';
 import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 interface FinOpsViewProps {
   agents: AgentRecord[];
@@ -393,6 +394,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
       )}
 
       {/* Accountant Office — Model Token Rates & Cost Allocation (§6.4, GAP-162) */}
+      <Disclosure label="Model prices" count={models.length}>
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -512,6 +514,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           </table>
         </div>
       </div>
+      </Disclosure>
     </div>
   );
 };

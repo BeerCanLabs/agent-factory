@@ -158,7 +158,9 @@ describe('E1-S2 no submind wording in the workbench', () => {
 describe('X1207 (#1207) house staff detail', () => {
   it('shows the fixed privilege set and "No budget applies"', () => {
     const staff: AgentRecord = { ...donna, id: 'agent-builder', name: 'Agent Builder', budgetExempt: true, houseStaff: true, houseStaffPrivileges: ['agents.create', 'agents.settings.set'], houseStaffNote: 'House staff do only their own job. No role, group or skill widens them.' };
-    const html = renderToStaticMarkup(<AgentWorkbench agent={staff} agents={[staff]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    const chat = renderToStaticMarkup(<AgentWorkbench agent={staff} agents={[staff]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.doesNotMatch(chat, /data-house-staff="agent-builder"/);
+    const html = renderToStaticMarkup(<AgentWorkbench agent={staff} agents={[staff]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="status" />);
     assert.match(html, /data-house-staff="agent-builder"/);
     assert.match(html, /create agents/);
     assert.match(html, /change agents(&#x27;|')? settings/);

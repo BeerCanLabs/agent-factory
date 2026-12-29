@@ -19,6 +19,12 @@ body {
   @apply font-sans bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
 }
 
+/* First-screen rule: at 1440x900 the page's main content and primary action sit in view.
+   Long reference lists start closed behind the shared Disclosure. */
+[data-first-screen] {
+  scroll-margin-top: 0;
+}
+
 /* TSK-523 (GAP-428): the dark theme has the sign-in pages' teal glow and faint sky-blue grid over the Portal navy. */
 .dark body {
   background-image: radial-gradient(circle at 92% 14%, rgba(20, 184, 166, 0.12), transparent 44%),

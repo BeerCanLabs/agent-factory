@@ -6,6 +6,7 @@ import { screenTitle } from '../copy/screen-names.js';
 import { FACTORY_MANAGER_ABOUT, FINLEY_ABOUT, agentDisplayName, plainState } from '../copy/plain-state.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
+import { Disclosure } from '../components/Disclosure.js';
 import {
   CHUCK_HANDOFF_MESSAGE,
   FIRST_QUESTION,
@@ -652,6 +653,7 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
         embedded={embedded}
         onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
+        <Disclosure label="AI models">
         <ExecutiveOfficeView
           openOnboard={c.onboardRequested}
           onOnboardOpened={c.onboardOpened}
@@ -662,6 +664,7 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
             onModelsChanged?.();
           }}
         />
+        </Disclosure>
       </GuideSteps>
     </>
   );
