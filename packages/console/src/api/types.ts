@@ -375,6 +375,7 @@ export interface OfferedModel {
   displayLabel?: string;
   /** M6: only for agents an admin approved. */
   restricted?: boolean;
+  capabilities?: { known: boolean; capabilities: string[] };
 }
 
 /** M6: one agent's approval to use a restricted model. */
@@ -780,6 +781,7 @@ export interface StoredModel {
   displayLabel?: string;
   /** M6: only for agents an admin approved. */
   restricted?: boolean;
+  capabilities?: { known: boolean; capabilities: string[] };
   admittedAt: string;
   admittedBy?: string;
   updatedAt?: string;
@@ -815,6 +817,27 @@ export interface ModelsCatalogResponse {
   staged: StagedModel[];
   default: string;
   templates: Record<string, AiProviderTemplate>;
+}
+
+export interface ConnectedProvider {
+  id: string;
+  name: string;
+  kind: 'api-key' | 'subscription' | 'cloud';
+  vendorId?: string;
+  connection?: string;
+  modelCount: number;
+  models: string[];
+  suppliesDefault: boolean;
+}
+
+export interface ProviderPreview {
+  provider: ConnectedProvider;
+  models: StoredModel[];
+  offered: Array<StagedModel & { capabilities?: { known: boolean; capabilities: string[] } }>;
+  affectedAgents: Array<{ agentId: string; models: string[]; replacements?: string[]; helper?: boolean }>;
+  suppliesDefault: boolean;
+  replacements: StoredModel[];
+  default: string | null;
 }
 
 export interface ScanModelsResponse {

@@ -126,11 +126,21 @@ describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-4
   });
   it('only the read role can read a value, and only the grant role can change access', () => {
     const perms = (name: string) => resource('google_project_iam_custom_role', name).match(/permissions\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
-    for (const role of ['secret_create', 'secret_write', 'secret_grant']) {
+    for (const role of ['secret_create', 'secret_write', 'secret_grant', 'secret_delete']) {
       assert.ok(perms(role), role);
       assert.doesNotMatch(perms(role), /versions\.access/, role);
     }
-    assert.doesNotMatch(perms('secret_create') + perms('secret_write'), /setIamPolicy/);
+    assert.doesNotMatch(perms('secret_create') + perms('secret_write') + perms('secret_delete'), /setIamPolicy/);
+    assert.match(perms('secret_delete'), /secretmanager\.secrets\.delete/);
+    assert.doesNotMatch(perms('secret_delete'), /versions\.access|secrets\.get[^I]/);
+  });
+  it('the control plane may delete a provider API key and no other secret', () => {
+    const del = resource('google_project_iam_member', 'cp_secret_delete');
+    assert.ok(allows(del, ...secret(`${PREFIX}OPENAI_API_KEY`)), 'deletes a provider key');
+    assert.ok(allows(del, ...secret(`${PREFIX}GEMINI_API_KEY`)), 'deletes a provider key');
+    for (const id of ['FACTORY_TOKEN', 'ada_GITHUB_TOKEN', 'ada_DISCORD_BOT_TOKEN', 'SETUP_CODE', 'other-team-secret']) {
+      assert.ok(!allows(del, ...secret(id.startsWith('other') ? id : PREFIX + id)), id);
+    }
   });
   it('the gatekeeper-egress conditions match the version of a key it reads', () => {
     const keys = resource('google_project_iam_member', 'gw_provider_api_keys');

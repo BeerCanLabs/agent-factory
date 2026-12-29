@@ -98,8 +98,8 @@ describe('E7 M3 the factory owns policy; the agent only declares (TSK-048)', { c
     const res = await call(port, '/api/v1/models', 'GET', VIEWER);
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.models, [
-      { name: 'claude-haiku-4-5', provider: 'bedrock', price: { inputPerMTok: 1, outputPerMTok: 5 } },
-      { name: 'claude-sonnet-4-5', provider: 'bedrock' },
+      { name: 'claude-haiku-4-5', provider: 'bedrock', price: { inputPerMTok: 1, outputPerMTok: 5 }, capabilities: { known: true, capabilities: ['text', 'vision', 'reasoning', 'tools'] } },
+      { name: 'claude-sonnet-4-5', provider: 'bedrock', capabilities: { known: true, capabilities: ['text', 'vision', 'reasoning', 'tools'] } },
     ]);
     assert.equal(res.body.default, null, 'M2 (GAP-181): the default is configuration; none is configured here, and code supplies none');
     assert.equal((await call(port, '/api/v1/models', 'GET')).status, 401);

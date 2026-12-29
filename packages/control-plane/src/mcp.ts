@@ -471,7 +471,8 @@ async function executeInProcessRoute(
 
   // 3. Request body serialization
   let bodyPayload: Record<string, unknown> | undefined;
-  if (targetMethod === 'POST' || targetMethod === 'PUT' || targetMethod === 'PATCH') {
+  // DELETE carries a body only when the route declares one, so existing DELETE tools keep sending no body.
+  if (targetMethod === 'POST' || targetMethod === 'PUT' || targetMethod === 'PATCH' || (targetMethod === 'DELETE' && op.requestBodySchema)) {
     bodyPayload = {};
     for (const [k, v] of Object.entries(rawArgs)) {
       if (k === 'confirm' || k === 'elicitationConfirmationToken') continue;

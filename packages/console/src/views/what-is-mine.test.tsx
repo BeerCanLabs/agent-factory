@@ -119,8 +119,9 @@ describe('GAP-438 d3: a viewer sees only their screens', () => {
     try {
       const samHtml = await mount(as(sam, <ExecutiveOfficeView />), () => /test-big/.test(document.body.innerHTML));
       for (const b of ['Add an AI provider', 'Set as Default', '>Retire<']) assert.ok(!samHtml.includes(b), b);
-      const adminHtml = await mount(as(admin, <ExecutiveOfficeView />), () => /Set as Default/.test(document.body.innerHTML));
-      for (const b of ['Add an AI provider', 'Set as Default', '>Retire<']) assert.ok(adminHtml.includes(b), b);
+      const adminHtml = await mount(as(admin, <ExecutiveOfficeView />), () => /Actions/.test(document.body.innerHTML));
+      assert.ok(adminHtml.includes('Add an AI provider'));
+      assert.ok(adminHtml.includes('Actions'));
     } finally {
       restore();
       void dom;
@@ -259,13 +260,15 @@ function stubCatalog(): () => void {
     templates: {},
   };
   const api = factoryApi as unknown as Record<string, unknown>;
-  const saved = { cat: api.getDynamicModelCatalog, spend: api.getSubscriptionSpend };
+  const saved = { cat: api.getDynamicModelCatalog, spend: api.getSubscriptionSpend, providers: api.listModelProviders };
   api.getDynamicModelCatalog = async () => catalog;
+  api.listModelProviders = async () => ({ providers: [] });
   api.getSubscriptionSpend = async () => {
     throw new Error('not used here');
   };
   return () => {
     api.getDynamicModelCatalog = saved.cat;
+    api.listModelProviders = saved.providers;
     api.getSubscriptionSpend = saved.spend;
   };
 }

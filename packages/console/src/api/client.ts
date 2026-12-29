@@ -28,6 +28,8 @@ import type {
   StoredModel,
   StagedModel,
   ModelsCatalogResponse,
+  ConnectedProvider,
+  ProviderPreview,
   ScanModelsResponse,
   CloudProviderInfo,
   CloudScanResponse,
@@ -549,6 +551,32 @@ export const factoryApi = {
     return request<{ ok: boolean; retired: string; affectedAgents: string[] }>(`/models/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     });
+  },
+
+  async listModelProviders(): Promise<{ providers: ConnectedProvider[] }> {
+    return request<{ providers: ConnectedProvider[] }>('/models/providers');
+  },
+
+  async getModelProvider(id: string): Promise<ProviderPreview> {
+    return request<ProviderPreview>(`/models/providers/${encodeURIComponent(id)}`);
+  },
+
+  async getModelRetirePreview(name: string): Promise<{ model: string; affectedAgents: ProviderPreview['affectedAgents']; suppliesDefault: boolean; replacements: StoredModel[]; default: string | null }> {
+    return request(`/models/${encodeURIComponent(name)}/retire-preview`);
+  },
+
+  async editModelProvider(
+    id: string,
+    body: { add?: Array<{ name: string; id: string; price?: { inputPerMTok: number; outputPerMTok: number } }>; remove?: string[]; replacements?: Record<string, string>; newDefault?: string },
+  ): Promise<{ ok: boolean; admitted?: StoredModel[]; retired?: string[] }> {
+    return request(`/models/providers/${encodeURIComponent(id)}/models`, { method: 'POST', body: JSON.stringify(body) });
+  },
+
+  async removeModelProvider(
+    id: string,
+    body: { replacements: Record<string, string>; newDefault?: string },
+  ): Promise<{ ok: boolean; retired: string[]; affectedAgents: string[]; message?: string }> {
+    return request(`/models/providers/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify(body) });
   },
 
   // E5-S6: readiness rows in fix order (E5-S4 route). Stored state only.
