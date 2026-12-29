@@ -283,7 +283,7 @@ describe('skill review queue', () => {
     assert.equal(filterSkillReview(items, 'versions').length, 1);
     assert.equal(filterSkillReview(items, 'adoptions')[0].agentId, 'rosie');
     assert.equal(nextSkillReviewId(items, items[0].id), items[1].id);
-    assert.match(requiresSummary({ routes: [], connections: [{ provider: 'factory', scopes: [] }], credentials: [], models: [] }), /factory/);
-    assert.match(actionsSummary([{ id: 'a', route: 'r', method: 'POST', path: '/', hold: true }]), /1 waits for a person/);
+    assert.match(requiresSummary({ routes: [], connections: [{ provider: 'factory', scopes: [] }], credentials: [], models: [] }), /factory connection/);
+    assert.match(actionsSummary([{ id: 'ask', route: 'r', method: 'POST', path: '/', hold: true }]), /ask waits for a person/);
   });
 });

@@ -12,6 +12,9 @@ export const EGRESS_PAGE_INTRO =
 /** The page subtitle while a decision hold is selected. The run is not paused, and approving sends nothing. */
 export const DECISION_PAGE_INTRO = 'A decision the agent asked for. The run is not paused, and approving sends nothing.';
 
+/** The page subtitle while a pending skill version or adoption is selected. */
+export const SKILL_PAGE_INTRO = 'A skill version or adoption waiting for an admin.';
+
 /** GAP-446: the page subtitle when nothing is waiting, so it never says "nothing here has been sent" over an empty list. */
 export const NOTHING_WAITING_INTRO = 'Nothing waiting for you.';
 
@@ -713,6 +716,10 @@ const FALLBACK_CHOICES: DecisionChoice[] = [
   { name: 'Reject', recommended: false, records: 'reject' },
 ];
 
+function approveFirst(choices: DecisionChoice[]): DecisionChoice[] {
+  return [...choices].sort((a, b) => Number(b.records === 'approve') - Number(a.records === 'approve'));
+}
+
 /** First sentence only, so the card never leads with a paragraph. */
 export function firstSentence(text: string): string {
   const trimmed = text.trim();
@@ -838,13 +845,13 @@ export function decisionBrief(a: ApprovalItem): DecisionBriefView | null {
     const listed = asChoiceList(structured.options ?? structured.choices);
     const mapped = listed ? choicesFromMapped(listed, text(structured.recommendation) || undefined) : null;
     if (question && mapped) {
-      return { readable: true, question, whyNow, choices: mapped, details: summary || text(structured.details) };
+      return { readable: true, question, whyNow, choices: approveFirst(mapped), details: summary || text(structured.details) };
     }
   }
   const parsed = summary ? parsePlainBrief(summary) : null;
   if (parsed) {
     const mapped = choicesFromMapped(parsed.options);
-    if (mapped) return { readable: true, question: parsed.question, whyNow: parsed.whyNow, choices: mapped, details: summary };
+    if (mapped) return { readable: true, question: parsed.question, whyNow: parsed.whyNow, choices: approveFirst(mapped), details: summary };
   }
   return fallbackBrief(title, summary);
 }

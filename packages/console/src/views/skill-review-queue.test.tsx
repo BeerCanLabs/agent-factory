@@ -61,8 +61,11 @@ it('skill-review-queue: the queue lists a pending version and an adoption, with 
   assert.match(markup, /rosie: Agent connect/);
   assert.match(markup, /Registered by/);
   assert.match(markup, /Checks passed/);
-  assert.match(markup, /Needs: factory/);
-  assert.match(markup, /2 actions, 1 waits for a person/);
+  assert.match(markup, /Talk to another agent/);
+  assert.match(markup, /Needs a factory connection/);
+  assert.match(markup, /2 actions; ask waits for a person/);
+  assert.doesNotMatch(markup, /New version/);
+  assert.doesNotMatch(markup, /lucide-clock/);
   assert.match(markup, /Approve/);
   assert.match(markup, /Reject/);
   assert.match(markup, /data-skill-details/);
@@ -124,6 +127,17 @@ it('skill-review-queue: an expanded approved skill keeps manage and history clos
   assert.match(markup, /Adopters/);
   assert.match(markup, /Retire this skill/);
   assert.match(markup, /Revoke/);
+});
+
+it('skill-review-queue: a selected skill item on Approvals does not use the decision-hold subtitle', () => {
+  const markup = renderToStaticMarkup(
+    <ApprovalsPanel approvals={[]} onRefresh={() => {}} canDecide skills={[pendingSkill]} canDecideSkills />,
+  );
+  assert.match(markup, /A skill version or adoption waiting for an admin/);
+  assert.doesNotMatch(markup, /The run is not paused, and approving sends nothing/);
+  const approveAt = markup.indexOf('Approve');
+  const rejectAt = markup.indexOf('Reject');
+  assert.ok(approveAt >= 0 && rejectAt > approveAt, 'approve comes before reject');
 });
 
 it('skill-review-queue: queue items come from the existing skill list, with no extra API', () => {

@@ -56,6 +56,9 @@ it('approval-choices: a Plan this request card leads with the question, why now,
   assert.match(markup, /Accept and plan it/);
   assert.match(markup, /Recommended/);
   assert.match(markup, /Reject and close it/);
+  const approveAt = markup.indexOf('Accept and plan it');
+  const rejectAt = markup.indexOf('Reject and close it');
+  assert.ok(approveAt >= 0 && rejectAt > approveAt, 'approve comes before reject');
   assert.match(markup, /data-approval-details/);
   assert.match(markup, /<details[^>]*data-approval-details/);
   assert.doesNotMatch(markup, /<details[^>]*data-approval-details[^>]*\sopen/);

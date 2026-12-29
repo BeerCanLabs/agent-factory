@@ -21,6 +21,7 @@ import {
   connectionName,
   decidedApprovals,
   deciderName,
+  SKILL_PAGE_INTRO,
   decisionBrief,
   decisionCard,
   decisionNotice,
@@ -534,7 +535,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
             <CheckSquare className="w-5 h-5 text-amber-500 dark:text-amber-400" />
             <span>{screenTitle('approvals')}</span>
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{pageIntro(tab, waitingCount, selected ?? (selectedSkill ? ({ kind: 'decision' } as ApprovalItem) : null))}</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{tab === 'waiting' && selectedSkill ? SKILL_PAGE_INTRO : pageIntro(tab, waitingCount, selected)}</p>
         </div>
         {/* GAP-452: nothing waiting is not an alert; the badge is neutral then. */}
         <div
@@ -712,7 +713,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                 </p>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1" data-approval-actions>
-                {(brief?.choices ?? [{ name: 'Reject', recommended: false, records: 'reject' as const }, { name: post ? 'Approve and post' : 'Approve', recommended: false, records: 'approve' as const }]).map((choice) => (
+                {(brief?.choices ?? [{ name: post ? 'Approve and post' : 'Approve', recommended: false, records: 'approve' as const }, { name: 'Reject', recommended: false, records: 'reject' as const }]).map((choice) => (
                   <button
                     key={`${choice.records}:${choice.name}`}
                     onClick={() => {

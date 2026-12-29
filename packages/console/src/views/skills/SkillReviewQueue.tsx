@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Clock, X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import type { SkillSummary } from '../../api/types.js';
 import { displayPrincipal } from '../../api/principal.js';
 import { AdoptionDialog, DecisionDialog, type AdoptionAction, type Decision } from './dialogs.js';
@@ -26,6 +26,7 @@ export const SkillReviewDetails: React.FC<{ item: SkillReviewItem }> = ({ item }
           {item.kind === 'version' ? 'Skill version' : 'Skill adoption'}
         </p>
       </div>
+      {item.description && <p className="text-sm text-slate-800 dark:text-slate-100">{item.description}</p>}
       {item.kind === 'version' ? (
         <div className="text-sm text-slate-800 dark:text-slate-100 space-y-1">
           <p>
@@ -42,6 +43,7 @@ export const SkillReviewDetails: React.FC<{ item: SkillReviewItem }> = ({ item }
             {item.requestedBy ? `, asked by ${displayPrincipal(item.requestedBy)}` : ''}.
           </p>
           <p>Approving adds this skill to {item.agentId} at the systems its rules already allow.</p>
+          <p>{requiresSummary(item.requires)}</p>
         </div>
       )}
       <details key={item.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 text-xs" data-skill-details>
@@ -96,11 +98,11 @@ export const SkillReviewActions: React.FC<{
   };
   return (
     <div className="flex flex-wrap items-center justify-end gap-2" data-skill-review-actions>
-      <button type="button" onClick={reject} className="px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5">
-        <X className="w-3.5 h-3.5" /> Reject
-      </button>
       <button type="button" onClick={approve} className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow">
         <Check className="w-3.5 h-3.5" /> Approve
+      </button>
+      <button type="button" onClick={reject} className="px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+        <X className="w-3.5 h-3.5" /> Reject
       </button>
     </div>
   );
@@ -190,12 +192,8 @@ export const SkillReviewQueue: React.FC<{
               <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                 {item.kind === 'version' ? `${item.skillName} ${item.version}` : `${item.agentId}: ${item.skillName}`}
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                <span>{item.kind === 'version' ? 'New version' : 'Adoption'}</span>
-                <span className="flex items-center gap-1">
-                  <Clock className="w-3 h-3" />
-                  {item.kind === 'version' ? 'Skill version' : 'Skill adoption'}
-                </span>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {item.kind === 'version' ? 'Skill version' : 'Skill adoption'}
               </div>
             </button>
           ))}

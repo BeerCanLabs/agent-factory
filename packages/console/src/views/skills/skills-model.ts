@@ -145,14 +145,15 @@ export interface SkillReviewItem {
   requires?: SkillSummary['requires'];
   actions?: SkillAction[];
   skill: SkillSummary;
+  description: string;
   versionRecord?: SkillVersion;
   adopter?: SkillAdopter;
 }
 
 /** Pending versions whose checks passed, and adoption requests, from the existing skill list. */
-export function skillReviewItems(skills: readonly SkillSummary[]): SkillReviewItem[] {
+export function skillReviewItems(skills: readonly SkillSummary[] | null | undefined): SkillReviewItem[] {
   const items: SkillReviewItem[] = [];
-  for (const skill of skills) {
+  for (const skill of skills ?? []) {
     if (skill.retired) continue;
     for (const version of skill.versions) {
       if (version.status === 'pending' && version.tests === 'passed' && !version.retired) {
@@ -167,6 +168,7 @@ export function skillReviewItems(skills: readonly SkillSummary[]): SkillReviewIt
           requires: version.manifest?.requires ?? skill.requires,
           actions: version.manifest?.actions,
           skill,
+          description: skill.description,
           versionRecord: version,
         });
       }
@@ -183,6 +185,7 @@ export function skillReviewItems(skills: readonly SkillSummary[]): SkillReviewIt
           requestedBy: adopter.requestedBy,
           requires: skill.requires,
           skill,
+          description: skill.description,
           adopter,
         });
       }
@@ -197,8 +200,8 @@ export function filterSkillReview(items: readonly SkillReviewItem[], filter: Ski
   return [...items];
 }
 
-export function skillReviewCount(skills: readonly SkillSummary[]): number {
-  return skillReviewItems(skills).length;
+export function skillReviewCount(skills: readonly SkillSummary[] | null | undefined): number {
+  return skillReviewItems(Array.isArray(skills) ? skills : []).length;
 }
 
 /** After a decision, pick the next remaining request, or the previous one if this was last. */
@@ -211,21 +214,30 @@ export function nextSkillReviewId(items: readonly SkillReviewItem[], decidedId: 
 }
 
 export function requiresSummary(requires: SkillSummary['requires'] | undefined): string {
-  if (!requires) return 'Needs: nothing listed.';
+  if (!requires) return 'No requirements listed.';
   const parts = [
-    ...requires.connections.map((c) => c.provider),
-    ...requires.routes,
-    ...requires.credentials.map((c) => c.name),
-    ...requires.models,
+    ...requires.connections.map((c) => `${c.provider} connection`),
+    ...requires.routes.map((r) => `${r} route`),
+    ...requires.credentials.map((c) => `${c.name} credential`),
+    ...requires.models.map((m) => `${m} model`),
   ];
-  return parts.length ? `Needs: ${parts.join(', ')}.` : 'Needs: nothing listed.';
+  if (!parts.length) return 'Needs no extra connections, routes, credentials or models.';
+  if (parts.length === 1) return `Needs a ${parts[0]}.`;
+  return `Needs ${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}.`;
 }
 
 export function actionsSummary(actions: readonly SkillAction[] | undefined): string {
-  const { hitl, autonomous } = actionCounts(actions);
-  const total = hitl + autonomous;
+  const list = actions ?? [];
+  const held = list.filter((a) => a.hold);
+  const total = list.length;
   if (!total) return 'No actions listed.';
-  return `${total} action${total === 1 ? '' : 's'}, ${hitl} wait${hitl === 1 ? 's' : ''} for a person.`;
+  const count = `${total} action${total === 1 ? '' : 's'}`;
+  if (held.length === 0) return `${count}, none wait for a person.`;
+  if (held.length <= 2) {
+    const names = held.map((a) => a.id).join(' and ');
+    return `${count}; ${names} wait${held.length === 1 ? 's' : ''} for a person.`;
+  }
+  return `${count}, ${held.length} wait for a person.`;
 }
 
 // ---- Retiring a skill (SK6) --------------------------------------------------------------------------------------

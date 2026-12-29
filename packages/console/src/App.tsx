@@ -21,6 +21,7 @@ import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
 import { refreshUnreadSummary } from './components/unread-dm-model.js';
 import { factoryApi, ADMITTED_AGENT_ID, type ReadinessRead } from './api/client.js';
 import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from './api/types.js';
+import { skillReviewCount } from './views/skills/skills-model.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
 import { screenFromSearch, screenHeading } from './console-location.js';
 import { screenTitle, type MenuScreenId } from './copy/screen-names.js';
@@ -122,6 +123,7 @@ const MainLayout: React.FC = () => {
   const [showFixtures, setShowFixtures] = useState(false);
   const agents = visibleAgents(allAgents, showFixtures);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  const [skillWaitingCount, setSkillWaitingCount] = useState(0);
   const [catalogModels, setCatalogModels] = useState<OfferedModel[]>([]);
   // GAP-438 (d5): with no agent in the address, Talk to an agent opens the first agent this person may chat with.
   const [selectedAgentId, setSelectedAgentId] = useState<string>(initial.agentId ?? '');
@@ -242,6 +244,11 @@ const MainLayout: React.FC = () => {
       setFleetLoadError(null);
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
+      if (whoamiRef.current?.roles?.includes('admin')) {
+        void factoryApi.listSkills().then((list) => setSkillWaitingCount(skillReviewCount(Array.isArray(list) ? list : [])), () => setSkillWaitingCount(0));
+      } else {
+        setSkillWaitingCount(0);
+      }
       void loadFirstRun();
       // The fleet poll holds a stale closure: decide from the current selection, not the captured one.
       setSelectedAgentId((prev) => keepSelectedAgent(prev, agentList, agentToTalkTo(whoamiRef.current, visibleAgents(agentList, false))));
@@ -322,7 +329,7 @@ const MainLayout: React.FC = () => {
             if (id === 'workbench') setSelectedAgentId((prev) => agentToTalkTo(whoami, agents, prev) ?? prev);
             setCurrentScreen(id);
           }}
-          pendingApprovalsCount={approvals.length}
+          pendingApprovalsCount={approvals.length + skillWaitingCount}
           activeAgentsCount={activeAgentsCount}
           outstandingCredentialsCount={Object.values(outstanding).reduce((n, c) => n + c, 0)}
           unreadDmsTotal={unread.total}
