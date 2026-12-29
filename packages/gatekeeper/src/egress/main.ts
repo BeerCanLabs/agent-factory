@@ -12,6 +12,7 @@ import { gcpBillingProjectFromEnv } from './gcp-billing.js';
 import { controlFetch } from './control-fetch-error.js';
 import { LedgerQueue } from './ledger-queue.js';
 import { enforcesDeclaredActions } from './action-grants.js';
+import { addonIdentityFromEnv } from './addon-route.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -265,6 +266,7 @@ const server = createGatekeeperEgress({
   privateHosts: (process.env.FACTORY_GATEKEEPER_PRIVATE_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean),
   // §6.20 AS6: where this landing zone puts add-on services. Unset: agents reach none.
   addonUpstream: process.env.FACTORY_GATEKEEPER_ADDON_UPSTREAM || undefined,
+  addonIdentity: addonIdentityFromEnv(process.env.FACTORY_GATEKEEPER_ADDON_IDENTITY),
   enforceDeclaredActions: enforcesDeclaredActions(process.env.FACTORY_ENFORCE_DECLARED_ACTIONS),
   buzzExchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: TOKEN }),
   ...(maxA2aHops !== undefined ? { maxA2aHops } : {}),

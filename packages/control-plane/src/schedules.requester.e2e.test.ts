@@ -11,7 +11,7 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
-import { ApprovalStore } from '@beercanlabs/factory-bouncer';
+import { ApprovalStore, FileDocBackend, GrantStore, PrincipalStore, type GrantsDoc, type PrincipalsDoc } from '@beercanlabs/factory-bouncer';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { ScheduleStore, type ScheduledAction } from '@beercanlabs/factory-timekeeper';
 import { createFactoryServer, type FactoryState } from './app.js';
@@ -165,6 +165,20 @@ describe('a scheduled run carries its requester’s authority, never more (E12, 
       const delAdmin = await api('/api/v1/schedules/sched-to-delete', 'DELETE', ADMIN);
       assert.equal(delAdmin.status, 200);
       assert.equal(delAdmin.body.deleted, true);
+    });
+
+    it('an admin’s API token manages another person’s schedule when roles come from grants too; an operator’s does not', async () => {
+      const principals = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(join(dir, 'principals.json')));
+      state.grants = await GrantStore.open(new FileDocBackend<GrantsDoc>(join(dir, 'grants.json')), { principals });
+      try {
+        state.schedules!.save(sched({ id: 'sched-granted', createdVia: 'api', requestedBy: { kind: 'principal', actor: 'cloudflare:dale@example.com' } }));
+        assert.equal((await api('/api/v1/schedules/sched-granted', 'PATCH', OPERATOR, { enabled: false })).status, 403);
+        const paused = await api('/api/v1/schedules/sched-granted', 'PATCH', ADMIN, { enabled: false });
+        assert.equal(paused.status, 200, JSON.stringify(paused.body));
+        assert.equal(state.schedules!.get('sched-granted')!.enabled, false);
+      } finally {
+        delete state.grants;
+      }
     });
 
     it('refuses non-principal actors like agent: or webhook:', () => {

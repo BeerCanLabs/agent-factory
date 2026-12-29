@@ -202,6 +202,15 @@ describe('AS4 a Google Cloud add-on is alone with its data and has no way out (G
     for (const rule of ['agents_deny_all_egress', 'agents_allow_google_apis', 'agents_allow_control_plane']) assert.match(tagsOf(rule), /"factory-addon"/, rule);
     assert.doesNotMatch(tagsOf('agents_allow_gatekeeper'), /factory-addon/, 'no egress until an admin can grant it (TSK-515)');
   });
+  it('AS6: the gatekeeper-egress calls add-ons at the address they run at, as itself, and gets no right to start a job', () => {
+    const template = resource('google_cloud_run_v2_service', 'console').match(/"(https:\/\/\$\{local\.name\}-addon-\{name\}[^"]*)"/)?.[1];
+    assert.ok(template);
+    const egress = read('landing-zones/gcp/egress.tf');
+    assert.ok(egress.includes(`-e FACTORY_GATEKEEPER_ADDON_UPSTREAM=${template} -e FACTORY_GATEKEEPER_ADDON_IDENTITY=google`));
+    assert.match(resource('google_project_iam_custom_role', 'service_call'), /permissions\s*=\s*\["run\.routes\.invoke"\]/);
+    assert.match(resource('google_project_iam_member', 'gw_service_call'), /custom_role\.service_call\.id[\s\S]*google_service_account\.gatekeeper_egress\.email/);
+    for (const g of resources('google_project_iam_member')) if (/google_service_account\.gatekeeper_egress\.email/.test(g.text)) assert.doesNotMatch(g.text, /roles\/run\./);
+  });
   it('no account is shared by add-ons, and none is opened to every caller', () => {
     assert.doesNotMatch(tf, /google_service_account" "addon"|FACTORY_ADDON_SA|FACTORY_ADDON_INVOKERS/);
     const grants = resources('google_storage_bucket_iam_member').filter((g) => /google_storage_bucket\.addons\b/.test(g.text));

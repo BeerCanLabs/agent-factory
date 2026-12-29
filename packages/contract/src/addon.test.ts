@@ -102,8 +102,8 @@ describe('§6.20 AS6 an agent\'s grant at an add-on (GAP-540)', () => {
   });
 
   it('knows an add-on\'s own address in every form it is written', () => {
-    for (const h of ['factory-addon-fleet', 'FACTORY-ADDON-fleet.factory.internal', '*.factory-addon-fleet', ' factory-addon-x ']) assert.equal(isAddonHost(h), true, h);
-    for (const h of ['factory.example', 'my-factory-addon-fleet.example', 'addon']) assert.equal(isAddonHost(h), false, h);
+    for (const h of ['factory-addon-fleet', 'FACTORY-ADDON-fleet.factory.internal', '*.factory-addon-fleet', ' factory-addon-x ', 'factory-dev-addon-fleet-123.us-central1.run.app', 'Factory-Dev-addon-fleet-x1-uc.a.run.app.']) assert.equal(isAddonHost(h), true, h);
+    for (const h of ['factory.example', 'my-factory-addon-fleet.example', 'addon', 'factory-dev-cp-123.us-central1.run.app', 'x-addon-fleet.us-central1.run.app.example']) assert.equal(isAddonHost(h), false, h);
   });
 
   it('names the address variable, which counts towards the run\'s environment limit', () => {

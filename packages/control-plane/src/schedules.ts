@@ -164,9 +164,11 @@ export function requestersEqual(a?: ScheduleRequester, b?: ScheduleRequester): b
   return false;
 }
 
-function isAgentScheduleManager(state: FactoryState, agentId: string, actor: string): boolean {
+function isAgentScheduleManager(state: FactoryState, agentId: string, actor: string, roles?: readonly Role[]): boolean {
   if (state.grants) {
     if (!state.grants.healthy) return false;
+    // An API token's role comes with the token, not from a grant.
+    if (roles?.includes('admin')) return true;
     const grantRes = effectiveGrantsForActor(state, actor);
     if (!grantRes.ok || !grantRes.grants) return false;
     if (actorIsAdmin(state, actor)) return true;
@@ -213,7 +215,7 @@ export function canModifySchedule(
     return requestersEqual(existing.requestedBy, runReq);
   }
   if (!existing.requestedBy) return true;
-  if (isAgentScheduleManager(state, existing.agentId, caller.actor)) return true;
+  if (isAgentScheduleManager(state, existing.agentId, caller.actor, caller.principal.roles)) return true;
   if (existing.requestedBy.kind === 'principal' && existing.requestedBy.actor.toLowerCase() === caller.actor.toLowerCase()) {
     return true;
   }

@@ -323,6 +323,20 @@ resource "google_project_iam_member" "gw_provider_api_keys" {
   }
 }
 
+# §6.20 AS6: it calls add-on services for agents, which Cloud Run opens only to a named caller. This is the right to call a
+# service and no more: roles/run.invoker would also let it start agent jobs.
+resource "google_project_iam_custom_role" "service_call" {
+  role_id     = replace("${local.name}_service_call", "-", "_")
+  title       = "Factory service call"
+  permissions = ["run.routes.invoke"]
+}
+
+resource "google_project_iam_member" "gw_service_call" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.service_call.id
+  member  = "serviceAccount:${google_service_account.gatekeeper_egress.email}"
+}
+
 # ---- add-on services (§6.20 AS4) ---------------------------------------------------------------
 # Each add-on runs as an account of its own, which the control plane creates in the agent identity project and grants that
 # add-on's folder of this bucket. That needs the bucket's administrator role, as for agent memory (cp_mind_admin).
