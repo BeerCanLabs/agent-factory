@@ -4,16 +4,28 @@ import { isSubscriptionModel, modelDisplayLabel } from '../components/models-mod
 export type CatalogSortKey = 'name' | 'provider' | 'capabilities' | 'price';
 export type CatalogSortDir = 'asc' | 'desc';
 
-export const CAPABILITY_FILTERS = ['text', 'images', 'video', 'vision', 'reasoning', 'tools'] as const;
+export const CAPABILITY_FILTERS = ['text', 'images', 'video', 'audio', 'vision', 'reasoning', 'tools'] as const;
+
+const CAPABILITY_LABELS: Record<string, string> = {
+  text: 'Writes text',
+  images: 'Makes images',
+  video: 'Makes video',
+  audio: 'Works with audio',
+  vision: 'Reads images',
+  reasoning: 'Reasons',
+  tools: 'Uses tools',
+  unknown: 'unknown',
+};
 
 export function capabilityLabels(model: StoredModel): string[] {
   const caps = model.capabilities;
   if (!caps || caps.known === false) return ['unknown'];
-  return caps.capabilities.length ? caps.capabilities : ['unknown'];
+  if (caps.capabilities.length === 0) return ['embeddings'];
+  return caps.capabilities;
 }
 
 export function capabilityText(model: StoredModel): string {
-  return capabilityLabels(model).join(', ');
+  return capabilityLabels(model).map((c) => CAPABILITY_LABELS[c] ?? c).join(', ');
 }
 
 export function providerSortKey(model: StoredModel): string {
@@ -82,6 +94,6 @@ export function sortModels(models: readonly StoredModel[], key: CatalogSortKey |
 }
 
 export function sortMark(active: boolean, dir: CatalogSortDir): string {
-  if (!active) return '';
+  if (!active) return ' ↕';
   return dir === 'asc' ? ' ↑' : ' ↓';
 }

@@ -28,7 +28,7 @@ export type ModelCapabilities = {
 };
 
 /** What a catalog row can do, for listing, sorting and filtering. Runtime serving still uses `modelCapabilities`. */
-export const CATALOG_CAPABILITY_NAMES = ['text', 'images', 'video', 'vision', 'reasoning', 'tools'] as const;
+export const CATALOG_CAPABILITY_NAMES = ['text', 'images', 'video', 'audio', 'vision', 'reasoning', 'tools'] as const;
 export type CatalogCapability = (typeof CATALOG_CAPABILITY_NAMES)[number];
 
 export type CatalogCapabilityView = {
@@ -36,12 +36,6 @@ export type CatalogCapabilityView = {
   capabilities: CatalogCapability[];
 };
 
-export type CatalogCapabilityMetadata = {
-  kind?: ModelKind;
-  vision?: boolean;
-  reasoning?: boolean;
-  tools?: boolean;
-};
 
 const DEFAULT_CHAT: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
   kind: 'chat',
@@ -86,6 +80,8 @@ const BY_NAME: Array<{ test: RegExp; profile: PartialProfile }> = [
   { test: /glm-5|zai\.glm/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true, tools: true } },
   { test: /qwen/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: false, tools: true } },
   { test: /gpt-oss/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true, tools: true } },
+  { test: /gpt-4|gpt-5|o[1-9]|chatgpt/i, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true, tools: true } },
+  { test: /llama|mistral|command-r|nova-(lite|pro|micro|premier)/i, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: false, tools: true } },
 ];
 
 function familyProfile(modelId: string): PartialProfile | undefined {
@@ -103,10 +99,12 @@ function kindAndIo(modelId: string): Omit<ModelCapabilities, 'sampling' | 'force
   return { ...DEFAULT_CHAT, ...runtime };
 }
 
-function namesFrom(kind: ModelKind, vision: boolean, reasoning: boolean, tools: boolean): CatalogCapability[] {
+function namesFrom(kind: ModelKind | 'audio' | 'embedding', vision: boolean, reasoning: boolean, tools: boolean): CatalogCapability[] {
   const out: CatalogCapability[] = [];
   if (kind === 'image') out.push('images');
   else if (kind === 'video') out.push('video');
+  else if (kind === 'audio') out.push('audio');
+  else if (kind === 'embedding') return out;
   else out.push('text');
   if (vision) out.push('vision');
   if (reasoning) out.push('reasoning');
@@ -116,17 +114,17 @@ function namesFrom(kind: ModelKind, vision: boolean, reasoning: boolean, tools: 
 
 /**
  * Capabilities shown on the catalog. Known families come from the same table as the runtime profile, plus a tools flag.
- * Provider metadata, when present, fills or overrides those flags. An unrecognised model with no metadata is unknown.
+ * Discovery does not return capability metadata, so an unrecognised model is unknown. Runtime serving still uses `modelCapabilities`.
  */
-export function catalogCapabilities(modelId: string, metadata?: CatalogCapabilityMetadata): CatalogCapabilityView {
+export function catalogCapabilities(modelId: string): CatalogCapabilityView {
+  if (/tts|transcribe|whisper|speech/i.test(modelId)) return { known: true, capabilities: ['audio'] };
+  if (/embedding|embed-|aqa\b/i.test(modelId)) return { known: true, capabilities: [] };
   const family = familyProfile(modelId);
-  const meta = metadata ?? {};
-  const hasMeta = meta.kind !== undefined || meta.vision !== undefined || meta.reasoning !== undefined || meta.tools !== undefined;
-  if (!family && !hasMeta) return { known: false, capabilities: [] };
-  const kind = meta.kind ?? family?.kind ?? 'chat';
-  const vision = meta.vision ?? family?.vision ?? false;
-  const reasoning = meta.reasoning ?? family?.reasoning ?? false;
-  const tools = meta.tools ?? family?.tools ?? kind === 'chat';
+  if (!family) return { known: false, capabilities: [] };
+  const kind = family.kind ?? 'chat';
+  const vision = family.vision ?? false;
+  const reasoning = family.reasoning ?? false;
+  const tools = kind === 'chat' ? (family.tools ?? true) : false;
   return { known: true, capabilities: namesFrom(kind, vision, reasoning, tools) };
 }
 

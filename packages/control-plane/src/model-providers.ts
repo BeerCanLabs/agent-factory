@@ -8,9 +8,11 @@
  */
 import type http from 'node:http';
 import { catalogCapabilities } from '@beercanlabs/factory-executive';
-import { deletableProvider, secretPresent } from '@beercanlabs/factory-secrets-bind';
+import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import type { AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
+import type { SubagentRecord } from '@beercanlabs/factory-registrar';
 import {
+  activePersonalOwnerOf,
   admitModel,
   defaultModelOf,
   json,
@@ -20,6 +22,9 @@ import {
   syncModelCatalogFromStore,
   type FactoryState,
 } from './app.js';
+import { modelAccessOf } from './model-access.js';
+import { subagentsOf } from './subagents.js';
+import { SubagentStore } from '@beercanlabs/factory-registrar';
 import { recordConfig } from './config-store.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { ModelCatalogError, type StagedModel, type StoredModel } from './models.js';
@@ -47,7 +52,11 @@ export type ConnectedProvider = {
 export type AffectedAgent = {
   agentId: string;
   models: string[];
+  replacements: string[];
+  helper?: boolean;
 };
+
+const CLOUD_PROVIDERS = new Set(['bedrock-converse', 'bedrock', 'vertex', 'vertex-ai', 'vertex-gemini', 'vertex-anthropic']);
 
 type CatalogSnap = ReturnType<NonNullable<FactoryState['modelStore']>['snapshot']>;
 
@@ -61,12 +70,15 @@ function providerKeyOf(m: StoredModel): { id: string; name: string; kind: Connec
       vendorId: m.vendorId ?? m.templateId ?? m.provider,
     };
   }
+  const cloudId = [m.provider, m.vendorId].find((id) => id && CLOUD_PROVIDERS.has(id));
+  if (cloudId) {
+    return { id: `cloud:${cloudId}`, name: cloudId, kind: 'cloud', vendorId: cloudId };
+  }
   const vendorId = (m.vendorId || m.provider || 'other').trim();
-  const cloud = vendorId === 'bedrock-converse' || vendorId === 'bedrock' || vendorId === 'vertex' || vendorId === 'vertex-gemini' || m.provider === 'bedrock-converse';
   return {
     id: `vendor:${vendorId}`,
     name: vendorId,
-    kind: cloud ? 'cloud' : 'api-key',
+    kind: 'api-key',
     vendorId,
   };
 }
@@ -111,15 +123,43 @@ export function affectedAgentsForModels(state: FactoryState, modelNames: readonl
     const used = policyUses(state.policies.get(agentId), names, def);
     if (used.length === 0) continue;
     seen.add(agentId);
-    out.push({ agentId, models: used });
+    out.push({ agentId, models: used, replacements: [] });
   }
   for (const agent of state.agents.values()) {
     if (seen.has(agent.id) || agent.retiredAt) continue;
     const used = policyUses(state.policies.get(agent.id), names, def);
+    if (agent.model && names.has(agent.model) && !used.includes(agent.model)) used.push(agent.model);
+    for (const m of agent.approvedModels ?? []) if (names.has(m) && !used.includes(m)) used.push(m);
     if (used.length === 0) continue;
-    out.push({ agentId: agent.id, models: used });
+    out.push({ agentId: agent.id, models: used, replacements: [] });
+  }
+  for (const helper of subagentsOf(state).values()) {
+    const used = (helper.approvedModels ?? []).filter((m) => names.has(m));
+    if (used.length === 0) continue;
+    out.push({ agentId: helper.id, models: used, replacements: [], helper: true });
   }
   return out.sort((a, b) => a.agentId.localeCompare(b.agentId));
+}
+
+function agentMayUse(state: FactoryState, agentId: string, modelName: string, helper = false): boolean {
+  const entry = state.modelStore?.getOffered(modelName);
+  if (!entry) return false;
+  if (entry.credentialMode === 'subscription' && entry.scope === 'personal') {
+    if (helper) return false;
+    return Boolean(entry.ownerPrincipalId && activePersonalOwnerOf(state, agentId) === entry.ownerPrincipalId);
+  }
+  if (entry.restricted && !modelAccessOf(state).has(agentId, modelName)) return false;
+  return true;
+}
+
+function replacementsFor(state: FactoryState, agentId: string, removing: Set<string>, helper = false): string[] {
+  return (state.modelStore?.listOffered() ?? [])
+    .filter((m) => !removing.has(m.name) && agentMayUse(state, agentId, m.name, helper))
+    .map((m) => m.name);
+}
+
+function withReplacements(state: FactoryState, affected: AffectedAgent[], removing: Set<string>): AffectedAgent[] {
+  return affected.map((row) => ({ ...row, replacements: replacementsFor(state, row.agentId, removing, row.helper) }));
 }
 
 function remainingNames(state: FactoryState, removing: Set<string>): Set<string> {
@@ -142,16 +182,33 @@ function reassignPolicy(policy: AgentPolicy, removing: Set<string>, replacement:
   next.models = kept;
   if (!next.currentModel || removing.has(next.currentModel)) next.currentModel = replacement;
   if (!next.primaryModel || removing.has(next.primaryModel)) next.primaryModel = replacement;
-  if (next.secondaryModel && removing.has(next.secondaryModel)) delete next.secondaryModel;
+  if (next.secondaryModel && removing.has(next.secondaryModel)) {
+    if (replacement === next.primaryModel || replacement === next.currentModel) delete next.secondaryModel;
+    else next.secondaryModel = replacement;
+  }
   if (next.modelsByWork) {
     const work = { ...next.modelsByWork };
     for (const [kind, model] of Object.entries(work)) {
-      if (model && removing.has(model)) delete work[kind as keyof typeof work];
+      if (model && removing.has(model)) work[kind as keyof typeof work] = replacement;
     }
-    if (Object.keys(work).length) next.modelsByWork = work;
-    else delete next.modelsByWork;
+    next.modelsByWork = work;
   }
   return next;
+}
+
+function snapshotHelpers(state: FactoryState): Map<string, SubagentRecord> {
+  const snap = new Map<string, SubagentRecord>();
+  for (const [id, rec] of subagentsOf(state)) snap.set(id, structuredClone(rec));
+  return snap;
+}
+
+function restoreHelpers(state: FactoryState, snap: Map<string, SubagentRecord>): void {
+  const map = subagentsOf(state);
+  const store = new SubagentStore(state.registryDir, () => {});
+  for (const [id, rec] of snap) {
+    map.set(id, structuredClone(rec));
+    store.save(rec);
+  }
 }
 
 function snapshotPolicies(state: FactoryState): Map<string, AgentPolicy> {
@@ -162,6 +219,23 @@ function snapshotPolicies(state: FactoryState): Map<string, AgentPolicy> {
 
 function restorePolicies(state: FactoryState, snap: Map<string, AgentPolicy>): void {
   for (const [id, policy] of snap) state.policies.set(id, structuredClone(policy));
+}
+
+function snapshotAgents(state: FactoryState): Map<string, { model?: string; approvedModels?: string[] }> {
+  const snap = new Map<string, { model?: string; approvedModels?: string[] }>();
+  for (const agent of state.agents.values()) {
+    snap.set(agent.id, { model: agent.model, approvedModels: agent.approvedModels ? [...agent.approvedModels] : undefined });
+  }
+  return snap;
+}
+
+function restoreAgents(state: FactoryState, snap: Map<string, { model?: string; approvedModels?: string[] }>): void {
+  for (const [id, row] of snap) {
+    const agent = state.agents.get(id);
+    if (!agent) continue;
+    if (row.model !== undefined) agent.model = row.model;
+    if (row.approvedModels) agent.approvedModels = [...row.approvedModels];
+  }
 }
 
 async function applyReplacements(
@@ -177,11 +251,28 @@ async function applyReplacements(
     if (!replacement) {
       throw new ModelCatalogError(409, 'replacement_required', `Pick a replacement model for ${row.agentId} before removing this.`);
     }
-    if (!remaining.has(replacement) || removing.has(replacement)) {
-      throw new ModelCatalogError(409, 'replacement_unavailable', `${replacement} is not a model that will still be offered.`);
+    if (!remaining.has(replacement) || removing.has(replacement) || !agentMayUse(state, row.agentId, replacement, row.helper)) {
+      throw new ModelCatalogError(409, 'replacement_unavailable', `${replacement} is not a model ${row.agentId} can use.`);
+    }
+    if (row.helper) {
+      const helper = subagentsOf(state).get(row.agentId);
+      if (!helper) continue;
+      const kept = (helper.approvedModels ?? []).filter((m) => !removing.has(m));
+      if (!kept.includes(replacement)) kept.push(replacement);
+      const next = { ...helper, approvedModels: kept };
+      subagentsOf(state).set(helper.id, next);
+      new SubagentStore(state.registryDir, () => {}).save(next);
+      continue;
     }
     const current = state.policies.get(row.agentId) ?? { routes: [] };
     state.policies.set(row.agentId, reassignPolicy(current, removing, replacement));
+    const agent = state.agents.get(row.agentId);
+    if (agent) {
+      const approved = (agent.approvedModels ?? []).filter((m) => !removing.has(m));
+      if (!approved.includes(replacement)) approved.push(replacement);
+      agent.approvedModels = approved;
+      if (agent.model && removing.has(agent.model)) agent.model = replacement;
+    }
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: row.agentId,
@@ -193,21 +284,33 @@ async function applyReplacements(
   }
 }
 
-async function cleanupCredential(state: FactoryState, secretName: string | undefined): Promise<'deleted' | 'none' | 'kept'> {
-  if (!secretName) return 'none';
+async function holderOf(secretName: string, providers: SecretProvider[]): Promise<SecretProvider | undefined> {
+  for (const p of providers) {
+    try {
+      if (p.has ? await p.has(secretName) : (await p.get(secretName)) !== undefined) return p;
+    } catch {
+      // try the next backend
+    }
+  }
+  return undefined;
+}
+
+async function cleanupCredential(state: FactoryState, secretName: string | undefined, cloud: boolean): Promise<'deleted' | 'none' | 'kept'> {
+  if (!secretName || cloud) return secretName && cloud ? 'kept' : 'none';
   const stillUsed = (state.modelStore?.listOffered() ?? []).some((m) => m.secret === secretName);
   if (stillUsed) return 'kept';
-  const present = await secretPresent(secretName, state.providers);
-  if (!present) {
+  const holder = await holderOf(secretName, state.providers);
+  if (!holder) {
     invalidateSecret(state, secretName);
     return 'none';
   }
-  const deleter = deletableProvider(state.providers);
-  if (!deleter) {
-    invalidateSecret(state, secretName);
+  if (typeof holder.delete !== 'function') return 'kept';
+  try {
+    await holder.delete(secretName);
+  } catch {
+    // The store refused, or the key is managed by the deployment. Removal still completes.
     return 'kept';
   }
-  await deleter.delete(secretName);
   invalidateSecret(state, secretName);
   return 'deleted';
 }
@@ -267,9 +370,9 @@ async function resolveProvider(state: FactoryState, providerId: string): Promise
   return (await listConnectedProviders(state)).find((p) => p.id === providerId);
 }
 
-function offeredReplacements(state: FactoryState, removing: Set<string>) {
+function offeredReplacements(state: FactoryState, removing: Set<string>, agentId?: string, helper = false) {
   return (state.modelStore?.listOffered() ?? [])
-    .filter((m) => !removing.has(m.name) && !(m.credentialMode === 'subscription' && m.scope === 'personal') && !m.restricted)
+    .filter((m) => !removing.has(m.name) && (agentId ? agentMayUse(state, agentId, m.name, helper) : !(m.credentialMode === 'subscription' && m.scope === 'personal')))
     .map((m) => state.modelStore!.enrich(m));
 }
 
@@ -285,7 +388,7 @@ export async function previewProvider(state: FactoryState, providerId: string) {
       ...s,
       capabilities: catalogCapabilities(s.rawId),
     })),
-    affectedAgents: affectedAgentsForModels(state, [...removing]),
+    affectedAgents: withReplacements(state, affectedAgentsForModels(state, [...removing]), removing),
     suppliesDefault: provider.suppliesDefault,
     replacements: offeredReplacements(state, removing),
     default: defaultModelOf(state) ?? null,
@@ -330,6 +433,8 @@ export async function removeModelsFromProvider(
   const affected = affectedAgentsForModels(state, removing);
   const catalogSnap: CatalogSnap = state.modelStore.snapshot();
   const policySnap = snapshotPolicies(state);
+  const helperSnap = snapshotHelpers(state);
+  const agentSnap = snapshotAgents(state);
   const previousDefault = state.defaultModel;
   try {
     await applyReplacements(state, affected, replacements, remaining, removingSet, actor);
@@ -343,6 +448,8 @@ export async function removeModelsFromProvider(
   } catch (err) {
     state.modelStore.restore(catalogSnap);
     restorePolicies(state, policySnap);
+    restoreHelpers(state, helperSnap);
+    restoreAgents(state, agentSnap);
     state.defaultModel = previousDefault;
     syncModelCatalogFromStore(state);
     throw err;
@@ -409,8 +516,11 @@ export async function removeProvider(
   const affected = affectedAgentsForModels(state, removing);
   const catalogSnap = state.modelStore.snapshot();
   const policySnap = snapshotPolicies(state);
+  const helperSnap = snapshotHelpers(state);
+  const agentSnap = snapshotAgents(state);
   const previousDefault = state.defaultModel;
   const secrets = [...new Set(models.map((m) => m.secret).filter((s): s is string => Boolean(s)))];
+  let irreversible = false;
   try {
     await applyReplacements(state, affected, replacements, remaining, removingSet, actor);
     if (def && removingSet.has(def) && newDefault) {
@@ -418,15 +528,22 @@ export async function removeProvider(
       state.defaultModel = newDefault;
     }
     const retired = await retireNamedModels(state, removing, actor);
-    if (provider.vendorId) state.modelStore.clearStagedForVendor(provider.vendorId);
+    // A subscription shares a vendor name with API models; clearing staged rows would drop those API offers.
+    if (provider.kind !== 'subscription' && provider.vendorId) state.modelStore.clearStagedForVendor(provider.vendorId);
     const credentialCleanup: Record<string, string> = {};
-    for (const secret of secrets) credentialCleanup[secret] = await cleanupCredential(state, secret);
-    // Disconnect last: a tombstone cannot be undone, so a failed earlier step still leaves the login in place.
+    const keptKeys: string[] = [];
+    for (const secret of secrets) {
+      const result = await cleanupCredential(state, secret, provider.kind === 'cloud');
+      credentialCleanup[secret] = result;
+      if (result === 'deleted') irreversible = true;
+      if (result === 'kept') keptKeys.push(secret);
+    }
     let disconnected = false;
     if (provider.kind === 'subscription' && provider.connection) {
       const km = getSubscriptions(state);
       const r = await km.disconnect(provider.connection, actor, async () => 0);
       if (!r.ok) throw new ModelCatalogError(404, r.error, r.message);
+      irreversible = true;
       getSubscriptionWindows(state).close(r.connection.id, 'disconnect');
       getSubscriptionCaps(state).closeConnection(r.connection.id, 'disconnect');
       evictCachedSubscriptionView(state, r.connection.id);
@@ -453,12 +570,17 @@ export async function removeProvider(
       default: defaultModelOf(state) ?? null,
       disconnected,
       credentialCleanup,
+      ...(keptKeys.length ? { keyLeftInPlace: keptKeys, message: `The stored key ${keptKeys.join(', ')} was left in place.` } : {}),
     };
   } catch (err) {
-    state.modelStore.restore(catalogSnap);
-    restorePolicies(state, policySnap);
-    state.defaultModel = previousDefault;
-    syncModelCatalogFromStore(state);
+    if (!irreversible) {
+      state.modelStore.restore(catalogSnap);
+      restorePolicies(state, policySnap);
+      restoreHelpers(state, helperSnap);
+      restoreAgents(state, agentSnap);
+      state.defaultModel = previousDefault;
+      syncModelCatalogFromStore(state);
+    }
     throw err;
   }
 }
@@ -515,6 +637,8 @@ export async function handleModelProviderRoutes(state: FactoryState, req: http.I
     const providerId = decodeURIComponent(edit[1]);
     const catalogSnap = state.modelStore?.snapshot();
     const policySnap = snapshotPolicies(state);
+    const helperSnap = snapshotHelpers(state);
+    const agentSnap = snapshotAgents(state);
     const previousDefault = state.defaultModel;
     try {
       const added = Array.isArray(body.add) ? await addModelsToProvider(state, providerId, body.add as Array<{ name?: string; id?: string; price?: { inputPerMTok: number; outputPerMTok: number } }>, principal.actor) : { admitted: [] };
@@ -534,6 +658,8 @@ export async function handleModelProviderRoutes(state: FactoryState, req: http.I
     } catch (err) {
       if (catalogSnap && state.modelStore) state.modelStore.restore(catalogSnap);
       restorePolicies(state, policySnap);
+      restoreHelpers(state, helperSnap);
+      restoreAgents(state, agentSnap);
       state.defaultModel = previousDefault;
       syncModelCatalogFromStore(state);
       fail(res, err);
@@ -552,7 +678,7 @@ export async function handleModelProviderRoutes(state: FactoryState, req: http.I
     const removing = new Set([name]);
     json(res, 200, {
       model: name,
-      affectedAgents: affectedAgentsForModels(state, [name]),
+      affectedAgents: withReplacements(state, affectedAgentsForModels(state, [name]), removing),
       suppliesDefault: defaultModelOf(state) === name,
       replacements: offeredReplacements(state, removing),
       default: defaultModelOf(state) ?? null,

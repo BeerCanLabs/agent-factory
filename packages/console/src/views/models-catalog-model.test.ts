@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { StoredModel } from '../api/types.js';
-import { capabilityLabels, filterModels, nextSort, sortModels } from './models-catalog-model.js';
+import { capabilityLabels, capabilityText, filterModels, nextSort, sortModels } from './models-catalog-model.js';
 
 const row = ( partial: Partial<StoredModel> & Pick<StoredModel, 'name' | 'provider' | 'id'>): StoredModel => ({
   admittedAt: '2026-10-17T00:00:00.000Z',
@@ -20,6 +20,7 @@ describe('AI models sorting and capability filter', () => {
   it('shows unknown when the factory cannot tell', () => {
     assert.deepEqual(capabilityLabels(catalog[4]), ['unknown']);
     assert.deepEqual(capabilityLabels(catalog[0]), ['text', 'vision', 'reasoning', 'tools']);
+    assert.match(capabilityText(catalog[1]), /Makes images/);
   });
 
   it('sorts by provider across the full table and keeps a subscription beside the same provider', () => {

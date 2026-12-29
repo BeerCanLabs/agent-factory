@@ -561,6 +561,10 @@ export const factoryApi = {
     return request<ProviderPreview>(`/models/providers/${encodeURIComponent(id)}`);
   },
 
+  async getModelRetirePreview(name: string): Promise<{ model: string; affectedAgents: ProviderPreview['affectedAgents']; suppliesDefault: boolean; replacements: StoredModel[]; default: string | null }> {
+    return request(`/models/${encodeURIComponent(name)}/retire-preview`);
+  },
+
   async editModelProvider(
     id: string,
     body: { add?: Array<{ name: string; id: string; price?: { inputPerMTok: number; outputPerMTok: number } }>; remove?: string[]; replacements?: Record<string, string>; newDefault?: string },
@@ -571,7 +575,7 @@ export const factoryApi = {
   async removeModelProvider(
     id: string,
     body: { replacements: Record<string, string>; newDefault?: string },
-  ): Promise<{ ok: boolean; retired: string[]; affectedAgents: string[] }> {
+  ): Promise<{ ok: boolean; retired: string[]; affectedAgents: string[]; message?: string }> {
     return request(`/models/providers/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify(body) });
   },
 

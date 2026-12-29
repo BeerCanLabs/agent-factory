@@ -51,7 +51,10 @@ describe('capability profile (tokens, JSON, vision, kind)', () => {
     assert.deepEqual(catalogCapabilities('grok-imagine-image-2.0-grok-sub').capabilities, ['images']);
     assert.equal(catalogCapabilities('some-custom-model').known, false);
     assert.deepEqual(catalogCapabilities('some-custom-model').capabilities, []);
-    assert.deepEqual(catalogCapabilities('some-custom-model', { tools: true, vision: true }).capabilities, ['text', 'vision', 'tools']);
+    assert.deepEqual(catalogCapabilities('whisper-1').capabilities, ['audio']);
+    assert.deepEqual(catalogCapabilities('text-embedding-3-large').capabilities, []);
+    assert.equal(catalogCapabilities('text-embedding-3-large').known, true);
+    assert.deepEqual(catalogCapabilities('gpt-4o').capabilities, ['text', 'vision', 'reasoning', 'tools']);
     // Runtime serving is unchanged: an unrecognised id still gets the default chat profile.
     assert.equal(modelCapabilities('some-custom-model').kind, 'chat');
     assert.equal('tools' in modelCapabilities('gemini-3.1-pro-preview'), false);

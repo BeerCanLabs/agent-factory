@@ -572,6 +572,7 @@ resource "google_cloud_run_v2_service" "control_plane" {
     google_project_iam_member.cp_secret_write,
     google_project_iam_member.cp_secret_read,
     google_project_iam_member.cp_secret_grant,
+    google_project_iam_member.cp_secret_delete,
     google_project_iam_member.cp_setup_digest_reader,
     google_secret_manager_secret_iam_member.cp_egress_token,
     google_storage_bucket_iam_member.cp_state_admin,

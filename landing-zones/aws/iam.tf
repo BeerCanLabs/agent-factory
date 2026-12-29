@@ -247,6 +247,13 @@ resource "aws_iam_role_policy" "control_plane" {
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
         Resource = local.provider_secret_arns
       },
+      {
+        # Removing an API-key provider deletes that provider's stored key. DeleteSecret does not return the value (S1).
+        Sid      = "DeleteProviderKeys"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:DeleteSecret"]
+        Resource = local.provider_secret_arns
+      },
       # E4: explicit, so the broad PreFlightReadsCartridgeSecrets allow above cannot reach the reserved prefix.
       local.runtime_secret_statements.control_plane_deny,
       {

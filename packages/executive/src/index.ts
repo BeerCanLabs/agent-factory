@@ -80,7 +80,7 @@ export function isSubscriptionEntry(entry: { credentialMode?: string; connection
 export { extractJson, looksTruncatedJson } from './json.js';
 export type { JsonExtraction } from './json.js';
 export { applyMaxTokens, catalogCapabilities, CATALOG_CAPABILITY_NAMES, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT } from './capabilities.js';
-export type { CatalogCapability, CatalogCapabilityMetadata, CatalogCapabilityView } from './capabilities.js';
+export type { CatalogCapability, CatalogCapabilityView } from './capabilities.js';
 export { asText, toProviderContent, fromAnthropicMessages, openAiMessageContent } from './models.js';
 export type { ContentPart, MessageContent } from './models.js';
 export { detectCloudProviders, listBedrockModels, listVertexModels, resolveAwsRegion, bedrockAccess, cloudModelSuggestion, CloudListError } from './cloud-models.js';

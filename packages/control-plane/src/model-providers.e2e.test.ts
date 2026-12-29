@@ -211,20 +211,72 @@ describe('AI model providers and catalog capabilities', { concurrency: false }, 
     assert.equal(state.policies.get('ada').currentModel, 'gemini-3.1-pro-preview');
   });
 
-  it('puts the catalog and policies back when credential cleanup fails', async () => {
+  it('completes removal and says so when the stored key cannot be deleted', async () => {
     state.modelStore!.admit({ name: 'gemini-flash', provider: 'gemini', id: 'gemini-3.8-flash', vendorId: 'gemini', secret: 'GEMINI_API_KEY', price: { inputPerMTok: 0.75, outputPerMTok: 3.75 } });
     secrets.set('GEMINI_API_KEY', 'gemini-secret-value');
     const originalDelete = state.providers[0].delete!;
     state.providers[0].delete = async () => {
       throw new Error('vault unavailable');
     };
-    const before = state.modelStore!.getOffered('gemini-flash');
-    const failed = await call(port, '/api/v1/models/providers/vendor:gemini', 'DELETE', ADMIN, {
-      replacements: {},
+    const removed = await call(port, '/api/v1/models/providers/vendor:gemini', 'DELETE', ADMIN, {
+      replacements: { ada: 'claude-haiku-5-5' },
+      newDefault: state.modelStore!.getDefault() === 'gemini-flash' || state.modelStore!.getDefault() === 'gemini-3.1-pro-preview' ? 'claude-haiku-5-5' : undefined,
     });
-    assert.notEqual(failed.status, 200);
-    assert.ok(state.modelStore!.getOffered('gemini-flash') || before);
-    assert.equal(state.modelStore!.getOffered('gemini-flash')?.name, 'gemini-flash');
+    assert.equal(removed.status, 200);
+    assert.equal(state.modelStore!.getOffered('gemini-flash'), undefined);
+    assert.equal(secrets.has('GEMINI_API_KEY'), true);
+    assert.match(String(removed.body.message ?? ''), /left in place/);
     state.providers[0].delete = originalDelete;
+  });
+
+  it('offers a sibling model when one model is taken out, and groups Bedrock apart from the Anthropic API key', async () => {
+    state.modelStore!.admit({ name: 'gemini-3.1-pro-preview', provider: 'gemini', id: 'gemini-3.1-pro-preview', vendorId: 'gemini', secret: 'GEMINI_API_KEY', price: { inputPerMTok: 2, outputPerMTok: 12 } });
+    state.modelStore!.admit({ name: 'gemini-3-pro-image', provider: 'gemini', id: 'gemini-3-pro-image', vendorId: 'gemini', secret: 'GEMINI_API_KEY', price: { inputPerMTok: 2, outputPerMTok: 120 } });
+    state.modelStore!.admit({ name: 'claude-on-bedrock', provider: 'bedrock-converse', id: 'us.anthropic.claude-sonnet-4-6', vendorId: 'anthropic', region: 'us-east-1' });
+    const preview = await call(port, '/api/v1/models/gemini-3.1-pro-preview/retire-preview', 'GET', ADMIN);
+    assert.equal(preview.status, 200);
+    assert.ok(preview.body.replacements.some((m: { name: string }) => m.name === 'gemini-3-pro-image'));
+    const providers = await call(port, '/api/v1/models/providers', 'GET', VIEWER);
+    const ids = providers.body.providers.map((p: { id: string }) => p.id);
+    assert.ok(ids.includes('cloud:bedrock-converse'));
+    assert.ok(ids.includes('vendor:anthropic'));
+  });
+
+  it('reassigns secondary and work models, and a helper approved model', async () => {
+    state.modelStore!.admit({ name: 'gemini-3.1-pro-preview', provider: 'gemini', id: 'gemini-3.1-pro-preview', vendorId: 'gemini', secret: 'GEMINI_API_KEY' });
+    state.policies.set('ada', { routes: ['models'], models: ['gemini-3.1-pro-preview', 'claude-haiku-5-5'], currentModel: 'claude-haiku-5-5', primaryModel: 'claude-haiku-5-5', secondaryModel: 'gemini-3.1-pro-preview', modelsByWork: { helper: 'gemini-3.1-pro-preview' } });
+    state.subagents = new Map([['juror', { id: 'juror', prompt: 'judge', kind: 'subagent', registeredBy: 'admin', registeredAt: '2026-12-29T00:00:00.000Z', approvedModels: ['gemini-3.1-pro-preview'] } as never]]);
+    const moved = await call(port, '/api/v1/models/providers/vendor:gemini/models', 'POST', ADMIN, {
+      remove: ['gemini-3.1-pro-preview'],
+      replacements: { ada: 'claude-haiku-5-5', juror: 'claude-haiku-5-5' },
+    });
+    assert.equal(moved.status, 200);
+    assert.equal(state.policies.get('ada').secondaryModel, undefined, 'secondary drops only when it would duplicate the primary');
+    assert.equal(state.policies.get('ada').modelsByWork?.helper, 'claude-haiku-5-5');
+    assert.deepEqual(state.subagents!.get('juror')?.approvedModels, ['claude-haiku-5-5']);
+  });
+
+  it('remove_model_provider over MCP keeps replacements and newDefault from the DELETE body', async () => {
+    state.modelStore!.admit({ name: 'gemini-3.1-pro-preview', provider: 'gemini', id: 'gemini-3.1-pro-preview', vendorId: 'gemini', secret: 'GEMINI_API_KEY' });
+    state.modelStore!.setDefault('gemini-3.1-pro-preview');
+    state.defaultModel = 'gemini-3.1-pro-preview';
+    state.policies.set('ada', { routes: ['models'], models: ['gemini-3.1-pro-preview'], currentModel: 'gemini-3.1-pro-preview', primaryModel: 'gemini-3.1-pro-preview' });
+    const refused = await call(port, '/api/v1/models/providers/vendor:gemini', 'DELETE', ADMIN, { replacements: {} });
+    assert.equal(refused.status, 409);
+    const mcp = await fetch(`http://127.0.0.1:${port}/mcp/x/models`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'remove_model_provider', arguments: { provider: 'vendor:gemini', replacements: { ada: 'claude-haiku-5-5' }, newDefault: 'claude-haiku-5-5', confirm: 'vendor:gemini' } },
+      }),
+    });
+    const body = await mcp.json() as { result?: { isError?: boolean; structuredContent?: { ok?: boolean } } };
+    assert.equal(body.result?.isError, undefined);
+    assert.equal(state.modelStore!.getOffered('gemini-3.1-pro-preview'), undefined);
+    assert.equal(state.policies.get('ada').currentModel, 'claude-haiku-5-5');
+    assert.equal(state.modelStore!.getDefault(), 'claude-haiku-5-5');
   });
 });

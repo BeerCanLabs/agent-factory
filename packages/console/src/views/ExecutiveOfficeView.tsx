@@ -65,6 +65,8 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   const [replacements, setReplacements] = useState<Record<string, string>>({});
   const [newDefault, setNewDefault] = useState('');
   const [takingOut, setTakingOut] = useState<string | null>(null);
+  const [takeOutPreview, setTakeOutPreview] = useState<ProviderPreview | null>(null);
+  const [actionMenu, setActionMenu] = useState<string | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
   const [retiringModel, setRetiringModel] = useState<string | null>(null);
   const [settingDefault, setSettingDefault] = useState<string | null>(null);
@@ -248,6 +250,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
     setEditingProvider(null);
     setRemovingProvider(null);
     setTakingOut(null);
+    setTakeOutPreview(null);
     setReplacements({});
     setNewDefault('');
   };
@@ -432,34 +435,34 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500">
                 <tr>
-                  <th className="p-3" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" onClick={() => clickSort('name')} className="font-semibold" data-testid="sort-name">
+                  <th className="px-3 py-2" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('name')} className="font-semibold" data-testid="sort-name" title="Sort by model name">
                       Model name{sortMark(sortKey === 'name', sortDir)}
                     </button>
                   </th>
-                  <th className="p-3" aria-sort={sortKey === 'provider' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" onClick={() => clickSort('provider')} className="font-semibold" data-testid="sort-provider">
+                  <th className="px-3 py-2" aria-sort={sortKey === 'provider' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('provider')} className="font-semibold" data-testid="sort-provider" title="Sort by provider">
                       Provider{sortMark(sortKey === 'provider', sortDir)}
                     </button>
                   </th>
-                  <th className="p-3" aria-sort={sortKey === 'capabilities' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" onClick={() => clickSort('capabilities')} className="font-semibold" data-testid="sort-capabilities">
+                  <th className="px-3 py-2" aria-sort={sortKey === 'capabilities' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('capabilities')} className="font-semibold" data-testid="sort-capabilities" title="Sort by capabilities">
                       Capabilities{sortMark(sortKey === 'capabilities', sortDir)}
                     </button>
                   </th>
-                  <th className="p-3">Provider's model name</th>
-                  <th className="p-3 text-right" aria-sort={sortKey === 'price' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" onClick={() => clickSort('price')} className="font-semibold" data-testid="sort-price">
+                  <th className="px-3 py-2">Provider's model name</th>
+                  <th className="px-3 py-2 text-right" aria-sort={sortKey === 'price' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('price')} className="font-semibold" data-testid="sort-price" title="Sort by price">
                       Price per million tokens (a token is about three quarters of a word){sortMark(sortKey === 'price', sortDir)}
                     </button>
                   </th>
-                  <th className="p-3 text-right">Actions</th>
+                  <th className="px-3 py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {filteredOffered.map((model) => (
                   <tr key={model.name} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                    <td className="p-3">
+                    <td className="px-3 py-1.5">
                       <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
                         <span>{model.name}</span>
                         {model.name === catalog?.default && (
@@ -505,18 +508,18 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                       )}
                       <div className="text-[10px] text-slate-400">Added {model.admittedAt ? new Date(model.admittedAt).toLocaleDateString() : 'when the factory was set up'}</div>
                     </td>
-                    <td className="p-3">
+                    <td className="px-3 py-1.5">
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                         {model.vendorId ?? model.provider}
                       </span>
                     </td>
-                    <td className="p-3 text-slate-600 dark:text-slate-400" data-testid={`capabilities-${model.name}`}>
+                    <td className="px-3 py-1.5 text-slate-600 dark:text-slate-400" data-testid={`capabilities-${model.name}`}>
                       {capabilityText(model)}
                     </td>
-                    <td className="p-3 font-mono text-slate-600 dark:text-slate-400 text-[11px]">
+                    <td className="px-3 py-1.5 font-mono text-slate-600 dark:text-slate-400 text-[11px]">
                       {model.id}
                     </td>
-                    <td className="p-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                    <td className="px-3 py-1.5 text-right font-mono text-slate-700 dark:text-slate-300">
                       {model.price ? (
                         <>
                           <div>${model.price.inputPerMTok.toFixed(2)} in</div>
@@ -526,33 +529,37 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                         <span className="text-slate-400 italic">Unpriced</span>
                       )}
                     </td>
-                    <td className="p-3 text-right space-x-2">
-                      {manages && model.name !== catalog?.default && !isPersonalByomModel(model) && !model.restricted && (
-                        <button
-                          onClick={() => void handleSetDefault(model.name)}
-                          disabled={settingDefault === model.name}
-                          className="px-2.5 py-1 text-[11px] font-medium text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded transition-colors"
-                        >
-                          {settingDefault === model.name ? 'Setting...' : 'Set as Default'}
-                        </button>
-                      )}
-                      {manages && !isPersonalByomModel(model) && (model.restricted || model.name !== catalog?.default) && (
-                        <button
-                          onClick={() => void handleRestrict(model, !model.restricted)}
-                          disabled={restricting === model.name}
-                          className="px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded transition-colors"
-                        >
-                          {restricting === model.name ? 'Saving...' : model.restricted ? 'Open to every agent' : 'Keep for approved agents'}
-                        </button>
-                      )}
+                    <td className="px-3 py-1.5 text-right relative">
                       {(manages || (ownsPlans && isPersonalByomModel(model))) && (
-                        <button
-                          onClick={() => void handleRetire(model)}
-                          disabled={retiringModel === model.name}
-                          className="px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition-colors"
-                        >
-                          {retiringModel === model.name ? 'Retiring...' : 'Retire'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded"
+                            aria-haspopup="menu"
+                            aria-expanded={actionMenu === model.name}
+                            data-testid={`actions-${model.name}`}
+                            onClick={() => setActionMenu((cur) => (cur === model.name ? null : model.name))}
+                          >
+                            Actions
+                          </button>
+                          {actionMenu === model.name && (
+                            <div role="menu" className="absolute right-2 z-20 mt-1 w-48 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 text-left">
+                              {manages && model.name !== catalog?.default && !isPersonalByomModel(model) && !model.restricted && (
+                                <button type="button" role="menuitem" className="block w-full px-3 py-1 text-[11px] text-purple-600" onClick={() => { setActionMenu(null); void handleSetDefault(model.name); }}>
+                                  {settingDefault === model.name ? 'Setting...' : 'Set as Default'}
+                                </button>
+                              )}
+                              {manages && !isPersonalByomModel(model) && (model.restricted || model.name !== catalog?.default) && (
+                                <button type="button" role="menuitem" className="block w-full px-3 py-1 text-[11px] text-amber-700" onClick={() => { setActionMenu(null); void handleRestrict(model, !model.restricted); }}>
+                                  {restricting === model.name ? 'Saving...' : model.restricted ? 'Open to every agent' : 'Keep for approved agents'}
+                                </button>
+                              )}
+                              <button type="button" role="menuitem" className="block w-full px-3 py-1 text-[11px] text-rose-600" onClick={() => { setActionMenu(null); void handleRetire(model); }}>
+                                {retiringModel === model.name ? 'Retiring...' : 'Retire'}
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </td>
                   </tr>
@@ -629,7 +636,22 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                   {editingProvider.models.map((m) => (
                     <div key={m.name} className="flex items-center justify-between py-1">
                       <span>{m.name}</span>
-                      <button type="button" className="text-rose-600" onClick={() => { setTakingOut(m.name); setReplacements({}); setNewDefault(''); }}>
+                      <button type="button" className="text-rose-600" onClick={() => {
+                        setTakingOut(m.name);
+                        setReplacements({});
+                        setNewDefault('');
+                        void factoryApi.getModelRetirePreview(m.name).then((preview) => {
+                          setTakeOutPreview({
+                            provider: editingProvider.provider,
+                            models: editingProvider.models,
+                            offered: editingProvider.offered,
+                            affectedAgents: preview.affectedAgents,
+                            suppliesDefault: preview.suppliesDefault,
+                            replacements: preview.replacements,
+                            default: preview.default,
+                          });
+                        }).catch((e: unknown) => setError(failed('see who uses the model', e)));
+                      }}>
                         Take out
                       </button>
                     </div>
@@ -668,30 +690,30 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                     ))
                   )}
                 </div>
-                {takingOut && (
+                {takingOut && takeOutPreview && (
                   <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-2" data-testid="take-out-confirm">
                     <p>Taking out {takingOut}. Pick a replacement for each agent that uses it.</p>
-                    {editingProvider.affectedAgents.filter((a) => a.models.includes(takingOut)).map((a) => (
+                    {takeOutPreview.affectedAgents.map((a) => (
                       <label key={a.agentId} className="flex items-center justify-between gap-2">
-                        <span>{a.agentId}</span>
+                        <span>{a.agentId}{a.helper ? ' (helper)' : ''}</span>
                         <select
                           value={replacements[a.agentId] ?? ''}
                           onChange={(e) => setReplacements((cur) => ({ ...cur, [a.agentId]: e.target.value }))}
                           className="border rounded px-2 py-1 bg-slate-50 dark:bg-slate-950"
                         >
                           <option value="">Pick a model</option>
-                          {editingProvider.replacements.filter((m) => m.name !== takingOut).map((m) => (
-                            <option key={m.name} value={m.name}>{m.name}</option>
+                          {(a.replacements ?? takeOutPreview.replacements.map((m) => m.name)).map((name) => (
+                            <option key={name} value={name}>{name}</option>
                           ))}
                         </select>
                       </label>
                     ))}
-                    {editingProvider.default === takingOut && (
+                    {takeOutPreview.default === takingOut && (
                       <label className="flex items-center justify-between gap-2">
                         <span>New default model</span>
                         <select value={newDefault} onChange={(e) => setNewDefault(e.target.value)} className="border rounded px-2 py-1 bg-slate-50 dark:bg-slate-950">
                           <option value="">Pick a default</option>
-                          {editingProvider.replacements.filter((m) => m.name !== takingOut).map((m) => (
+                          {takeOutPreview.replacements.map((m) => (
                             <option key={m.name} value={m.name}>{m.name}</option>
                           ))}
                         </select>
@@ -701,7 +723,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                       <button type="button" onClick={() => setTakingOut(null)}>Cancel</button>
                       <button
                         type="button"
-                        disabled={!replacementReady(editingProvider, takingOut) || providerBusy}
+                        disabled={!takeOutPreview || !replacementReady(takeOutPreview) || providerBusy}
                         className="px-3 py-1 bg-rose-600 text-white rounded disabled:opacity-50"
                         onClick={() => {
                           setProviderBusy(true);
@@ -739,15 +761,15 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                     <p>These agents use them. Pick a replacement for each so none is left without a working model.</p>
                     {removingProvider.affectedAgents.map((a) => (
                       <label key={a.agentId} className="flex items-center justify-between gap-2">
-                        <span>{a.agentId} ({a.models.join(', ')})</span>
+                        <span>{a.agentId}{a.helper ? ' (helper)' : ''} ({a.models.join(', ')})</span>
                         <select
                           value={replacements[a.agentId] ?? ''}
                           onChange={(e) => setReplacements((cur) => ({ ...cur, [a.agentId]: e.target.value }))}
                           className="border rounded px-2 py-1 bg-slate-50 dark:bg-slate-950"
                         >
                           <option value="">Pick a model</option>
-                          {removingProvider.replacements.map((m) => (
-                            <option key={m.name} value={m.name}>{m.name}</option>
+                          {(a.replacements ?? removingProvider.replacements.map((m) => m.name)).map((name) => (
+                            <option key={name} value={name}>{name}</option>
                           ))}
                         </select>
                       </label>
@@ -779,8 +801,8 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                           replacements,
                           ...(newDefault ? { newDefault } : {}),
                         })
-                        .then(() => {
-                          setSuccessMsg(`Removed ${removingProvider.provider.name}.`);
+                        .then((out: { message?: string }) => {
+                          setSuccessMsg(out.message ? `Removed ${removingProvider.provider.name}. ${out.message}` : `Removed ${removingProvider.provider.name}.`);
                           closeProviderDialogs();
                           void loadCatalog();
                         })

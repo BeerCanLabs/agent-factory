@@ -63,6 +63,7 @@ function stubApi() {
     cat: api.getDynamicModelCatalog,
     providers: api.listModelProviders,
     preview: api.getModelProvider,
+    retire: api.getModelRetirePreview,
     spend: api.getSubscriptionSpend,
   };
   api.getDynamicModelCatalog = async () => catalog;
@@ -73,6 +74,13 @@ function stubApi() {
     ],
   });
   api.getModelProvider = async () => preview;
+  api.getModelRetirePreview = async (name: string) => ({
+    model: name,
+    affectedAgents: preview.affectedAgents.filter((a) => a.models.includes(name)).map((a) => ({ ...a, replacements: ['gemini-3-pro-image', 'grok-imagine-image-2.0-grok-sub'] })),
+    suppliesDefault: preview.default === name,
+    replacements: catalog.models.filter((m) => m.name !== name),
+    default: preview.default,
+  });
   api.getSubscriptionSpend = async () => {
     throw new Error('not used here');
   };
@@ -80,6 +88,7 @@ function stubApi() {
     api.getDynamicModelCatalog = saved.cat;
     api.listModelProviders = saved.providers;
     api.getModelProvider = saved.preview;
+    api.getModelRetirePreview = saved.retire;
     api.getSubscriptionSpend = saved.spend;
   };
 }
@@ -128,7 +137,7 @@ describe('AI models sorting, filter and providers', () => {
     const dom = installDom();
     try {
       await mount(as(admin, <ExecutiveOfficeView openWhenEmpty={false} />), () => /gemini-3.1-pro-preview/.test(document.body.innerHTML));
-      assert.match(document.body.innerHTML, /text, vision, reasoning, tools/);
+      assert.match(document.body.innerHTML, /Writes text, Reads images, Reasons, Uses tools/);
       assert.match(document.body.innerHTML, />unknown</);
       await act(async () => {
         document.querySelector<HTMLButtonElement>('[data-testid="sort-provider"]')!.click();

@@ -834,7 +834,7 @@ export interface ProviderPreview {
   provider: ConnectedProvider;
   models: StoredModel[];
   offered: Array<StagedModel & { capabilities?: { known: boolean; capabilities: string[] } }>;
-  affectedAgents: Array<{ agentId: string; models: string[] }>;
+  affectedAgents: Array<{ agentId: string; models: string[]; replacements?: string[]; helper?: boolean }>;
   suppliesDefault: boolean;
   replacements: StoredModel[];
   default: string | null;

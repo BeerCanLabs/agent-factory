@@ -80,6 +80,13 @@ resource "google_project_iam_custom_role" "secret_grant" {
   permissions = ["secretmanager.secrets.getIamPolicy", "secretmanager.secrets.setIamPolicy"]
 }
 
+# Delete is separate from write, and it does not include versions.access, so the control plane still cannot read a provider key (S1).
+resource "google_project_iam_custom_role" "secret_delete" {
+  role_id     = replace("${local.name}_secret_delete", "-", "_")
+  title       = "Factory provider key delete"
+  permissions = ["secretmanager.secrets.delete"]
+}
+
 # Create and list are checked on the project, so a condition on a secret's name cannot apply to them.
 resource "google_project_iam_member" "cp_secret_create" {
   project = var.project_id
@@ -117,6 +124,17 @@ resource "google_project_iam_member" "cp_secret_grant" {
     title       = "agent-secrets-only"
     description = "Grant an agent its own secrets, never a platform secret or a key the egress holds (S1)"
     expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !(resource.name.endsWith('_API_KEY') || resource.name.endsWith('_API_TOKEN') || resource.name.endsWith('_GITHUB_TOKEN') || resource.name.endsWith('_DISCORD_BOT_TOKEN') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}FACTORY_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}GATEKEEPER_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}WEBHOOK_SIGNING_') || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE'))"
+  }
+}
+
+resource "google_project_iam_member" "cp_secret_delete" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.secret_delete.id
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+  condition {
+    title       = "provider-api-keys-only"
+    description = "Delete a provider API key this factory stored, never a platform secret or another kind of key (S1)"
+    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && resource.name.extract('/secrets/{name}').endsWith('_API_KEY')"
   }
 }
 
