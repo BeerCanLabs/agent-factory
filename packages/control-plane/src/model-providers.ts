@@ -1,5 +1,5 @@
 /**
- * Connected model providers: list, edit a provider's models, and remove a provider (#852, GAP-561).
+ * Connected model providers: list, edit a provider's models, and remove a provider (#852, GAP-563).
  *
  * Existing DELETE /api/v1/models/:model and DELETE /api/v1/subscriptions/:id keep today's behaviour.
  * These routes are admin-only (`models.manage`). Removal asks for a replacement model for every affected
@@ -419,6 +419,9 @@ export async function removeProvider(
     }
     const retired = await retireNamedModels(state, removing, actor);
     if (provider.vendorId) state.modelStore.clearStagedForVendor(provider.vendorId);
+    const credentialCleanup: Record<string, string> = {};
+    for (const secret of secrets) credentialCleanup[secret] = await cleanupCredential(state, secret);
+    // Disconnect last: a tombstone cannot be undone, so a failed earlier step still leaves the login in place.
     let disconnected = false;
     if (provider.kind === 'subscription' && provider.connection) {
       const km = getSubscriptions(state);
@@ -429,8 +432,6 @@ export async function removeProvider(
       evictCachedSubscriptionView(state, r.connection.id);
       disconnected = true;
     }
-    const credentialCleanup: Record<string, string> = {};
-    for (const secret of secrets) credentialCleanup[secret] = await cleanupCredential(state, secret);
     syncModelCatalogFromStore(state);
     state.ledger.append({
       timestamp: new Date().toISOString(),
@@ -512,6 +513,9 @@ export async function handleModelProviderRoutes(state: FactoryState, req: http.I
     if (!principal) return true;
     const body = await readJson(req);
     const providerId = decodeURIComponent(edit[1]);
+    const catalogSnap = state.modelStore?.snapshot();
+    const policySnap = snapshotPolicies(state);
+    const previousDefault = state.defaultModel;
     try {
       const added = Array.isArray(body.add) ? await addModelsToProvider(state, providerId, body.add as Array<{ name?: string; id?: string; price?: { inputPerMTok: number; outputPerMTok: number } }>, principal.actor) : { admitted: [] };
       let removed: Awaited<ReturnType<typeof removeModelsFromProvider>> | undefined;
@@ -528,6 +532,10 @@ export async function handleModelProviderRoutes(state: FactoryState, req: http.I
       }
       json(res, 200, { ok: true, admitted: added.admitted, ...(removed ? { retired: removed.retired, affectedAgents: removed.affectedAgents, default: removed.default } : {}) });
     } catch (err) {
+      if (catalogSnap && state.modelStore) state.modelStore.restore(catalogSnap);
+      restorePolicies(state, policySnap);
+      state.defaultModel = previousDefault;
+      syncModelCatalogFromStore(state);
       fail(res, err);
     }
     return true;

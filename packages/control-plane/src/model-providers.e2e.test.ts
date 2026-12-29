@@ -195,6 +195,22 @@ describe('AI model providers and catalog capabilities', { concurrency: false }, 
     assert.ok((state.policies.get('ada').models ?? []).length > 0);
   });
 
+  it('puts added models back when a later take-out in the same edit fails', async () => {
+    state.modelStore!.admit({ name: 'gemini-3.1-pro-preview', provider: 'gemini', id: 'gemini-3.1-pro-preview', vendorId: 'gemini', secret: 'GEMINI_API_KEY', price: { inputPerMTok: 2, outputPerMTok: 12 } });
+    state.modelStore!.setDefault('gemini-3.1-pro-preview');
+    state.defaultModel = 'gemini-3.1-pro-preview';
+    state.policies.set('ada', { routes: ['models'], models: ['gemini-3.1-pro-preview'], currentModel: 'gemini-3.1-pro-preview', primaryModel: 'gemini-3.1-pro-preview' });
+    const failed = await call(port, '/api/v1/models/providers/vendor:gemini/models', 'POST', ADMIN, {
+      add: [{ name: 'gemini-3.8-flash', id: 'gemini-3.8-flash', price: { inputPerMTok: 0.75, outputPerMTok: 3.75 } }],
+      remove: ['gemini-3.1-pro-preview'],
+      replacements: {},
+    });
+    assert.equal(failed.status, 409);
+    assert.equal(state.modelStore!.getOffered('gemini-3.8-flash'), undefined);
+    assert.ok(state.modelStore!.getOffered('gemini-3.1-pro-preview'));
+    assert.equal(state.policies.get('ada').currentModel, 'gemini-3.1-pro-preview');
+  });
+
   it('puts the catalog and policies back when credential cleanup fails', async () => {
     state.modelStore!.admit({ name: 'gemini-flash', provider: 'gemini', id: 'gemini-3.8-flash', vendorId: 'gemini', secret: 'GEMINI_API_KEY', price: { inputPerMTok: 0.75, outputPerMTok: 3.75 } });
     secrets.set('GEMINI_API_KEY', 'gemini-secret-value');
