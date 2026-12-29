@@ -121,14 +121,148 @@ export function adopterCounts(adopters: readonly SkillAdopter[] | undefined): { 
 
 /** Versions whose checks passed and that wait for an admin. */
 export const queueCount = (skills: readonly Pick<SkillSummary, 'versions'>[]): number =>
-  skills.reduce((n, s) => n + s.versions.filter((v) => v.status === 'pending' && v.tests === 'passed').length, 0);
+  skills.reduce((n, s) => n + (s.versions ?? []).filter((v) => v.status === 'pending' && v.tests === 'passed').length, 0);
 
 export const adoptionRequestCount = (skills: readonly Pick<SkillSummary, 'adopters'>[]): number =>
   skills.reduce((n, s) => n + (s.adopters ?? []).filter((a) => a.state === 'requested').length, 0);
 
-/** The skills open when the screen first loads: the ones with work waiting. */
-export const openByDefault = (skills: readonly (Pick<SkillSummary, 'id' | 'versions' | 'adopters'>)[]): string[] =>
-  skills.filter((s) => s.versions.some((v) => v.status === 'pending') || (s.adopters ?? []).some((a) => a.state === 'requested')).map((s) => s.id);
+/** Catalog skills start closed, including those with pending work. Decisions live on Needs review. */
+export const openByDefault = (_skills: readonly (Pick<SkillSummary, 'id' | 'versions' | 'adopters'>)[]): string[] => [];
+
+export type SkillReviewKind = 'version' | 'adoption';
+export type SkillReviewFilter = 'all' | 'versions' | 'adoptions';
+
+export interface SkillReviewItem {
+  id: string;
+  kind: SkillReviewKind;
+  skillId: string;
+  skillName: string;
+  version: string;
+  agentId?: string;
+  registeredBy?: string;
+  requestedBy?: string;
+  tests?: SkillVersion['tests'];
+  requires?: SkillSummary['requires'];
+  actions?: SkillAction[];
+  skill: SkillSummary;
+  description: string;
+  versionRecord?: SkillVersion;
+  adopter?: SkillAdopter;
+  /** True once `GET /skills/:id/versions/:version` has filled the pending version's manifest. */
+  recordLoaded?: boolean;
+}
+
+/** List versions have no id. The approve and reject routes need the parent skill id. */
+export function versionRecordFromList(skillId: string, version: SkillVersion): SkillVersion {
+  return { ...version, id: version.id || skillId };
+}
+
+/** Fill a review item from the full version record. Requirements come from that version, never the latest approved one. */
+export function applyVersionRecord(item: SkillReviewItem, record: SkillVersion | null | undefined): SkillReviewItem {
+  if (!record) return { ...item, requires: undefined, actions: undefined, recordLoaded: false };
+  const versionRecord = versionRecordFromList(item.skillId, record);
+  return {
+    ...item,
+    requires: record.manifest?.requires,
+    actions: record.manifest?.actions,
+    versionRecord: item.kind === 'version' ? versionRecord : item.versionRecord,
+    recordLoaded: Boolean(record.manifest),
+  };
+}
+
+/** Pending versions whose checks passed, and adoption requests, from the existing skill list. */
+export function skillReviewItems(skills: readonly SkillSummary[] | null | undefined): SkillReviewItem[] {
+  const items: SkillReviewItem[] = [];
+  if (!Array.isArray(skills)) return items;
+  for (const skill of skills) {
+    if (!skill || skill.retired) continue;
+    for (const version of skill.versions ?? []) {
+      if (!version || version.status !== 'pending' || version.tests !== 'passed' || version.retired) continue;
+      items.push({
+        id: `version:${skill.id}@${version.version}`,
+        kind: 'version',
+        skillId: skill.id,
+        skillName: skill.name,
+        version: version.version,
+        registeredBy: version.registeredBy,
+        tests: version.tests,
+        requires: version.manifest?.requires,
+        actions: version.manifest?.actions,
+        skill,
+        description: skill.description,
+        versionRecord: versionRecordFromList(skill.id, version),
+        recordLoaded: Boolean(version.manifest),
+      });
+    }
+    for (const adopter of skill.adopters ?? []) {
+      if (!adopter || adopter.state !== 'requested') continue;
+      items.push({
+        id: `adoption:${adopter.agentId}:${skill.id}`,
+        kind: 'adoption',
+        skillId: skill.id,
+        skillName: skill.name,
+        version: adopter.version,
+        agentId: adopter.agentId,
+        requestedBy: adopter.requestedBy,
+        skill,
+        description: skill.description,
+        adopter,
+        recordLoaded: false,
+      });
+    }
+  }
+  return items;
+}
+
+export function filterSkillReview(items: readonly SkillReviewItem[], filter: SkillReviewFilter): SkillReviewItem[] {
+  if (filter === 'versions') return items.filter((i) => i.kind === 'version');
+  if (filter === 'adoptions') return items.filter((i) => i.kind === 'adoption');
+  return [...items];
+}
+
+export function skillReviewCount(skills: readonly SkillSummary[] | null | undefined): number {
+  try {
+    return skillReviewItems(Array.isArray(skills) ? skills : []).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** After a decision, pick the next remaining request, or the previous one if this was last. */
+export function nextSkillReviewId(items: readonly SkillReviewItem[], decidedId: string): string | null {
+  const i = items.findIndex((item) => item.id === decidedId);
+  const left = items.filter((item) => item.id !== decidedId);
+  if (!left.length) return null;
+  if (i < 0) return left[0].id;
+  return (left[i] ?? left[i - 1] ?? left[0]).id;
+}
+
+export function requiresSummary(requires: SkillSummary['requires'] | undefined): string {
+  if (!requires) return 'No requirements listed.';
+  const parts = [
+    ...(requires.connections ?? []).map((c) => `${c.provider} connection`),
+    ...(requires.routes ?? []).map((r) => `${r} route`),
+    ...(requires.credentials ?? []).map((c) => `${c.name} credential`),
+    ...(requires.models ?? []).map((m) => `${m} model`),
+  ];
+  if (!parts.length) return 'Needs no extra connections, routes, credentials or models.';
+  if (parts.length === 1) return `Needs a ${parts[0]}.`;
+  return `Needs ${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}.`;
+}
+
+export function actionsSummary(actions: readonly SkillAction[] | undefined): string {
+  const list = actions ?? [];
+  const held = list.filter((a) => a.hold);
+  const total = list.length;
+  if (!total) return 'No actions listed.';
+  const count = `${total} action${total === 1 ? '' : 's'}`;
+  if (held.length === 0) return `${count}, none wait for a person.`;
+  if (held.length <= 2) {
+    const names = held.map((a) => a.id).join(' and ');
+    return `${count}; ${names} wait${held.length === 1 ? 's' : ''} for a person.`;
+  }
+  return `${count}, ${held.length} wait for a person.`;
+}
 
 // ---- Retiring a skill (SK6) --------------------------------------------------------------------------------------
 

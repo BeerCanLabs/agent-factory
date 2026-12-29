@@ -7,14 +7,13 @@ import { ErrorBanner } from '../components/ErrorBanner.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { RegisterForm } from './skills/RegisterForm.js';
 import { SkillCard } from './skills/SkillCard.js';
+import { SkillReviewQueue } from './skills/SkillReviewQueue.js';
 import { AdoptionDialog, DecisionDialog, RetireDialog, type AdoptionAction, type Decision } from './skills/dialogs.js';
 import {
-  adoptionRequestCount,
   filterSkills,
   key,
-  openByDefault,
-  queueCount,
   shortSha,
+  skillReviewCount,
   visibilityCounts,
   type VisibilityFilter,
 } from './skills/skills-model.js';
@@ -50,6 +49,7 @@ export const SkillsView: React.FC = () => {
   const [retiring, setRetiring] = useState<SkillSummary | null>(null);
   const [filter, setFilter] = useState<VisibilityFilter>('all');
   const [query, setQuery] = useState('');
+  const [pageTab, setPageTab] = useState<'review' | 'catalog' | null>(null);
   const [registering, setRegistering] = useState(false);
   const [building, setBuilding] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -74,12 +74,10 @@ export const SkillsView: React.FC = () => {
       const list = await factoryApi.listSkills();
       setSkills(list);
       setError(null);
-      let open = expandedRef.current;
+      const open = expandedRef.current;
       if (firstLoad.current) {
-        // Open the approval queue: skills with a version waiting on a decision.
+        // Catalog skills start closed. Pending work is reviewed on Needs review.
         firstLoad.current = false;
-        open = new Set(openByDefault(list));
-        setExpanded(open);
       }
       await Promise.all([...open].filter((id) => list.some((s) => s.id === id)).map(loadDetail));
     } catch (err) {
@@ -205,14 +203,15 @@ export const SkillsView: React.FC = () => {
     load().then(() => loadDetail(v.id));
   };
 
-  const queue = queueCount(skills ?? []);
-  const requests = adoptionRequestCount(skills ?? []);
+  const reviewCount = skillReviewCount(skills ?? []);
   const counts = visibilityCounts(skills ?? []);
   const shown = filterSkills(skills ?? [], filter, query);
+  const canReview = canDecideSkills || canDecideAdoptions;
+  const tab = pageTab ?? (canReview && reviewCount > 0 ? 'review' : 'catalog');
 
   return (
     <div className="space-y-6">
-      <div className={`${card} p-4 flex flex-col md:flex-row md:items-center justify-between gap-4`}>
+      <div className={`${card} p-3 flex flex-col md:flex-row md:items-center justify-between gap-3`}>
         <div className="flex items-center space-x-3">
           <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/40 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
             <Puzzle className="w-5 h-5" />
@@ -220,13 +219,14 @@ export const SkillsView: React.FC = () => {
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">{screenTitle('skills')}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tools agents adopt through the factory. A public skill can be given to any agent; a private one belongs to a single agent. Each version is pinned to a commit, checked by the factory, and approved by an admin.
+              Tools agents adopt through the factory. Each version is checked, then approved by an admin.
             </p>
           </div>
         </div>
         <div className="flex items-center gap-3 text-xs">
-          {queue > 0 && <span className="font-semibold text-amber-700 dark:text-amber-400">{queue} awaiting approval</span>}
-          {requests > 0 && <span className="font-semibold text-amber-700 dark:text-amber-400">{requests} adoption request{requests === 1 ? '' : 's'}</span>}
+          {canReview && reviewCount > 0 && (
+            <span className="font-semibold text-amber-700 dark:text-amber-400">{reviewCount} waiting</span>
+          )}
           <button
             className={btnQuiet}
             onClick={() => {
@@ -262,7 +262,38 @@ export const SkillsView: React.FC = () => {
       {registering && <RegisterForm onRegistered={onRegistered} onClose={() => setRegistering(false)} />}
       {building && <BuildSkillSession onClose={() => setBuilding(false)} />}
 
-      {skills && skills.length > 0 && (
+      {canReview && (
+        <div role="tablist" aria-label="Skills" className="flex gap-1 border-b border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'review'}
+            onClick={() => setPageTab('review')}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px ${
+              tab === 'review' ? 'border-amber-500 text-slate-900 dark:text-white' : 'border-transparent text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            Needs review{reviewCount ? ` ${reviewCount}` : ''}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'catalog'}
+            onClick={() => setPageTab('catalog')}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 -mb-px ${
+              tab === 'catalog' ? 'border-amber-500 text-slate-900 dark:text-white' : 'border-transparent text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            All skills{skills ? ` ${skills.length}` : ''}
+          </button>
+        </div>
+      )}
+
+      {tab === 'review' && canReview && skills && (
+        <SkillReviewQueue skills={skills} canDecide={canReview} onChanged={load} />
+      )}
+
+      {tab === 'catalog' && skills && skills.length > 0 && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div role="tablist" aria-label="Skill visibility" className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden text-xs font-semibold">
             {(['all', 'public', 'private'] as const).map((f) => (
@@ -288,12 +319,13 @@ export const SkillsView: React.FC = () => {
         </div>
       )}
 
-      {skills && skills.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">No skills are registered yet. Register one by repository, path and commit.</p>}
-      {skills && skills.length > 0 && shown.length === 0 && (
+      {tab === 'catalog' && skills && skills.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">No skills are registered yet. Register one by repository, path and commit.</p>}
+      {tab === 'catalog' && skills && skills.length > 0 && shown.length === 0 && (
         <p className="text-sm text-slate-500 dark:text-slate-400">
           {query.trim() ? `No ${filter === 'all' ? '' : `${filter} `}skills match “${query.trim()}”.` : `No ${filter} skills.`}
         </p>
       )}
+      {tab === 'catalog' && (
       <div className="space-y-3">
         {shown.map((s) => (
           <SkillCard
@@ -322,6 +354,7 @@ export const SkillsView: React.FC = () => {
           />
         ))}
       </div>
+      )}
 
       {adoption && (
         <AdoptionDialog
