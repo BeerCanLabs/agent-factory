@@ -691,3 +691,160 @@ export function defaultCapText(a: ApprovalItem | undefined | null): string {
   if (!card?.requiresCap || card.budget?.p90Usd === undefined) return '';
   return capInputFromNumber(card.budget.p90Usd);
 }
+
+/** One labeled choice on a decision hold. Each still records approve or reject on the existing endpoint. */
+export interface DecisionChoice {
+  name: string;
+  recommended: boolean;
+  records: 'approve' | 'reject';
+}
+
+/** What the Approvals card leads with. `readable` is false when the brief cannot be mapped safely. */
+export interface DecisionBriefView {
+  readable: boolean;
+  question: string;
+  whyNow: string;
+  choices: DecisionChoice[];
+  details: string;
+}
+
+const FALLBACK_CHOICES: DecisionChoice[] = [
+  { name: 'Approve', recommended: false, records: 'approve' },
+  { name: 'Reject', recommended: false, records: 'reject' },
+];
+
+/** First sentence only, so the card never leads with a paragraph. */
+export function firstSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/^(.+?[.!?])(?:\s|$)/);
+  return (match ? match[1] : trimmed).trim();
+}
+
+/**
+ * Map a choice name to approve or reject. Returns null when the name is not a clear yes or no,
+ * so the card can fall back instead of recording the wrong outcome.
+ */
+export function mapChoiceOutcome(name: string, explicit?: unknown): 'approve' | 'reject' | null {
+  const fromField =
+    explicit === 'approve' || explicit === 'reject'
+      ? explicit
+      : typeof explicit === 'string' && /^(approve|approved|yes)$/i.test(explicit.trim())
+        ? 'approve'
+        : typeof explicit === 'string' && /^(reject|rejected|no)$/i.test(explicit.trim())
+          ? 'reject'
+          : null;
+  const n = name.trim().toLowerCase();
+  const fromName = !n
+    ? null
+    : /\b(reject|decline|deny)\b/.test(n) || n === 'no' || /^close\b/.test(n)
+      ? 'reject'
+      : /\b(accept|approve)\b/.test(n) || n === 'yes'
+        ? 'approve'
+        : null;
+  if (fromField && fromName && fromField !== fromName) return null;
+  return fromField ?? fromName;
+}
+
+function asChoiceList(raw: unknown): Array<{ name: string; recommended: boolean; explicit?: unknown }> | null {
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const out: Array<{ name: string; recommended: boolean; explicit?: unknown }> = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      const recommended = /\(\s*recommended\s*\)/i.test(item);
+      const name = item.replace(/\(\s*recommended\s*\)/i, '').replace(/[:.].*$/, '').trim();
+      if (!name) return null;
+      out.push({ name, recommended });
+      continue;
+    }
+    const rec = asRecord(item);
+    if (!rec) return null;
+    const name = text(rec.name ?? rec.label ?? rec.title ?? rec.choice);
+    if (!name) return null;
+    const recommended = rec.recommended === true || /\(\s*recommended\s*\)/i.test(name) || text(rec.mark).toLowerCase() === 'recommended';
+    out.push({
+      name: name.replace(/\(\s*recommended\s*\)/i, '').trim(),
+      recommended,
+      explicit: rec.records ?? rec.decision ?? rec.outcome ?? rec.recordsAs,
+    });
+  }
+  return out;
+}
+
+function choicesFromMapped(raw: Array<{ name: string; recommended: boolean; explicit?: unknown }>, recommendation?: string): DecisionChoice[] | null {
+  const mapped: DecisionChoice[] = [];
+  for (const item of raw) {
+    const records = mapChoiceOutcome(item.name, item.explicit);
+    if (!records) return null;
+    const recommended = item.recommended || Boolean(recommendation && item.name.toLowerCase() === recommendation.trim().toLowerCase());
+    mapped.push({ name: item.name, recommended, records });
+  }
+  const outcomes = new Set(mapped.map((c) => c.records));
+  if (!outcomes.has('approve') || !outcomes.has('reject')) return null;
+  if (mapped.filter((c) => c.recommended).length > 1) {
+    return mapped.map((c) => ({ ...c, recommended: false }));
+  }
+  return mapped;
+}
+
+function structuredBrief(payload: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!payload) return undefined;
+  const nested = asRecord(payload.brief);
+  if (nested) return nested;
+  if (payload.decision || payload.options || payload.choices) return payload;
+  return undefined;
+}
+
+function parsePlainBrief(summary: string): { question: string; whyNow: string; options: Array<{ name: string; recommended: boolean }> } | null {
+  const textBlock = summary.replace(/\r\n/g, '\n');
+  const decision = textBlock.match(/THE DECISION:\s*(.+)/i);
+  const question = decision?.[1]?.trim() ?? '';
+  const why = textBlock.match(/WHY NOW:\s*(.+)/i);
+  const whyNow = why ? firstSentence(why[1]) : '';
+  const optionsAt = textBlock.search(/YOUR OPTIONS/i);
+  if (!question || optionsAt < 0) return null;
+  const block = textBlock.slice(optionsAt).split('\n').slice(1);
+  const options: Array<{ name: string; recommended: boolean }> = [];
+  for (const line of block) {
+    const m = line.match(/^\s*(?:[-*]|\d+[.)])\s+(.+)$/);
+    if (!m) continue;
+    const raw = m[1].trim();
+    const recommended = /\(\s*recommended\s*\)/i.test(raw);
+    const name = raw.replace(/\(\s*recommended\s*\)/i, '').split(':')[0].trim();
+    if (name) options.push({ name, recommended });
+  }
+  if (options.length < 2) return null;
+  return { question, whyNow, options };
+}
+
+function fallbackBrief(question: string, details: string): DecisionBriefView {
+  return { readable: false, question, whyNow: '', choices: FALLBACK_CHOICES, details };
+}
+
+/**
+ * Lay out a decision hold from `payload.brief` when it is stored, otherwise from the stored brief text.
+ * A brief that cannot be mapped with certainty falls back to Approve and Reject.
+ */
+export function decisionBrief(a: ApprovalItem): DecisionBriefView | null {
+  if (!isDecisionHold(a)) return null;
+  const hold = a.hold;
+  const summary = hold?.summary?.trim() ?? '';
+  const title = hold?.title?.trim() || a.tool;
+  const payload = asRecord(hold?.payload);
+  const structured = structuredBrief(payload);
+  if (structured) {
+    const question = text(structured.decision ?? structured.question) || title;
+    const whyNow = firstSentence(text(structured.whyNow ?? structured.why_now ?? structured.why));
+    const listed = asChoiceList(structured.options ?? structured.choices);
+    const mapped = listed ? choicesFromMapped(listed, text(structured.recommendation) || undefined) : null;
+    if (question && mapped) {
+      return { readable: true, question, whyNow, choices: mapped, details: summary || text(structured.details) };
+    }
+  }
+  const parsed = summary ? parsePlainBrief(summary) : null;
+  if (parsed) {
+    const mapped = choicesFromMapped(parsed.options);
+    if (mapped) return { readable: true, question: parsed.question, whyNow: parsed.whyNow, choices: mapped, details: summary };
+  }
+  return fallbackBrief(title, summary);
+}

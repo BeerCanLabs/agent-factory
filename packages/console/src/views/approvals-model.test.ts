@@ -14,8 +14,11 @@ import {
   capInputFromNumber,
   decidedApprovals,
   deciderName,
+  decisionBrief,
   decisionCard,
   decisionResult,
+  firstSentence,
+  mapChoiceOutcome,
   decisionSubmit,
   defaultCapText,
   formatUsd,
@@ -325,4 +328,116 @@ it('GAP-456 (d17 r5 d2): the approve banner and the Decided card say one sentenc
   assert.match(sendHint('Ada'), /at once, starting Ada if it is not working/);
   // Only when the factory could not start Ada does the sentence say it has not gone.
   assert.match(sendHint('Ada', 'not_delivered'), /could not start Ada to send it, so it has not gone/);
+});
+
+const PLAN_BRIEF = `THE DECISION: Should the architect draft a plan for this request?
+
+WHY NOW: The request is too big to build as one story, so it only moves if you say yes. Otherwise it sits.
+
+Known: The request is called 'QA agent (Tessa) for the fleet'.
+Known: Triage rated it a feature of XL size (scope cross-repo, effort weeks, risk high).
+
+YOUR OPTIONS
+* Accept and plan it (recommended): The architect writes a plan for it, which goes through plan review and to you for a budget.
+  People: You are asked once more later, to approve the plan's budget. Nothing is built before that.
+  Time: A planning step comes first, so building starts later than if it were a single story.
+  Cost: A small planning cost now. The build cost is decided later, when you set the budget.
+  Risk: Low. The plan is reviewed before any build money is spent.
+  Product: The request is on its way to being built.
+* Reject and close it: The request is closed with your reason.
+  People: Your reason is written on the request, which is closed as not planned.
+  Time: Done now.`;
+
+function planHold(over: Partial<ApprovalItem> = {}): ApprovalItem {
+  return {
+    approvalId: 'plan-tessa',
+    agentId: 'flow',
+    runId: '2aa3ccbf-38ae-42b7-a1b7-d7969bb18748',
+    route: 'decision',
+    tool: "Plan this request: 'QA agent (Tessa) for the fleet'?",
+    argsSha256: 'abc',
+    state: 'pending',
+    requestedAt,
+    kind: 'decision',
+    hold: {
+      requestKey: 'plan:tessa',
+      kind: 'plan-request',
+      title: "Plan this request: 'QA agent (Tessa) for the fleet'?",
+      summary: PLAN_BRIEF,
+    },
+    ...over,
+  };
+}
+
+it('approval-choices: a stored plain-text brief yields the question, one why-now sentence, and mapped choices', () => {
+  const brief = decisionBrief(planHold());
+  assert.ok(brief);
+  assert.equal(brief.readable, true);
+  assert.equal(brief.question, 'Should the architect draft a plan for this request?');
+  assert.equal(brief.whyNow, 'The request is too big to build as one story, so it only moves if you say yes.');
+  assert.deepEqual(
+    brief.choices.map((c) => [c.name, c.records, c.recommended]),
+    [
+      ['Accept and plan it', 'approve', true],
+      ['Reject and close it', 'reject', false],
+    ],
+  );
+});
+
+it('approval-choices: payload.brief is preferred when it maps cleanly', () => {
+  const brief = decisionBrief(
+    planHold({
+      hold: {
+        ...planHold().hold!,
+        payload: {
+          brief: {
+            decision: 'Spend the planned budget?',
+            whyNow: 'The plan is ready. Building waits.',
+            options: [
+              { name: 'Accept and plan it', recommended: true, records: 'approve' },
+              { name: 'Reject and close it', records: 'reject' },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(brief?.readable, true);
+  assert.equal(brief?.question, 'Spend the planned budget?');
+  assert.equal(brief?.whyNow, 'The plan is ready.');
+  assert.equal(brief?.choices[0].records, 'approve');
+});
+
+it('approval-choices: an unreadable brief falls back to Approve and Reject', () => {
+  const brief = decisionBrief(decision());
+  assert.equal(brief?.readable, false);
+  assert.deepEqual(
+    brief?.choices.map((c) => c.name),
+    ['Approve', 'Reject'],
+  );
+});
+
+it('approval-choices: a choice whose name and recorded outcome disagree is not mapped', () => {
+  assert.equal(mapChoiceOutcome('Accept and plan it', 'reject'), null);
+  assert.equal(mapChoiceOutcome('Maybe later'), null);
+  const brief = decisionBrief(
+    planHold({
+      hold: {
+        ...planHold().hold!,
+        summary: 'Please decide somehow.',
+        payload: {
+          brief: {
+            decision: 'What should we do?',
+            options: [{ name: 'Ship it now' }, { name: 'Wait a week' }],
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(brief?.readable, false);
+  assert.equal(brief?.choices[0].name, 'Approve');
+});
+
+it('approval-choices: why now keeps only the first sentence', () => {
+  assert.equal(firstSentence('One thing. Then another.'), 'One thing.');
 });

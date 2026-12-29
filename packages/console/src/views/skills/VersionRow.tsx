@@ -18,7 +18,8 @@ export const VersionRow: React.FC<{
   following: boolean;
   onDecide: (d: Decision) => void;
   onRerun: (v: SkillVersion) => void;
-}> = ({ skill, version: v, isLatestApproved, canDecide, following, onDecide, onRerun }) => {
+  hideManage?: boolean;
+}> = ({ skill, version: v, isLatestApproved, canDecide, following, onDecide, onRerun, hideManage }) => {
   const status = statusOf(v);
   const links = sourceLinks(v);
   const decided = v.status !== 'pending' && v.decidedBy;
@@ -60,7 +61,7 @@ export const VersionRow: React.FC<{
               )}
             </div>
           )}
-          {decided && (
+          {decided && !hideManage && (
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {decisionLabel(v)} by <span className="font-medium text-slate-700 dark:text-slate-300">{displayPrincipal(v.decidedBy)}</span> {when(v.decidedAt)}
               {v.reason && (
@@ -89,7 +90,7 @@ export const VersionRow: React.FC<{
                 </button>
               </>
             )}
-            {v.status === 'approved' && !v.retired && (
+            {v.status === 'approved' && !v.retired && !hideManage && (
               <button className={`${btnQuiet} text-rose-700 dark:text-rose-400`} onClick={() => onDecide({ kind: 'reject', skill, version: v })}>
                 <ShieldOff className="w-3.5 h-3.5" />
                 Revoke
