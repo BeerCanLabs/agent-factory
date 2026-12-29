@@ -11,6 +11,7 @@ import { catalogCapabilities } from '@beercanlabs/factory-executive';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import type { AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import type { SubagentRecord } from '@beercanlabs/factory-registrar';
+import { AI_PROVIDER_TEMPLATES, platformCredentialName } from '@beercanlabs/factory-contract';
 import {
   activePersonalOwnerOf,
   admitModel,
@@ -20,6 +21,7 @@ import {
   requirePrivilege,
   retireCatalogModel,
   syncModelCatalogFromStore,
+  vendorTarget,
   type FactoryState,
 } from './app.js';
 import { modelAccessOf } from './model-access.js';
@@ -295,8 +297,29 @@ async function holderOf(secretName: string, providers: SecretProvider[]): Promis
   return undefined;
 }
 
-async function cleanupCredential(state: FactoryState, secretName: string | undefined, cloud: boolean): Promise<'deleted' | 'none' | 'kept'> {
+/** The model key this vendor is allowed to use. A catalog row naming any other secret is not enough to delete it. */
+function knownModelProviderKey(state: FactoryState, vendorId: string | undefined, secretName: string): boolean {
+  if (!vendorId) return false;
+  const target = vendorTarget(state, vendorId);
+  const expected = 'error' in target
+    ? (AI_PROVIDER_TEMPLATES[vendorId]?.heldSecret || platformCredentialName(vendorId))
+    : target.secretName;
+  if (!expected || secretName !== expected) return false;
+  for (const sys of state.systems?.list() ?? []) {
+    const used = sys.activeDefinition?.credential?.secret;
+    if (sys.kind !== 'ai-provider' && used === secretName) return false;
+  }
+  return true;
+}
+
+async function cleanupCredential(
+  state: FactoryState,
+  secretName: string | undefined,
+  cloud: boolean,
+  vendorId: string | undefined,
+): Promise<'deleted' | 'none' | 'kept'> {
   if (!secretName || cloud) return secretName && cloud ? 'kept' : 'none';
+  if (!knownModelProviderKey(state, vendorId, secretName)) return 'kept';
   const stillUsed = (state.modelStore?.listOffered() ?? []).some((m) => m.secret === secretName);
   if (stillUsed) return 'kept';
   const holder = await holderOf(secretName, state.providers);
@@ -533,7 +556,7 @@ export async function removeProvider(
     const credentialCleanup: Record<string, string> = {};
     const keptKeys: string[] = [];
     for (const secret of secrets) {
-      const result = await cleanupCredential(state, secret, provider.kind === 'cloud');
+      const result = await cleanupCredential(state, secret, provider.kind === 'cloud', provider.vendorId);
       credentialCleanup[secret] = result;
       if (result === 'deleted') irreversible = true;
       if (result === 'kept') keptKeys.push(secret);

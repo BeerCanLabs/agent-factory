@@ -55,9 +55,23 @@ describe('capability profile (tokens, JSON, vision, kind)', () => {
     assert.deepEqual(catalogCapabilities('text-embedding-3-large').capabilities, []);
     assert.equal(catalogCapabilities('text-embedding-3-large').known, true);
     assert.deepEqual(catalogCapabilities('gpt-4o').capabilities, ['text', 'vision', 'reasoning', 'tools']);
+    assert.deepEqual(catalogCapabilities('gemini-2.0-flash-preview-image-generation').capabilities, ['images']);
+    assert.deepEqual(catalogCapabilities('gemini-2.5-flash-native-audio-preview').capabilities, ['audio']);
+    assert.deepEqual(catalogCapabilities('gemini-live-2.5-flash-preview').capabilities, ['audio']);
+    assert.deepEqual(catalogCapabilities('gemini-2.5-flash').capabilities, ['text', 'vision', 'reasoning', 'tools']);
     // Runtime serving is unchanged: an unrecognised id still gets the default chat profile.
     assert.equal(modelCapabilities('some-custom-model').kind, 'chat');
     assert.equal('tools' in modelCapabilities('gemini-3.1-pro-preview'), false);
+  });
+
+  it('keeps runtime modelCapabilities for gpt-4o and llama-3.3-70b on the default chat profile', () => {
+    const baseline = modelCapabilities('some-custom-model');
+    assert.deepEqual(modelCapabilities('gpt-4o'), baseline);
+    assert.deepEqual(modelCapabilities('llama-3.3-70b'), baseline);
+    assert.equal(baseline.maxOutputTokens, 8192);
+    assert.equal(baseline.jsonMode, 'prompt');
+    assert.equal(baseline.vision, false);
+    assert.deepEqual(catalogCapabilities('llama-3.3-70b').capabilities, ['text', 'tools']);
   });
 
   it('fills a default max token cap and clamps a request that is too large', () => {

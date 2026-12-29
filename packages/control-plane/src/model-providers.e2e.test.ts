@@ -256,6 +256,19 @@ describe('AI model providers and catalog capabilities', { concurrency: false }, 
     assert.deepEqual(state.subagents!.get('juror')?.approvedModels, ['claude-haiku-5-5']);
   });
 
+  it('does not delete a search tool key even when a catalog row names it', async () => {
+    state.modelStore!.admit({ name: 'gemini-3.1-pro-preview', provider: 'gemini', id: 'gemini-3.1-pro-preview', vendorId: 'gemini', secret: 'BRAVE_API_KEY', price: { inputPerMTok: 2, outputPerMTok: 12 } });
+    secrets.set('BRAVE_API_KEY', 'search-secret-value');
+    const removed = await call(port, '/api/v1/models/providers/vendor:gemini', 'DELETE', ADMIN, {
+      replacements: { ada: 'claude-haiku-5-5' },
+      newDefault: state.modelStore!.getDefault() === 'gemini-3.1-pro-preview' ? 'claude-haiku-5-5' : undefined,
+    });
+    assert.equal(removed.status, 200);
+    assert.equal(state.modelStore!.getOffered('gemini-3.1-pro-preview'), undefined);
+    assert.equal(secrets.has('BRAVE_API_KEY'), true);
+    assert.match(String(removed.body.message ?? ''), /left in place/);
+  });
+
   it('remove_model_provider over MCP keeps replacements and newDefault from the DELETE body', async () => {
     state.modelStore!.admit({ name: 'gemini-3.1-pro-preview', provider: 'gemini', id: 'gemini-3.1-pro-preview', vendorId: 'gemini', secret: 'GEMINI_API_KEY' });
     state.modelStore!.setDefault('gemini-3.1-pro-preview');
