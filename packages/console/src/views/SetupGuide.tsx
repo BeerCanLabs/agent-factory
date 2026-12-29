@@ -658,7 +658,7 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
         embedded={embedded}
         onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
-        <Disclosure label="AI models" open={modelsOpen} testId="get-started-models">
+        <Disclosure label="AI models" open={modelsOpen} onToggle={setModelsOpen} testId="get-started-models">
         <ExecutiveOfficeView
           openOnboard={c.onboardRequested}
           onOnboardOpened={c.onboardOpened}
