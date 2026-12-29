@@ -9,7 +9,7 @@ import { admissionFailure, buildAgentImage } from './aws/codebuild.js';
 import { S3Client } from '@aws-sdk/client-s3';
 import { handoffBucket, s3Handoff, s3Link } from './aws/handoff.js';
 import * as gcp from './gcp/build-stages.js';
-import { buildAgentImage as gcpBuild, type GcpBuild } from './gcp/cloudbuild.js';
+import { buildAgentImage as gcpBuild, STORE_STEP_SCRIPT, type GcpBuild } from './gcp/cloudbuild.js';
 import { gcsHandoff, presignGcs, stageAccounts } from './gcp/handoff.js';
 
 const script = (name: string) => readFileSync(new URL(`../../../landing-zones/aws/build-stages/${name}.sh`, import.meta.url), 'utf8');
@@ -111,6 +111,49 @@ describe('L3 admission stages on Google Cloud', () => {
     const last = builds[1].steps![3];
     assert.deepEqual(last.env, ['AGENT_ID=ada'], 'the tests are not told the links');
     for (const b of builds) for (const s of b.steps!) assert.ok(!(s.args ?? []).some((a) => a.includes('$')), 'nothing in args reads as a Cloud Build substitution');
+  });
+
+  it('L3 the source stage stores its files with the right to add objects alone: no listing, no reading, each written once', async () => {
+    Object.assign(process.env, { FACTORY_GCP_PROJECT: 'example-project', FACTORY_ARTIFACT_REGISTRY: 'us-central1-docker.pkg.dev/example-project/r/dynamic', FACTORY_BUILDER_SA: 'factory-prod-cb@example-project.iam.gserviceaccount.com' });
+    const builds: GcpBuild[] = [];
+    const client = { async createBuild(r: any) { builds.push(r.build); return [{ metadata: { build: { id: '1' } } }]; }, async getBuild() { return [{ status: 'SUCCESS' }]; } } as any;
+    const registry = { async request() { if (builds.length < 3) throw Object.assign(new Error('none'), { code: 404 }); return { data: { version: `x/versions/${D}` } }; } };
+    await gcpBuild('ada', SOURCE, { client, registry, handoff, pollMs: 0, skills: [SKILL] });
+    assert.doesNotMatch(JSON.stringify(builds[0].steps), /gsutil|gcloud/, 'both list the bucket before they write');
+    const store = builds[0].steps!.at(-1)!;
+    assert.deepEqual(store.env, ['HANDOFF_BUCKET=handoff', 'HANDOFF_FOLDER=agents/one', 'HANDOFF_FILES=source.tar.gz skills.tar.gz']);
+
+    const root = mkdtempSync(join(tmpdir(), 'store-'));
+    try {
+      writeFileSync(join(root, 'source.tar.gz'), 'the source');
+      writeFileSync(join(root, 'skills.tar.gz'), 'the skills');
+      // Stands in for the network: records every request, and refuses an object that is already there.
+      const fake = `import io, json, urllib.error, urllib.request
+asked = []
+def urlopen(req, timeout=None):
+    if "metadata.google.internal" in req.full_url: return io.BytesIO(b'{"access_token":"t"}')
+    asked.append([req.get_method(), req.full_url, req.get_header("Authorization"), req.data.read().decode()])
+    print(json.dumps(asked[-1]))
+    if "TAKEN" in req.full_url: raise urllib.error.HTTPError(req.full_url, 412, "exists", {}, None)
+    return io.BytesIO(b"{}")
+urllib.request.urlopen = urlopen
+`;
+      const runStore = (folder: string) => spawnSync('bash', ['-c', STORE_STEP_SCRIPT.replaceAll('/workspace', root).replace("<<'UP'\n", `<<'UP'\n${fake}`)], {
+        encoding: 'utf8', env: { PATH: process.env.PATH, HANDOFF_BUCKET: 'handoff', HANDOFF_FOLDER: folder, HANDOFF_FILES: 'source.tar.gz skills.tar.gz' },
+      });
+      const ok = runStore('agents/one');
+      assert.equal(ok.status, 0, ok.stderr);
+      const at = (name: string) => `https://storage.googleapis.com/upload/storage/v1/b/handoff/o?uploadType=media&ifGenerationMatch=0&name=agents%2Fone%2F${name}`;
+      assert.deepEqual(ok.stdout.trim().split('\n').map((l) => JSON.parse(l)), [
+        ['POST', at('source.tar.gz'), 'Bearer t', 'the source'],
+        ['POST', at('skills.tar.gz'), 'Bearer t', 'the skills'],
+      ]);
+      const taken = runStore('TAKEN');
+      assert.equal(taken.status, 1, 'the build stops');
+      assert.match(taken.stderr, /storing source\.tar\.gz for the next stage failed \(412\)/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('names the stage accounts after the publisher, and never falls back to the project default', () => {

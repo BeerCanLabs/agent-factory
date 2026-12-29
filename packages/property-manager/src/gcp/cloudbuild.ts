@@ -356,6 +356,30 @@ docker build --network none --label "org.opencontainers.image.revision=$RUNTIME_
 // `script`, not `args`: Cloud Build reads `$NAME` in args as a substitution of its own.
 const bash = (id: string, name: string, script: string, env: string[] = []) => ({ id, name, script: `#!/usr/bin/env bash\n${script}`, env });
 
+/**
+ * Adds files from /workspace to the hand-off bucket, each once. Not `gsutil cp`: it lists the bucket first, and the source
+ * stage's account may only add objects (landing-zones/gcp/cloudbuild.tf).
+ */
+export const STORE_STEP_SCRIPT = `set -euo pipefail
+python3 -I - "$HANDOFF_BUCKET" "$HANDOFF_FOLDER" $HANDOFF_FILES <<'UP'
+import json, os, sys, urllib.error, urllib.parse, urllib.request
+bucket, folder = sys.argv[1:3]
+req = urllib.request.Request("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", headers={"Metadata-Flavor": "Google"})
+tok = json.loads(urllib.request.urlopen(req, timeout=5).read().decode())["access_token"]
+for name in sys.argv[3:]:
+    path = "/workspace/" + name
+    url = "https://storage.googleapis.com/upload/storage/v1/b/%s/o?uploadType=media&ifGenerationMatch=0&name=%s" % (bucket, urllib.parse.quote(folder + "/" + name, safe=""))
+    headers = {"Authorization": "Bearer " + tok, "Content-Type": "application/octet-stream", "Content-Length": str(os.path.getsize(path))}
+    try:
+        with open(path, "rb") as body:
+            urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST", headers=headers), timeout=300).read()
+    except urllib.error.HTTPError as err:
+        sys.exit("storing %s for the next stage failed (%s)" % (name, err.code))
+UP
+`;
+const storeStep = (bucket: string, folder: string, files: string[]) =>
+  bash('store', 'python:3.12', STORE_STEP_SCRIPT, [`HANDOFF_BUCKET=${bucket}`, `HANDOFF_FOLDER=${folder}`, `HANDOFF_FILES=${files.join(' ')}`]);
+
 /** One stage: a build of its own, as `account`. */
 const stageBuild = (projectId: string, account: string, steps: GcpBuild['steps'], timeout: number): GcpBuild => ({
   serviceAccount: account.startsWith('projects/') ? account : `projects/${projectId}/serviceAccounts/${account}`,
@@ -402,7 +426,7 @@ export function admissionStages(input: {
       bash('clone', 'python:3.12', CLONE_STEP_SCRIPT, fetchEnv),
       bash('scan', 'python:3.12', SCAN_STEP_SCRIPT, [`AGENT_ID=${agentId}`]),
       ...(input.skills ? [bash('skills', 'python:3.12', SKILLS_STEP_SCRIPT, fetchEnv)] : []),
-      { id: 'store', name: 'gcr.io/cloud-builders/gsutil', args: ['cp', '/workspace/source.tar.gz', ...(input.skills ? ['/workspace/skills.tar.gz'] : []), object('')] },
+      storeStep(input.bucket, folder, ['source.tar.gz', ...(input.skills ? ['skills.tar.gz'] : [])]),
     ], 900),
     test: stage(input.accounts.sandbox, [
       bash('source', 'python:3.12', 'mkdir -p /workspace/agent-repo && curl -fsS -o /tmp/source.tar.gz "$SOURCE_URL" && tar -xzf /tmp/source.tar.gz -C /workspace/agent-repo || exit 5', [`SOURCE_URL=${input.sourceUrl}`]),
@@ -543,17 +567,16 @@ export async function buildSkillsImage(
     const client = opts.client ?? new CloudBuildClient();
     const accounts = stageAccounts();
     const handoff = opts.handoff ?? gcsHandoff();
-    const packed = `gs://${handoff.bucket}/${handoff.folder('agents')}/skills.tar.gz`;
+    const folder = handoff.folder('agents');
     const target = `${arRepo}:${tag}`;
-    const gsutil = 'gcr.io/cloud-builders/gsutil';
     const docker = 'gcr.io/cloud-builders/docker';
     const stages = [
       stageBuild(projectId, accounts.source, [
         bash('skills', 'python:3.12', SKILLS_STEP_SCRIPT, [...sourceEnv(projectId, skillsValue, opts.packageStoreUri), `AGENT_ID=${agentId}`]),
-        { id: 'store', name: gsutil, args: ['cp', '/workspace/skills.tar.gz', packed] },
+        storeStep(handoff.bucket, folder, ['skills.tar.gz']),
       ], 900),
       stageBuild(projectId, accounts.publish, [
-        { id: 'image', name: gsutil, args: ['cp', packed, '/workspace/'] },
+        { id: 'image', name: 'gcr.io/cloud-builders/gsutil', args: ['cp', `gs://${handoff.bucket}/${folder}/skills.tar.gz`, '/workspace/'] },
         bash('seal', docker, SKILLS_ON_RUNTIME_STEP_SCRIPT, [`BASE_IMAGE=${base.image}`, `RUNTIME_COMMIT=${base.commit}`, `TARGET=${target}`]),
         { id: 'push', name: docker, args: ['push', target] },
       ], 1800),
