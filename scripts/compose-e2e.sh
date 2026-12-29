@@ -193,10 +193,10 @@ echo "== a workspace keeps the repository's commands apart from the agent (RT10)
 # holds: with an identity service in reach, commands cannot reach it or there is no workspace.
 for more in "" "--security-opt seccomp=unconfined"; do
   # shellcheck disable=SC2086
-  docker run --rm --network none --user 1000:1000 --read-only --cap-drop ALL $more --init --tmpfs /tmp:rw,exec,size=256m -e FACTORY_RUN_TOKEN=e2e-run-token-marker -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/e2e-marker \
-    -v "$ROOT/runtimes/workspace/tests/isolation-check.mjs:/check.mjs:ro" --entrypoint node factory-workspace:dev /check.mjs || die "a command in a workspace reached what is the agent's"
+  docker run --rm --network none --user 0:0 --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true $more --init --tmpfs /tmp:rw,exec,size=256m -e FACTORY_RUN_TOKEN=e2e-run-token-marker -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/e2e-marker \
+    -v "$ROOT/runtimes/workspace/tests/isolation-check.mjs:/check.mjs:ro" --entrypoint /opt/factory/workspace/as-builder factory-workspace:dev --launch node /check.mjs || die "a command in a workspace reached what is the agent's"
 done
-ok "commands run as another user: no token, no notebook, no agent tools, nothing left behind"
+ok "the agent and its commands run as two users that cannot become root: no token, no notebook, no agent tools, nothing left behind"
 
 echo "== convert in place, runtime rollout, and activation smoke pass/fail (TSK-280, TSK-281, TSK-283, TSK-284)"
 nova_dep="$(api -X POST $CP/api/v1/registry/agents/nova/deploy)"

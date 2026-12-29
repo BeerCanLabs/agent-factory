@@ -64,7 +64,17 @@ Not every platform lets a program make such a network. Where it cannot be made:
 
 No setting changes this.
 
-**Not proven on a live cloud:** whether Cloud Run and Fargate allow such a network. If Cloud Run does not, agents there cannot be given a working workspace. The check in `runtimes/workspace/tests/isolation-check.mjs` passed on Linux with such a network and without one.
+**On a live cloud:** Cloud Run allowed such a network when it was tried on 2026-12-29, as the build user and with the identity service out of reach. The finished workspace has not been run there yet, and Fargate has not been tried. The check in `runtimes/workspace/tests/isolation-check.mjs` runs in CI in the real image, with such a network and without one.
+
+## The three users of the container
+
+| User | What runs as it |
+| --- | --- |
+| root | One small program, `as-builder`, which is the container's first. It keeps the right to change user and group and no other |
+| 1000, the agent | The shared runtime, its skills and the workspace service |
+| 2000, the build user | Every command, git included |
+
+Some platforms, Cloud Run among them, let no program change its user by a file permission. So the first program starts the other two, and neither can become root or the other: they hold no right, and `no_new_privs` is set. The first program answers only the agent's user, on a local socket, and reads nothing sent to it. For each request it starts a process that first becomes the build user for good, and that process reads the request. It ends the build user's processes itself, from a process with an id of its own (2001) that they cannot signal, so no command can outlive its stop or hold it up. If a stop ever fails, the workspace takes no further command.
 
 ## What the gatekeeper-egress enforces
 
@@ -94,5 +104,5 @@ Half of the memory holds the workspace's files.
 - Protect the default branch at GitHub as well. The factory refuses a push there, but an agent may move any other branch.
 - The image is Alpine Linux: a tool built only for glibc does not run in it.
 - A container that waits for work must be fresh to serve a job with a workspace.
-- Locally (compose), a workspace container runs without `no-new-privileges`, because commands change to the build user. It holds no Linux capability.
+- A workspace container is started as root with two Linux capabilities, `SETUID` and `SETGID`, for its first program (BR1). Every other agent container starts as the agent's user with none.
 - Browser tests and deployments are CI jobs, not workspace work.

@@ -8,7 +8,7 @@ import { CloudWatchLogsClient, GetLogEventsCommand } from "@aws-sdk/client-cloud
 import { SecretsManagerClient, DescribeSecretCommand } from "@aws-sdk/client-secrets-manager";
 import { RunLogsUnavailableError, type RunLogPage } from "../runtime.js";
 import { agentContainerSecrets } from "./gatekeeper-held.js";
-import { workspaceSize } from "../workspace-size.js";
+import { WORKSPACE_LAUNCH, workspaceSize } from "../workspace-size.js";
 import { pinnedEcrImage, type EcrSend } from "./image-digest.js";
 
 /** Container name in the agent task definition. The awslogs stream is `agent-<agentId>/<this>/<taskId>`. */
@@ -28,6 +28,8 @@ export function agentTaskSize(env: NodeJS.ProcessEnv = process.env): { tmpMiB: n
 
 /** The user agents run as, as in the Docker runtime. */
 const AGENT_USER = "1000:1000";
+// Fargate cannot add a capability, so a workspace's container drops every default one but SETUID and SETGID (RT10, BR1).
+const WORKSPACE_DROPS = ["AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"];
 
 const ecsClient = new ECSClient({});
 const smClient = new SecretsManagerClient({});
@@ -128,10 +130,11 @@ export async function registerAgentTaskDefinition(
         secrets: resolvedSecrets,
         // BR1: the same confinement the Docker runtime applies. The image already names a user other than root (L3); this
         // one is fixed, so the task does not depend on it. The agent writes only to /tmp, where its memory directory is.
-        user: AGENT_USER,
+        user: room ? WORKSPACE_LAUNCH.user : AGENT_USER,
+        ...(room ? { entryPoint: [...WORKSPACE_LAUNCH.entrypoint], command: [...WORKSPACE_LAUNCH.command] } : {}),
         readonlyRootFilesystem: true,
         linuxParameters: {
-          capabilities: { drop: ["ALL"] },
+          capabilities: { drop: room ? WORKSPACE_DROPS : ["ALL"] },
           initProcessEnabled: true,
           tmpfs: [{ containerPath: "/tmp", size: size.tmpMiB, mountOptions: ["rw", "nosuid", "nodev", "mode=1777"] }],
         },

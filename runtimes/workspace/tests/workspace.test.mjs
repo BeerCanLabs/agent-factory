@@ -199,7 +199,7 @@ describe('RT10 one job’s workspace', { concurrency: false }, () => {
 
   it('with a network of their own, every command is started on it, and the proxy answers at its socket', async () => {
     const helper = join(folderRoot, 'own-network.sh');
-    writeFileSync(helper, `#!/bin/sh\nif [ "$1" = --own-network ]; then echo "$2 $3" >> "${folderRoot}/own"; shift 3; exec "$@"; fi\nif [ "$1" != --hold ] && [ "$1" != --stop ]; then echo "$1" >> "${folderRoot}/shared"; fi\nexec "${here('./same-user-helper.sh')}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(helper, `#!/bin/sh\nif [ "$1" = --own-network ]; then echo "$2 $3" >> "${folderRoot}/own"; shift 3; exec "$@"; fi\nif [ "$1" != --stop ]; then echo "$1" >> "${folderRoot}/shared"; fi\nexec "${here('./same-user-helper.sh')}" "$@"\n`, { mode: 0o755 });
     // An identity service in reach does not matter then.
     const ws = await make('run-n', { helper, platform: { env: { CLOUD_RUN_JOB: 'x' }, servers: [] } });
     try {

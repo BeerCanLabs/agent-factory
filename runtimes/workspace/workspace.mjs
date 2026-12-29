@@ -57,12 +57,8 @@ export class Workspace {
   }
 
   async start() {
-    this.holder = spawn(this.helper, ['--hold'], { stdio: ['pipe', 'pipe', 'inherit'], env: {} });
-    await new Promise((resolve, reject) => {
-      this.holder.once('error', reject);
-      this.holder.once('exit', (code) => reject(new Error(`the build user is not set up (${code})`)));
-      this.holder.stdout.once('data', resolve);
-    });
+    const ready = await this.#stop();
+    if (ready !== 0) throw new Error(`the build user is not set up (${ready})`);
     await this.proxy.listen();
     await this.#separateNetwork();
     for (const dir of [this.root, `${this.root}/home`, `${this.root}/tmp`]) {
@@ -94,7 +90,6 @@ export class Workspace {
     const gone = await this.#spawn(['rm', '-rf', this.root]);
     if (gone.code !== 0) this.log(`[workspace] its files could not all be removed: ${gone.output}`);
     if (this.door) rmSync(this.door, { recursive: true, force: true });
-    this.holder?.stdin.end();
   }
 
   env() {
@@ -116,6 +111,7 @@ export class Workspace {
   }
 
   #spawn(argv, { input, seconds = 120 } = {}) {
+    if (this.unclean) return Promise.resolve({ code: 126, out: '', output: 'an earlier command could not be ended, so this workspace takes no more', timedOut: false });
     return new Promise((resolve) => {
       const child = spawn(this.helper, [...this.network, ...argv], { cwd: '/', env: this.env(), stdio: ['pipe', 'pipe', 'pipe'] });
       let output = '';
@@ -137,7 +133,7 @@ export class Workspace {
       child.once('error', (err) => { clearTimeout(timer); resolve({ code: 126, out: '', output: err.message, timedOut }); });
       // Whatever the command left running ends with it, before the next command starts.
       let stopped;
-      child.once('exit', () => { stopped = this.#stop(); });
+      child.once('exit', () => { stopped = this.#stop().then((code) => { if (code !== 0) this.unclean = true; }); });
       child.once('close', async (code, signal) => {
         clearTimeout(timer);
         await stopped;
@@ -146,11 +142,14 @@ export class Workspace {
     });
   }
 
+  /** Ends every process of the build user, and says whether that was done: 0 when it was. */
   #stop() {
     return new Promise((resolve) => {
       const child = spawn(this.helper, ['--stop'], { stdio: 'ignore', env: {}, cwd: '/' });
-      child.once('error', resolve);
-      child.once('exit', resolve);
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      const done = (code) => { clearTimeout(timer); resolve(typeof code === 'number' ? code : 126); };
+      child.once('error', done);
+      child.once('exit', done);
     });
   }
 

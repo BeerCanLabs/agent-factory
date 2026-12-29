@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import type { DeployProvider, Runtime, TaskStatus } from './runtime.js';
-import { workspaceSize, type WorkspaceSize } from './workspace-size.js';
+import { WORKSPACE_LAUNCH, workspaceSize, type WorkspaceSize } from './workspace-size.js';
 
 export type DockerApi = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
 
@@ -96,16 +96,17 @@ export function dockerRuntime(opts: DockerRuntimeOptions): Runtime {
         Image: image,
         Env: Object.entries(env).map(([k, v]) => `${k}=${v}`),
         Labels: { 'factory.run': ctx.runId, 'factory.agent': agent.id },
-        User: opts.user ?? '1000:1000',
+        User: workspace ? WORKSPACE_LAUNCH.user : (opts.user ?? '1000:1000'),
+        ...(workspace ? { Entrypoint: [...WORKSPACE_LAUNCH.entrypoint], Cmd: [...WORKSPACE_LAUNCH.command] } : {}),
         HostConfig: {
           NetworkMode: opts.network,
           Privileged: false,
           ReadonlyRootfs: true,
           CapDrop: ['ALL'],
           Init: true,
-          // RT10: a workspace runs the repository's code as a second user, and the image's one program that steps down to
-          // that user needs its set-user-id bit to count. It has no capability to gain, and the image has no other such file.
-          SecurityOpt: workspace ? [] : ['no-new-privileges:true'],
+          // RT10: a workspace's first program starts the agent and the repository's code as two different users.
+          ...(workspace ? { CapAdd: ['SETUID', 'SETGID'] } : {}),
+          SecurityOpt: ['no-new-privileges:true'],
           // `exec`: what a build makes there is run by its tests.
           Tmpfs: { '/tmp': workspace ? `rw,exec,size=${workspace.tmpMiB}m` : 'rw,size=256m' },
           Memory: (workspace?.memoryMiB ?? opts.memoryMb ?? 512) * 1024 * 1024,

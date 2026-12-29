@@ -2,6 +2,17 @@
  * RT10: the size of a container that has a workspace. Builds need more than a chat agent's container. Half of the memory
  * may hold files, because an agent's files are kept in memory (BR1): the copied repositories and what a build makes.
  */
+/**
+ * BR1: a workspace's container starts as root, in one small program that keeps the right to change user and no other. It
+ * starts the agent as the usual user and the workspace's commands as another. Named here rather than left to the image, so
+ * that an image without that program starts nothing, instead of running the agent as root. The same as in its Dockerfile.
+ */
+export const WORKSPACE_LAUNCH = {
+  user: '0:0',
+  entrypoint: ['/opt/factory/workspace/as-builder', '--launch', '/opt/factory/workspace/entry.sh'],
+  command: ['node', '/opt/factory/workspace/start.mjs', 'python3', '-m', 'runtime'],
+} as const;
+
 export type WorkspaceSize = { cpuUnits: number; memoryMiB: number; tmpMiB: number };
 
 /** What both clouds accept for each size of processor, in MiB of memory. 1024 units are one processor. */
