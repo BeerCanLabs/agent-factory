@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   CreateSecretCommand,
+  DeleteSecretCommand,
   DescribeSecretCommand,
   GetSecretValueCommand,
   ListSecretsCommand,
@@ -17,6 +18,11 @@ export type SecretProvider = {
    * Used by the Keymaster to persist OAuth grants (§6.11 K2/K3). Never logs or echoes the value.
    */
   put?(secretName: string, value: string): Promise<void>;
+  /**
+   * Remove a stored secret. Optional: providers that cannot delete leave the value in place.
+   * Used when an admin removes a model provider and its key is no longer referenced. Never logs the value.
+   */
+  delete?(secretName: string): Promise<void>;
   /**
    * Whether a secret with this name has a non-empty value, without returning it (§6.11 K5.2). Optional: providers
    * without it are asked with `get`, and the value is discarded. See `secretPresent`.
@@ -52,10 +58,16 @@ export class SecretWriteNotImplementedError extends Error {
 }
 
 export type WritableSecretProvider = SecretProvider & { put: NonNullable<SecretProvider['put']> };
+export type DeletableSecretProvider = SecretProvider & { delete: NonNullable<SecretProvider['delete']> };
 
 /** The first provider that can write secrets, or undefined when none is configured. */
 export function writableProvider(providers: SecretProvider[]): WritableSecretProvider | undefined {
   return providers.find((p) => typeof p.put === 'function') as WritableSecretProvider | undefined;
+}
+
+/** The first provider that can delete secrets, or undefined when none is configured. */
+export function deletableProvider(providers: SecretProvider[]): DeletableSecretProvider | undefined {
+  return providers.find((p) => typeof p.delete === 'function') as DeletableSecretProvider | undefined;
 }
 
 export type BindResult =
@@ -279,6 +291,14 @@ export function awsSecretsManagerProvider(
         await call(new CreateSecretCommand({ Name: id, SecretString: value }));
       }
     },
+    async delete(secretName) {
+      const id = `${prefix}${secretName}`;
+      try {
+        await call(new DeleteSecretCommand({ SecretId: id, ForceDeleteWithoutRecovery: true }));
+      } catch (err) {
+        if (errorName(err) !== 'ResourceNotFoundException') throw err;
+      }
+    },
     async present() {
       // ListSecrets (metadata only, never values) for every secret under the prefix that has a current version;
       // secrets scheduled for deletion are not listed. Cheaper than a DescribeSecret per name.
@@ -420,6 +440,14 @@ export function gcpSecretManagerProvider(
           await cli(['versions', 'add', id, '--project', projectId, '--data-file=-'], value);
         }
       },
+      async delete(secretName) {
+        const id = toGcpSecretId(prefix, secretName);
+        try {
+          await cli(['delete', id, '--project', projectId, '--quiet']);
+        } catch (err) {
+          if (!/NOT_FOUND|not found/i.test(err instanceof Error ? err.message : String(err))) throw err;
+        }
+      },
       async has(secretName) {
         const id = toGcpSecretId(prefix, secretName);
         try {
@@ -505,6 +533,24 @@ export function gcpSecretManagerProvider(
           }
           if (!res.ok) {
             throw new Error(`GCP Secret Manager addVersion failed (${res.status})`);
+          }
+        },
+        'GCP Secret Manager call',
+      );
+    },
+    async delete(secretName) {
+      const id = toGcpSecretId(prefix, secretName);
+      await withTimeout(
+        timeoutMs,
+        async (signal) => {
+          const token = await tokenFn();
+          const res = await fetchFn(`${baseUrl}/secrets/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+            signal,
+          });
+          if (!res.ok && res.status !== 404) {
+            throw new Error(`GCP Secret Manager delete failed (${res.status})`);
           }
         },
         'GCP Secret Manager call',

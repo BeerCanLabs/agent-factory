@@ -27,6 +27,22 @@ export type ModelCapabilities = {
   cacheMinTokens?: number;
 };
 
+/** What a catalog row can do, for listing, sorting and filtering. Runtime serving still uses `modelCapabilities`. */
+export const CATALOG_CAPABILITY_NAMES = ['text', 'images', 'video', 'vision', 'reasoning', 'tools'] as const;
+export type CatalogCapability = (typeof CATALOG_CAPABILITY_NAMES)[number];
+
+export type CatalogCapabilityView = {
+  known: boolean;
+  capabilities: CatalogCapability[];
+};
+
+export type CatalogCapabilityMetadata = {
+  kind?: ModelKind;
+  vision?: boolean;
+  reasoning?: boolean;
+  tools?: boolean;
+};
+
 const DEFAULT_CHAT: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
   kind: 'chat',
   maxOutputTokens: 8192,
@@ -45,36 +61,73 @@ const CHAT_16K: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
   reasoning: false,
 };
 
-type PartialProfile = Partial<Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'>>;
+type PartialProfile = Partial<Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'>> & {
+  /** Whether this known family can use tools. Catalog listing only; `forcedToolChoice` is a different runtime rule. */
+  tools?: boolean;
+};
 
 /** Friendly catalog names and common vendor ids. Longer / more specific keys first. */
 const BY_NAME: Array<{ test: RegExp; profile: PartialProfile }> = [
-  { test: /imagine-video|lyria|tts|transcribe|embedding|aqa\b/i, profile: { kind: 'video', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0 } },
-  { test: /imagine-image|flash-image|pro-image|image-quality|image-preview|nano-banana/i, profile: { kind: 'image', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0 } },
+  { test: /imagine-video|lyria|tts|transcribe|embedding|aqa\b/i, profile: { kind: 'video', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0, tools: false } },
+  { test: /imagine-image|flash-image|pro-image|image-quality|image-preview|nano-banana/i, profile: { kind: 'image', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0, tools: false } },
   // Claude on the Anthropic API (and leftover Bedrock/Vertex ids).
-  { test: /claude-(sonnet|opus|haiku|fable|mythos)/i, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: true, reasoning: true } },
+  { test: /claude-(sonnet|opus|haiku|fable|mythos)/i, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: true, reasoning: true, tools: true } },
   // Gemini chat (not the image/video generators caught above).
-  { test: /gemini-4-argon|gemini-3\.8-flash(?!-)|gemini-3\.1-pro-preview(?!-)|gemini-3\.1-flash-lite(?!-image)|gemini-3-flash|gemini-2\.5-(flash|pro)(?!-image)|gemini-pro-latest|gemini-flash-latest|gemini-omni/i, profile: { ...CHAT_16K, jsonMode: 'mime_type', vision: true, reasoning: true } },
-  { test: /gemini-/i, profile: { ...CHAT_16K, jsonMode: 'mime_type', vision: true, reasoning: true } },
+  { test: /gemini-4-argon|gemini-3\.8-flash(?!-)|gemini-3\.1-pro-preview(?!-)|gemini-3\.1-flash-lite(?!-image)|gemini-3-flash|gemini-2\.5-(flash|pro)(?!-image)|gemini-pro-latest|gemini-flash-latest|gemini-omni/i, profile: { ...CHAT_16K, jsonMode: 'mime_type', vision: true, reasoning: true, tools: true } },
+  { test: /gemini-/i, profile: { ...CHAT_16K, jsonMode: 'mime_type', vision: true, reasoning: true, tools: true } },
   // xAI chat.
-  { test: /grok-4\.7|grok-4\.20|grok-4\.[3-6]|grok-4$/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true } },
-  { test: /grok-4\.20-0309-reasoning|grok-4\.20-multi-agent/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true } },
-  { test: /grok-build/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: false, reasoning: false } },
+  { test: /grok-4\.7|grok-4\.20|grok-4\.[3-6]|grok-4$/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true, tools: true } },
+  { test: /grok-4\.20-0309-reasoning|grok-4\.20-multi-agent/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true, tools: true } },
+  { test: /grok-build/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: false, reasoning: false, tools: true } },
   // Bedrock open models.
-  { test: /deepseek/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
-  { test: /minimax/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
-  { test: /kimi|moonshot/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
-  { test: /glm-5|zai\.glm/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
-  { test: /qwen/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: false } },
-  { test: /gpt-oss/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
+  { test: /deepseek/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true, tools: true } },
+  { test: /minimax/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true, tools: true } },
+  { test: /kimi|moonshot/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true, tools: true } },
+  { test: /glm-5|zai\.glm/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true, tools: true } },
+  { test: /qwen/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: false, tools: true } },
+  { test: /gpt-oss/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true, tools: true } },
 ];
 
-function kindAndIo(modelId: string): Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> {
+function familyProfile(modelId: string): PartialProfile | undefined {
   const id = modelId ?? '';
   for (const row of BY_NAME) {
-    if (row.test.test(id)) return { ...DEFAULT_CHAT, ...row.profile };
+    if (row.test.test(id)) return row.profile;
   }
-  return { ...DEFAULT_CHAT };
+  return undefined;
+}
+
+function kindAndIo(modelId: string): Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> {
+  const profile = familyProfile(modelId);
+  if (!profile) return { ...DEFAULT_CHAT };
+  const { tools: _tools, ...runtime } = profile;
+  return { ...DEFAULT_CHAT, ...runtime };
+}
+
+function namesFrom(kind: ModelKind, vision: boolean, reasoning: boolean, tools: boolean): CatalogCapability[] {
+  const out: CatalogCapability[] = [];
+  if (kind === 'image') out.push('images');
+  else if (kind === 'video') out.push('video');
+  else out.push('text');
+  if (vision) out.push('vision');
+  if (reasoning) out.push('reasoning');
+  if (tools) out.push('tools');
+  return out;
+}
+
+/**
+ * Capabilities shown on the catalog. Known families come from the same table as the runtime profile, plus a tools flag.
+ * Provider metadata, when present, fills or overrides those flags. An unrecognised model with no metadata is unknown.
+ */
+export function catalogCapabilities(modelId: string, metadata?: CatalogCapabilityMetadata): CatalogCapabilityView {
+  const family = familyProfile(modelId);
+  const meta = metadata ?? {};
+  const hasMeta = meta.kind !== undefined || meta.vision !== undefined || meta.reasoning !== undefined || meta.tools !== undefined;
+  if (!family && !hasMeta) return { known: false, capabilities: [] };
+  const kind = meta.kind ?? family?.kind ?? 'chat';
+  const vision = meta.vision ?? family?.vision ?? false;
+  const reasoning = meta.reasoning ?? family?.reasoning ?? false;
+  const tools = meta.tools ?? family?.tools ?? kind === 'chat';
+  return { known: true, capabilities: namesFrom(kind, vision, reasoning, tools) };
 }
 
 /**

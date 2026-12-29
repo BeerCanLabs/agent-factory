@@ -116,6 +116,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
     hostedIn: ['packages/executive', 'packages/control-plane'],
     owns: [
       'packages/control-plane/src/models.ts',
+      'packages/control-plane/src/model-providers.ts',
       'packages/control-plane/src/model-access.ts',
       'packages/control-plane/src/model-probe-state.ts',
       'packages/control-plane/src/readiness.ts',

@@ -15,7 +15,8 @@ import {
 import { factoryApi } from '../api/client.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
-import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse, CloudProviderInfo, ModelAccessGrant } from '../api/types.js';
+import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse, CloudProviderInfo, ModelAccessGrant, ConnectedProvider, ProviderPreview } from '../api/types.js';
+import { CAPABILITY_FILTERS, capabilityText, filterModels, nextSort, sortMark, sortModels, type CatalogSortDir, type CatalogSortKey } from './models-catalog-model.js';
 import { RESTRICT_LABEL, approvedAgentsLine, restrictConfirm, restrictResultLine, revokeConfirm } from './model-access-model.js';
 import { recommendedCloudProvider } from '../components/cloud-onboarding-model.js';
 import { OnboardVendorModal } from '../components/OnboardVendorModal.js';
@@ -55,6 +56,16 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   const [cloudProviders, setCloudProviders] = useState<CloudProviderInfo[]>([]);
   const [onboardCloud, setOnboardCloud] = useState<CloudProviderInfo['id'] | undefined>(undefined);
   const [search, setSearch] = useState('');
+  const [capabilityFilter, setCapabilityFilter] = useState('all');
+  const [sortKey, setSortKey] = useState<CatalogSortKey | null>(null);
+  const [sortDir, setSortDir] = useState<CatalogSortDir>('asc');
+  const [providers, setProviders] = useState<ConnectedProvider[]>([]);
+  const [editingProvider, setEditingProvider] = useState<ProviderPreview | null>(null);
+  const [removingProvider, setRemovingProvider] = useState<ProviderPreview | null>(null);
+  const [replacements, setReplacements] = useState<Record<string, string>>({});
+  const [newDefault, setNewDefault] = useState('');
+  const [takingOut, setTakingOut] = useState<string | null>(null);
+  const [providerBusy, setProviderBusy] = useState(false);
   const [retiringModel, setRetiringModel] = useState<string | null>(null);
   const [settingDefault, setSettingDefault] = useState<string | null>(null);
   // M6: models kept for approved agents, and which agents are approved.
@@ -72,6 +83,10 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
     try {
       const data = await factoryApi.getDynamicModelCatalog();
       setCatalog(data);
+      factoryApi
+        .listModelProviders()
+        .then((r) => setProviders(r.providers ?? []))
+        .catch(() => setProviders([]));
       if (canManageCatalogModels(whoami) && (data.models ?? []).some((m) => m.restricted)) {
         factoryApi
           .listModelAccess()
@@ -193,21 +208,64 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
     }
   };
 
-  const filteredOffered = (catalog?.models ?? []).filter((m) => {
-    const q = search.toLowerCase();
-    return (
-      m.name.toLowerCase().includes(q) ||
-      m.id.toLowerCase().includes(q) ||
-      (m.vendorId ?? '').toLowerCase().includes(q) ||
-      (m.connectionName ?? '').toLowerCase().includes(q) ||
-      modelDisplayLabel(m).toLowerCase().includes(q)
-    );
-  });
+  const filteredOffered = sortModels(filterModels(catalog?.models ?? [], search, capabilityFilter), sortKey, sortDir);
+
+  const clickSort = (key: CatalogSortKey) => {
+    const next = nextSort(sortKey, sortDir, key);
+    setSortKey(next.key);
+    setSortDir(next.dir);
+  };
+
+  const openEdit = async (id: string) => {
+    setError(null);
+    try {
+      const preview = await factoryApi.getModelProvider(id);
+      setEditingProvider(preview);
+      setRemovingProvider(null);
+      setTakingOut(null);
+      setReplacements({});
+      setNewDefault('');
+    } catch (e: unknown) {
+      setError(failed('open the provider', e));
+    }
+  };
+
+  const openRemove = async (id: string) => {
+    setError(null);
+    try {
+      const preview = await factoryApi.getModelProvider(id);
+      setRemovingProvider(preview);
+      setEditingProvider(null);
+      setTakingOut(null);
+      setReplacements({});
+      setNewDefault('');
+    } catch (e: unknown) {
+      setError(failed('open the provider', e));
+    }
+  };
+
+  const closeProviderDialogs = () => {
+    setEditingProvider(null);
+    setRemovingProvider(null);
+    setTakingOut(null);
+    setReplacements({});
+    setNewDefault('');
+  };
+
+  const replacementReady = (preview: ProviderPreview, modelName?: string) => {
+    const affected = modelName
+      ? preview.affectedAgents.filter((a) => a.models.includes(modelName))
+      : preview.affectedAgents;
+    if (affected.some((a) => !replacements[a.agentId])) return false;
+    const removingDefault = modelName ? preview.default === modelName : preview.suppliesDefault;
+    if (removingDefault && !newDefault) return false;
+    return true;
+  };
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-4 animate-fade-in">
       {/* Office Header Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex items-start gap-4">
           <div className="w-12 h-12 rounded-xl bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 flex items-center justify-center text-purple-600 dark:text-purple-400 shrink-0">
             <Cpu className="w-6 h-6" />
@@ -217,7 +275,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
               <h1 className="text-lg font-bold text-slate-900 dark:text-white">{screenTitle('models')}</h1>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              The AI models your agents can use. Connect a provider, choose its models and set the default. Each model shows whether it is paid by an API key or a subscription.
+              The AI models your agents can use. Sort or filter the table, or manage a connected provider.
             </p>
           </div>
         </div>
@@ -264,8 +322,32 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
 
       {error ? <ErrorBanner error={error} onDismiss={() => setError(null)} /> : null}
 
+      {manages && providers.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 shadow-sm" data-testid="connected-providers">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-1">Connected providers</h2>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {providers.map((p) => (
+              <div key={p.id} className="py-1 flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <div className="font-semibold text-slate-900 dark:text-white truncate">{p.name}</div>
+                  <div className="text-[11px] text-slate-500 shrink-0">{p.modelCount} {p.modelCount === 1 ? 'model' : 'models'}{p.kind === 'subscription' ? ' · subscription' : ''}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => void openEdit(p.id)} className="px-2.5 py-1 text-[11px] font-medium text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded">
+                    Edit models
+                  </button>
+                  <button type="button" onClick={() => void openRemove(p.id)} className="px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded">
+                    Remove provider
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Offered Models Section */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -280,15 +362,31 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             </p>
           </div>
 
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              placeholder="Search models..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white w-64"
-            />
+          <div className="flex items-center gap-2 flex-wrap">
+            <label className="text-[11px] text-slate-500 flex items-center gap-1">
+              Capability
+              <select
+                value={capabilityFilter}
+                onChange={(e) => setCapabilityFilter(e.target.value)}
+                className="text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white"
+                data-testid="capability-filter"
+              >
+                <option value="all">All</option>
+                {CAPABILITY_FILTERS.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                placeholder="Search models..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white w-64"
+              />
+            </div>
           </div>
         </div>
 
@@ -334,10 +432,27 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500">
                 <tr>
-                  <th className="p-3">Model name</th>
-                  <th className="p-3">Provider</th>
+                  <th className="p-3" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('name')} className="font-semibold" data-testid="sort-name">
+                      Model name{sortMark(sortKey === 'name', sortDir)}
+                    </button>
+                  </th>
+                  <th className="p-3" aria-sort={sortKey === 'provider' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('provider')} className="font-semibold" data-testid="sort-provider">
+                      Provider{sortMark(sortKey === 'provider', sortDir)}
+                    </button>
+                  </th>
+                  <th className="p-3" aria-sort={sortKey === 'capabilities' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('capabilities')} className="font-semibold" data-testid="sort-capabilities">
+                      Capabilities{sortMark(sortKey === 'capabilities', sortDir)}
+                    </button>
+                  </th>
                   <th className="p-3">Provider's model name</th>
-                  <th className="p-3 text-right">Price per million tokens (a token is about three quarters of a word)</th>
+                  <th className="p-3 text-right" aria-sort={sortKey === 'price' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" onClick={() => clickSort('price')} className="font-semibold" data-testid="sort-price">
+                      Price per million tokens (a token is about three quarters of a word){sortMark(sortKey === 'price', sortDir)}
+                    </button>
+                  </th>
                   <th className="p-3 text-right">Actions</th>
                 </tr>
               </thead>
@@ -394,6 +509,9 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                         {model.vendorId ?? model.provider}
                       </span>
+                    </td>
+                    <td className="p-3 text-slate-600 dark:text-slate-400" data-testid={`capabilities-${model.name}`}>
+                      {capabilityText(model)}
                     </td>
                     <td className="p-3 font-mono text-slate-600 dark:text-slate-400 text-[11px]">
                       {model.id}
@@ -499,6 +617,185 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       )}
 
       {manages && <HelperModelsPanel />}
+
+      {(editingProvider || removingProvider) && (
+        <div className="fixed inset-0 z-40 bg-slate-950/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" data-testid="provider-dialog">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 w-full max-w-2xl max-h-[80vh] overflow-auto space-y-3 text-xs">
+            {editingProvider && (
+              <>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Edit models · {editingProvider.provider.name}</h2>
+                <div>
+                  <div className="font-semibold mb-1">Already brought in</div>
+                  {editingProvider.models.map((m) => (
+                    <div key={m.name} className="flex items-center justify-between py-1">
+                      <span>{m.name}</span>
+                      <button type="button" className="text-rose-600" onClick={() => { setTakingOut(m.name); setReplacements({}); setNewDefault(''); }}>
+                        Take out
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  <div className="font-semibold mb-1">Offered, not added yet</div>
+                  {editingProvider.offered.length === 0 ? (
+                    <p className="text-slate-500">No other models are listed for this provider right now.</p>
+                  ) : (
+                    editingProvider.offered.map((s) => (
+                      <div key={s.rawId} className="flex items-center justify-between py-1">
+                        <span>{s.suggestedFriendlyName || s.rawId}</span>
+                        <button
+                          type="button"
+                          className="text-purple-600"
+                          disabled={providerBusy}
+                          onClick={() => {
+                            setProviderBusy(true);
+                            factoryApi
+                              .editModelProvider(editingProvider.provider.id, {
+                                add: [{ name: s.suggestedFriendlyName || s.rawId, id: s.rawId, price: s.suggestedPrice }],
+                              })
+                              .then(() => {
+                                setSuccessMsg(`Added ${s.suggestedFriendlyName || s.rawId}.`);
+                                closeProviderDialogs();
+                                void loadCatalog();
+                              })
+                              .catch((e: unknown) => setError(failed('add the model', e)))
+                              .finally(() => setProviderBusy(false));
+                          }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+                {takingOut && (
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-2" data-testid="take-out-confirm">
+                    <p>Taking out {takingOut}. Pick a replacement for each agent that uses it.</p>
+                    {editingProvider.affectedAgents.filter((a) => a.models.includes(takingOut)).map((a) => (
+                      <label key={a.agentId} className="flex items-center justify-between gap-2">
+                        <span>{a.agentId}</span>
+                        <select
+                          value={replacements[a.agentId] ?? ''}
+                          onChange={(e) => setReplacements((cur) => ({ ...cur, [a.agentId]: e.target.value }))}
+                          className="border rounded px-2 py-1 bg-slate-50 dark:bg-slate-950"
+                        >
+                          <option value="">Pick a model</option>
+                          {editingProvider.replacements.filter((m) => m.name !== takingOut).map((m) => (
+                            <option key={m.name} value={m.name}>{m.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                    {editingProvider.default === takingOut && (
+                      <label className="flex items-center justify-between gap-2">
+                        <span>New default model</span>
+                        <select value={newDefault} onChange={(e) => setNewDefault(e.target.value)} className="border rounded px-2 py-1 bg-slate-50 dark:bg-slate-950">
+                          <option value="">Pick a default</option>
+                          {editingProvider.replacements.filter((m) => m.name !== takingOut).map((m) => (
+                            <option key={m.name} value={m.name}>{m.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => setTakingOut(null)}>Cancel</button>
+                      <button
+                        type="button"
+                        disabled={!replacementReady(editingProvider, takingOut) || providerBusy}
+                        className="px-3 py-1 bg-rose-600 text-white rounded disabled:opacity-50"
+                        onClick={() => {
+                          setProviderBusy(true);
+                          factoryApi
+                            .editModelProvider(editingProvider.provider.id, {
+                              remove: [takingOut],
+                              replacements,
+                              ...(newDefault ? { newDefault } : {}),
+                            })
+                            .then(() => {
+                              setSuccessMsg(`Took out ${takingOut}.`);
+                              closeProviderDialogs();
+                              void loadCatalog();
+                            })
+                            .catch((e: unknown) => setError(failed('take the model out', e)))
+                            .finally(() => setProviderBusy(false));
+                        }}
+                      >
+                        Confirm
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <button type="button" onClick={closeProviderDialogs}>Close</button>
+                </div>
+              </>
+            )}
+            {removingProvider && (
+              <>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">Remove provider · {removingProvider.provider.name}</h2>
+                <p>This retires these models: {removingProvider.models.map((m) => m.name).join(', ') || 'none'}.</p>
+                {removingProvider.affectedAgents.length > 0 && (
+                  <div className="space-y-2" data-testid="remove-replacements">
+                    <p>These agents use them. Pick a replacement for each so none is left without a working model.</p>
+                    {removingProvider.affectedAgents.map((a) => (
+                      <label key={a.agentId} className="flex items-center justify-between gap-2">
+                        <span>{a.agentId} ({a.models.join(', ')})</span>
+                        <select
+                          value={replacements[a.agentId] ?? ''}
+                          onChange={(e) => setReplacements((cur) => ({ ...cur, [a.agentId]: e.target.value }))}
+                          className="border rounded px-2 py-1 bg-slate-50 dark:bg-slate-950"
+                        >
+                          <option value="">Pick a model</option>
+                          {removingProvider.replacements.map((m) => (
+                            <option key={m.name} value={m.name}>{m.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {removingProvider.suppliesDefault && (
+                  <label className="flex items-center justify-between gap-2">
+                    <span>New default model</span>
+                    <select value={newDefault} onChange={(e) => setNewDefault(e.target.value)} className="border rounded px-2 py-1 bg-slate-50 dark:bg-slate-950" data-testid="new-default">
+                      <option value="">Pick a default</option>
+                      {removingProvider.replacements.map((m) => (
+                        <option key={m.name} value={m.name}>{m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={closeProviderDialogs} data-testid="cancel-remove-provider">Cancel</button>
+                  <button
+                    type="button"
+                    disabled={!replacementReady(removingProvider) || providerBusy}
+                    className="px-3 py-1 bg-rose-600 text-white rounded disabled:opacity-50"
+                    data-testid="confirm-remove-provider"
+                    onClick={() => {
+                      setProviderBusy(true);
+                      factoryApi
+                        .removeModelProvider(removingProvider.provider.id, {
+                          replacements,
+                          ...(newDefault ? { newDefault } : {}),
+                        })
+                        .then(() => {
+                          setSuccessMsg(`Removed ${removingProvider.provider.name}.`);
+                          closeProviderDialogs();
+                          void loadCatalog();
+                        })
+                        .catch((e: unknown) => setError(failed('remove the provider', e)))
+                        .finally(() => setProviderBusy(false));
+                    }}
+                  >
+                    Remove provider
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Onboard Vendor Modal */}
       <OnboardVendorModal

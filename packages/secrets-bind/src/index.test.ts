@@ -90,6 +90,23 @@ describe('bindSecrets', () => {
     );
   });
 
+  it('deletes an AWS secret by name and treats a missing secret as already gone', async () => {
+    const { client, calls } = fakeSecrets((c) => {
+      if (c.name === 'DeleteSecretCommand' && c.input.SecretId === 'factory/prod/GONE') throw notFound();
+      return {};
+    });
+    const provider = awsSecretsManagerProvider('factory/prod/', client);
+    await provider.delete!('GEMINI_API_KEY');
+    await provider.delete!('GONE');
+    assert.deepEqual(
+      calls.map((c) => [c.name, c.input.SecretId, c.input.ForceDeleteWithoutRecovery]),
+      [
+        ['DeleteSecretCommand', 'factory/prod/GEMINI_API_KEY', true],
+        ['DeleteSecretCommand', 'factory/prod/GONE', true],
+      ],
+    );
+  });
+
   it('K6: treats a stored value of exactly None as missing', async () => {
     const { client } = fakeSecrets(() => ({ SecretString: 'None' }));
     assert.equal(await awsSecretsManagerProvider('factory/prod/', client).get('X'), undefined);

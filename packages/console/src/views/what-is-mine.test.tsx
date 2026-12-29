@@ -259,13 +259,15 @@ function stubCatalog(): () => void {
     templates: {},
   };
   const api = factoryApi as unknown as Record<string, unknown>;
-  const saved = { cat: api.getDynamicModelCatalog, spend: api.getSubscriptionSpend };
+  const saved = { cat: api.getDynamicModelCatalog, spend: api.getSubscriptionSpend, providers: api.listModelProviders };
   api.getDynamicModelCatalog = async () => catalog;
+  api.listModelProviders = async () => ({ providers: [] });
   api.getSubscriptionSpend = async () => {
     throw new Error('not used here');
   };
   return () => {
     api.getDynamicModelCatalog = saved.cat;
+    api.listModelProviders = saved.providers;
     api.getSubscriptionSpend = saved.spend;
   };
 }

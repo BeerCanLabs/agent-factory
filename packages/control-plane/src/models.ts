@@ -1,6 +1,6 @@
 import { StateFile, StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import type { Price } from '@beercanlabs/factory-budget';
-import { formatModelDisplayLabel, type CatalogEntry, type ServiceTier } from '@beercanlabs/factory-executive';
+import { catalogCapabilities, formatModelDisplayLabel, type CatalogCapabilityView, type CatalogEntry, type ServiceTier } from '@beercanlabs/factory-executive';
 
 /**
  * Dynamic Model Catalog & Persistence (§6.9 M1–M5, GAP-162, GAP-245).
@@ -71,6 +71,7 @@ export interface EnrichedModelView extends StoredModel {
   connectionName?: string;
   dailyTokenCap?: number;
   displayLabel: string;
+  capabilities: CatalogCapabilityView;
 }
 
 export type ModelConnectionMetadata = {
@@ -290,7 +291,18 @@ export class ModelStore {
         credentialMode: isSub ? 'subscription' : 'api-key',
         connectionName,
       }),
+      capabilities: catalogCapabilities(m.id || m.name),
     };
+  }
+
+  /** Catalog as last saved, so a provider removal that fails partway can put it back. */
+  snapshot(): { version: number; defaultModel?: string; models: Record<string, StoredModel>; staged: StagedModel[] } {
+    return JSON.parse(JSON.stringify(this.document())) as { version: number; defaultModel?: string; models: Record<string, StoredModel>; staged: StagedModel[] };
+  }
+
+  restore(snap: { version: number; defaultModel?: string; models: Record<string, StoredModel>; staged: StagedModel[] }): void {
+    this.adopt(snap);
+    this.persist();
   }
 
   getOffered(name: string): StoredModel | undefined {

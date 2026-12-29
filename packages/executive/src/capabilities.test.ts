@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyMaxTokens, modelCapabilities } from './capabilities.js';
+import { applyMaxTokens, catalogCapabilities, modelCapabilities } from './capabilities.js';
 import { fromAnthropicMessages, fromConverse, openAiMessageContent, parseChatRequest, toAnthropicMessages, toConverse, toOpenAiMessages } from './models.js';
 
 describe('capability profile (tokens, JSON, vision, kind)', () => {
@@ -43,6 +43,18 @@ describe('capability profile (tokens, JSON, vision, kind)', () => {
     assert.equal(modelCapabilities('gemini-4-argon').jsonMode, 'mime_type');
     assert.equal(modelCapabilities('claude-haiku-5-5').jsonMode, 'prompt');
     assert.equal(modelCapabilities('deepseek-v3.2').jsonMode, 'prompt');
+  });
+
+  it('lists catalog capabilities for known families and marks unrecognised models unknown', () => {
+    assert.deepEqual(catalogCapabilities('gemini-3.1-pro-preview').capabilities, ['text', 'vision', 'reasoning', 'tools']);
+    assert.deepEqual(catalogCapabilities('gemini-3-pro-image').capabilities, ['images']);
+    assert.deepEqual(catalogCapabilities('grok-imagine-image-2.0-grok-sub').capabilities, ['images']);
+    assert.equal(catalogCapabilities('some-custom-model').known, false);
+    assert.deepEqual(catalogCapabilities('some-custom-model').capabilities, []);
+    assert.deepEqual(catalogCapabilities('some-custom-model', { tools: true, vision: true }).capabilities, ['text', 'vision', 'tools']);
+    // Runtime serving is unchanged: an unrecognised id still gets the default chat profile.
+    assert.equal(modelCapabilities('some-custom-model').kind, 'chat');
+    assert.equal('tools' in modelCapabilities('gemini-3.1-pro-preview'), false);
   });
 
   it('fills a default max token cap and clamps a request that is too large', () => {

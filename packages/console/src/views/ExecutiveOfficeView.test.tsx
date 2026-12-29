@@ -12,4 +12,12 @@ describe('empty model catalog', () => {
     assert.match(src, /setIsOnboardModalOpen\(true\)/);
     assert.match(src, /Add an AI provider/);
   });
+
+  it('sorts and filters the models table and offers provider management to an admin', () => {
+    assert.match(src, /sort-provider/);
+    assert.match(src, /capability-filter/);
+    assert.match(src, /Connected providers/);
+    assert.match(src, /Edit models/);
+    assert.match(src, /Remove provider/);
+  });
 });

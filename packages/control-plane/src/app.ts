@@ -94,6 +94,7 @@ import {
   type SpeakAsGrantStore,
 } from '@beercanlabs/factory-bouncer';
 import { ModelAccessStore, applyApprovedModelAccess, canManageModels, handleModelAccessRoutes, isModelAccessChange, isRestricted, ledgerModelAccessDenied, modelAccessOf, policyModels, restrictedAccessFor, restrictedRefusal } from './model-access.js';
+import { handleModelProviderRoutes } from './model-providers.js';
 import { validatePolicy, applyModelsRemoval, effectiveAgentModels, GLOBAL_POLICY_ID, type AgentPolicy, type PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
@@ -219,7 +220,7 @@ import { placementOfAgent, topologyOf } from './topology.js';
 import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, wireDeployLockRelease, type FleetStateStore } from './fleet-state.js';
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
-import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
+import { catalogCapabilities, formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
 import { wakeKeyOf, wakeOnce } from './wake-key.js';
 import { heldApprovalView, isAnotherPerson, listedRun, mayListRunError, openedRun, openRunContent, shownRun, type StoredRun } from './run-view.js';
 import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
@@ -1413,6 +1414,7 @@ export function enrichedCatalogModelsForNames(state: FactoryState, names: Readon
           credentialMode: isSub ? 'subscription' : 'api-key',
           connectionName,
         }),
+        capabilities: catalogCapabilities(entry.id || name),
         admittedAt: '',
       });
     }
@@ -1471,6 +1473,7 @@ export function visibleModelsForPrincipal(state: FactoryState, principal: Princi
         name,
         provider: entry.provider,
         ...(entry.price ? { price: entry.price } : {}),
+        capabilities: catalogCapabilities(entry.id || name),
       });
     }
   }
@@ -6668,6 +6671,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   // Set factory default model (§6.9 M2, M3, GAP-168)
   // M6 (GAP-460): restricted models and the agents approved to use them.
   if ((path === '/api/v1/model-access' || /^\/api\/v1\/models\/[^/]+\/restricted$/.test(path) || /^\/api\/v1\/agents\/[^/]+\/model-access(?:\/[^/]+)?$/.test(path)) && (await handleModelAccessRoutes(state, req, res, path))) return;
+
+  if ((path === '/api/v1/models/providers' || path.startsWith('/api/v1/models/providers/') || /^\/api\/v1\/models\/[^/]+\/retire-preview$/.test(path)) && (await handleModelProviderRoutes(state, req, res, path))) return;
 
   if (path === '/api/v1/models/default' && req.method === 'PUT') {
     const principal = await requirePrivilege(req, res, state, 'models.manage');
