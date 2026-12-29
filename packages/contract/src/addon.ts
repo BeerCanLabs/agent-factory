@@ -51,9 +51,13 @@ export function addonOfRoute(route: string): string | undefined {
 /** The private name the landing zones give an add-on: `factory-addon-<name>`, alone or in the factory's namespace. */
 export const ADDON_HOST_PREFIX = 'factory-addon-';
 
+/** Google Cloud names the address itself: `<factory>-addon-<name>-<project number>.<region>.run.app`, or an older form that ends in `.a.run.app`. */
+const CLOUD_RUN_ADDON_HOST = /^[a-z0-9-]+-addon-[a-z0-9-]+\.[a-z0-9-]+\.run\.app\.?$/;
+
 /** E1, AS6: whether a host (or a `*.` pattern) is an add-on's own address, which only the `/addons/` route may reach. */
 export function isAddonHost(host: string): boolean {
-  return host.trim().toLowerCase().replace(/^\*\./, '').startsWith(ADDON_HOST_PREFIX);
+  const h = host.trim().toLowerCase().replace(/^\*\./, '');
+  return h.startsWith(ADDON_HOST_PREFIX) || CLOUD_RUN_ADDON_HOST.test(h);
 }
 
 export const ADDON_ACTION_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;

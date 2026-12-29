@@ -6,11 +6,12 @@ import http from 'node:http';
 import net from 'node:net';
 import { RunTokens, loadAsKeySet, mintAddonAssertion, publicJwksOf, verifyAddonAssertion } from '@beercanlabs/factory-auth';
 import { createGatekeeperEgress, routeProblem, type ControlClient, type RunContext } from './gatekeeper-egress.js';
-import { addonHeaders, addonTemplateProblem, addonUpstream, parseAddonUrl } from './addon-route.js';
+import { addonHeaders, addonIdentityFromEnv, addonTemplateProblem, addonUpstream, parseAddonUrl } from './addon-route.js';
 import { hostGranted, parseHostGrant } from './dial.js';
 
 const ISS = 'https://factory.example.test';
 const TEMPLATE = 'http://factory-addon-{name}:{port}';
+const CLOUD_RUN = 'https://factory-dev-addon-{name}-123.us-central1.run.app';
 const listen = (s: http.Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as net.AddressInfo).port)));
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: string; caller: Awaited<ReturnType<typeof verifyAddonAssertion>> };
 
@@ -239,6 +240,37 @@ describe('AS6 an agent reaches an add-on only through its own route', { concurre
     assert.equal(rows.length, 5, 'one row a call');
   });
 
+  it('AS6: where the platform checks the caller, the gatekeeper-egress names itself to that add-on, and an agent cannot', async () => {
+    const asked: string[] = [];
+    const named = await start({ addonIdentity: async (origin) => (asked.push(origin), 'google-token') });
+    assert.equal((await send(REVIEWS, { at: named, headers: { 'x-serverless-authorization': 'Bearer forged' } })).status, 200);
+    assert.deepEqual(asked, [`http://factory-addon-fleet:${addonPort}`], 'the token is for this address only');
+    assert.equal(seen[0]!.headers['x-serverless-authorization'], 'Bearer google-token');
+    assert.equal(seen[0]!.caller?.agentId, 'acme-rev', 'the assertion still says which agent');
+    await send(REVIEWS, { headers: { 'x-serverless-authorization': 'Bearer forged' } });
+    assert.equal(seen[1]!.headers['x-serverless-authorization'], undefined, 'nor where nothing is checked');
+    assert.ok(!JSON.stringify(rows).includes('google-token'));
+
+    rows.length = seen.length = minted = 0;
+    const silent = await start({ addonIdentity: async () => { throw new Error('no metadata server'); } });
+    await refused(send(REVIEWS, { at: silent }), 503, 'addon_unavailable');
+    assert.deepEqual([seen.length, minted, rows[0]!.reason], [0, 0, 'identity_unavailable']);
+  });
+
+  it('AS6: the Google token comes from the metadata server, for one address', async () => {
+    assert.equal(addonIdentityFromEnv(undefined), undefined);
+    assert.throws(() => addonIdentityFromEnv('aws'), /google/);
+    const urls: string[] = [];
+    const identity = (status: number, text: string) => addonIdentityFromEnv('google', (async (url: string, init: RequestInit) => {
+      urls.push(url);
+      assert.equal((init.headers as Record<string, string>)['Metadata-Flavor'], 'Google');
+      return new Response(text, { status });
+    }) as never)!;
+    assert.equal(await identity(200, 'tok\n')('https://factory-dev-addon-fleet-123.us-central1.run.app'), 'tok');
+    assert.equal(new URL(urls[0]!).searchParams.get('audience'), 'https://factory-dev-addon-fleet-123.us-central1.run.app');
+    for (const [status, text] of [[404, 'no'], [200, '']] as const) await assert.rejects(identity(status, text)('https://x'), /no token/);
+  });
+
   it('AS6 E1: a metadata address is refused here too, and there is no second way to an add-on', async () => {
     resolved = '169.254.169.254';
     await refused(send(REVIEWS), 503, 'addon_unavailable');
@@ -256,6 +288,11 @@ describe('AS6 an agent reaches an add-on only through its own route', { concurre
     }
     assert.equal(seen.length, 0);
     assert.equal(parseHostGrant('factory-addon-fleet:8080'), undefined);
+    const onCloudRun = 'factory-dev-addon-fleet-123.us-central1.run.app';
+    assert.equal(parseHostGrant(onCloudRun), undefined);
+    assert.equal(hostGranted(['*.run.app'], onCloudRun, 443), false);
+    assert.equal(hostGranted(['*.run.app'], 'factory-dev-cp-123.us-central1.run.app', 443), true);
+    assert.match(routeProblem({ id: 'sys', kind: 'http', upstream: `https://${onCloudRun}` }, true)!, /AS6/);
     assert.equal(hostGranted(['*.ns.internal:8080'], 'factory-addon-fleet.ns.internal', 8080), false);
     assert.match(routeProblem({ id: 'addons', kind: 'http', upstream: 'https://x.test' })!, /AS6/);
     assert.match(routeProblem({ id: 'sys', kind: 'http', upstream: 'https://factory-addon-fleet.ns:8080' }, true)!, /AS6/);
@@ -269,10 +306,11 @@ describe('AS6 the address and the headers', () => {
     for (const u of ['/addonsx/fleet', '/x/addons/fleet', '/ADDONS/fleet']) assert.equal(parseAddonUrl(u), undefined);
   });
   it('AS6: takes only a template whose hosts every other rule recognises', () => {
-    for (const t of [TEMPLATE, 'http://factory-addon-{name}.ns.internal:{port}', 'https://factory-addon-{name}:{port}/']) assert.equal(addonTemplateProblem(t), undefined, t);
-    for (const t of ['http://{name}:{port}', 'http://factory-addon-{name}', 'http://factory-addon-{name}@evil:{port}', 'http://evil/factory-addon-{name}:{port}', 'http://factory-addon-{name}:{port}/x']) assert.ok(addonTemplateProblem(t), t);
+    for (const t of [TEMPLATE, 'http://factory-addon-{name}.ns.internal:{port}', 'https://factory-addon-{name}:{port}/', CLOUD_RUN]) assert.equal(addonTemplateProblem(t), undefined, t);
+    for (const t of ['http://{name}:{port}', 'http://factory-addon-{name}', 'http://factory-addon-{name}@evil:{port}', 'http://evil/factory-addon-{name}:{port}', 'http://factory-addon-{name}:{port}/x', 'http://factory-dev-addon-{name}-123.us-central1.run.app', 'https://{name}-123.us-central1.run.app', `${CLOUD_RUN}.example`]) assert.ok(addonTemplateProblem(t), t);
     assert.throws(() => createGatekeeperEgress({ routes: [], prices: {}, runTokens: { verify: async () => null }, control: {} as never, providers: [], addonUpstream: 'http://{name}:{port}' }), /factory-addon/);
     assert.equal(addonUpstream('http://factory-addon-{name}.ns:{port}', { name: 'fleet', port: 8080 }), 'http://factory-addon-fleet.ns:8080/fleet');
+    assert.equal(addonUpstream(CLOUD_RUN, { name: 'fleet', port: 8080 }), 'https://factory-dev-addon-fleet-123.us-central1.run.app/fleet');
     assert.equal(addonUpstream(TEMPLATE, { name: 'x/../y', port: 8080 }), undefined);
     assert.equal(addonUpstream(TEMPLATE, { name: 'fleet', port: 70000 }), undefined);
   });

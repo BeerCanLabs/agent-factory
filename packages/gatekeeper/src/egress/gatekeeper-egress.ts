@@ -324,8 +324,10 @@ export type GatekeeperEgressOptions = {
    * or a factory system that resolves to a private or loopback address is refused. Never link-local or metadata.
    */
   privateHosts?: readonly string[];
-  /** §6.20 AS6: where this landing zone puts add-ons, as `http://factory-addon-{name}[.<namespace>]:{port}`. Absent: none can be reached. */
+  /** §6.20 AS6: where this landing zone puts add-ons, as `http://factory-addon-{name}[.<namespace>]:{port}` or Cloud Run's address. Absent: none can be reached. */
   addonUpstream?: string;
+  /** §6.20 AS6: where the platform itself checks who calls an add-on (Cloud Run), a token that names this process to one address. */
+  addonIdentity?: (origin: string) => Promise<string>;
   /** Tests: replaces the system resolver for agents' connections. */
   resolveHost?: Resolve;
   /** How often each open tunnel's run is checked (default 1 s), and how long a tunnel outlives checks that fail (default 30 s). */
@@ -3245,6 +3247,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     call?.start();
     if ((granted.hold || (namesRestliMethod(req.headers) && addon.actions.some((a) => a.hold))) && (await holdOrRelease(req, res, ctx, route, target.rest, raw))) return;
 
+    let platform: Record<string, string> = {};
+    try {
+      if (opts.addonIdentity) platform = { 'x-serverless-authorization': `Bearer ${await opts.addonIdentity(at.dest.origin)}` };
+    } catch (err) {
+      console.error(`[gatekeeper-egress] identity for ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+      return refuse(503, 'addon_unavailable', {}, { reason: 'identity_unavailable' });
+    }
     let signed: Awaited<ReturnType<NonNullable<ControlClient['addonAssertion']>>> | undefined;
     try {
       signed = await opts.control.addonAssertion?.({ runId: ctx.run.runId, agentId: ctx.run.agentId, addon: addon.name });
@@ -3263,7 +3272,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     try {
       status = await forward(req, res, route, target.rest, raw, undefined, (s) => ((answered = s), { chunk: () => {} }), undefined, undefined, {
         dest: at.dest,
-        headers: { ...addonHeaders(req.headers), [ADDON_ASSERTION_HEADER]: signed.assertion },
+        headers: { ...addonHeaders(req.headers), ...platform, [ADDON_ASSERTION_HEADER]: signed.assertion },
       });
     } catch (err) {
       if (err instanceof AddressRefusedError) return refuse(503, 'addon_unavailable', {}, { host: err.host, reason: err.reason });

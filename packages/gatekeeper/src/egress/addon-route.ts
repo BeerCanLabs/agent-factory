@@ -18,11 +18,12 @@ export function parseAddonUrl(url: string): { name: string; rest: string } | und
 }
 
 /**
- * Why the landing zone's address template cannot be used, or undefined. Its first label must be `factory-addon-{name}`:
- * that prefix is how every other way in recognises an add-on's address and refuses it (E1).
+ * Why the landing zone's address template cannot be used, or undefined. Its first label must be `factory-addon-{name}`,
+ * or Cloud Run's own form of it: that is how every other way in recognises an add-on's address and refuses it (E1).
  */
 export function addonTemplateProblem(template: string): string | undefined {
-  if (!/^https?:\/\/factory-addon-\{name\}(?:\.[A-Za-z0-9.-]+)?:\{port\}\/?$/.test(template)) return 'must be http://factory-addon-{name}[.<namespace>]:{port}';
+  if (/^https:\/\/[a-z0-9-]+-addon-\{name\}-\d+\.[a-z0-9-]+\.run\.app\/?$/.test(template)) return undefined;
+  if (!/^https?:\/\/factory-addon-\{name\}(?:\.[A-Za-z0-9.-]+)?:\{port\}\/?$/.test(template)) return 'must be http://factory-addon-{name}[.<namespace>]:{port}, or https://<factory>-addon-{name}-<project number>.<region>.run.app';
   return undefined;
 }
 
@@ -72,7 +73,7 @@ export function matchAddonAction(actions: readonly AddonAction[], method: string
 /** Never sent to an add-on: every place a run token travels, who-is-calling headers, and what belongs to one connection. */
 const NEVER_SENT = new Set([
   'authorization', 'proxy-authorization', 'x-api-key', 'x-factory-run-token', 'x-upstream-authorization', 'cookie',
-  'x-factory-agent-assertion', 'cf-access-jwt-assertion', 'forwarded',
+  'x-factory-agent-assertion', 'x-serverless-authorization', 'cf-access-jwt-assertion', 'forwarded',
   'host', 'connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length', 'expect', 'accept-encoding',
 ]);
 
@@ -86,4 +87,19 @@ export function addonHeaders(headers: http.IncomingHttpHeaders): Record<string, 
     out[k] = Array.isArray(v) ? v.join(', ') : v;
   }
   return out;
+}
+
+/** `google`: the metadata server's token for this service's account, made for one add-on's address. Unset: the platform checks nothing. */
+export function addonIdentityFromEnv(kind: string | undefined, fetchFn: typeof fetch = fetch): ((origin: string) => Promise<string>) | undefined {
+  if (!kind) return undefined;
+  if (kind !== 'google') throw new Error('FACTORY_GATEKEEPER_ADDON_IDENTITY must be google or unset');
+  return async (origin) => {
+    const res = await fetchFn(`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(origin)}`, {
+      headers: { 'Metadata-Flavor': 'Google' },
+      signal: AbortSignal.timeout(3000),
+    });
+    const token = res.ok ? (await res.text()).trim() : '';
+    if (!token) throw new Error(`the metadata server gave no token (${res.status})`);
+    return token;
+  };
 }
