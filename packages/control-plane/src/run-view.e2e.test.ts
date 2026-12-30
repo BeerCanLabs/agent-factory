@@ -197,8 +197,8 @@ describe('AM5, E9: run content belongs to its people (TSK-681)', { concurrency: 
     }
   });
 
-  it('TSK-743: an API wake reaches the agent with its caller and no reply address, and the kept answer is shown only to those the run belongs to', async () => {
-    const woke = await call('oper', 'POST', '/api/v1/agents/ada/wake', { input: { event: { type: 'product-saved' }, source: 'product-portal', startKey: 'k', message: 'go' } });
+  it('TSK-743: keepReply reaches the agent with the wake, and the kept answer is shown only to those the run belongs to', async () => {
+    const woke = await call('oper', 'POST', '/api/v1/agents/ada/wake', { input: { event: { type: 'product-saved' }, source: 'product-portal', startKey: 'k', message: 'go', keepReply: true } });
     assert.equal(woke.status, 202, woke.text);
     const id = woke.body.runId as string;
     const token = await runTokens.mint({ runId: id, agentId: 'ada' });
@@ -206,6 +206,7 @@ describe('AM5, E9: run content belongs to its people (TSK-681)', { concurrency: 
       method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body),
     });
     const { input } = (await (await asRun('GET', 'input')).json()) as { input: Record<string, any> };
+    assert.equal(input.keepReply, true);
     assert.ok(input.caller?.actor, 'the runtime sees who woke it');
     assert.deepEqual([input.replyTo, input.turnId, input.factoryKind], [undefined, undefined, undefined]);
     const kept = 'the answer kept for oper';

@@ -41,8 +41,8 @@ MAX_USER_CHARS = 200000
 # Helper/subagent run results store the model text under output.reply (sdlc-reviewer _reply_text).
 MAX_HELPER_REPLY_CHARS = 20000
 HELPER_REPLY_TRUNCATION = "\n… [truncated]"
-# TSK-743: a wake with no one to reply to stores the final answer under output.reply. The factory takes a result of 256 KiB, so the
-# stored text is held to both a length and an encoded size.
+# TSK-743: a wake that asks with keepReply stores the final answer under output.reply. The factory takes a result of 256 KiB, so
+# the stored text is held to both a length and an encoded size.
 MAX_KEPT_REPLY_CHARS = 100000
 MAX_KEPT_REPLY_BYTES = 192 * 1024
 KEPT_REPLY_TRUNCATION = "[truncated] …\n"
@@ -174,10 +174,12 @@ def capped_helper_reply(text: str) -> str:
 
 
 def keeps_reply(payload: dict) -> bool:
-    """TSK-743: a caller woke the agent through the API, and the run has no channel to answer on, so the answer is kept in
-    the run's result. Conversations, schedules, factory-built turns and wakes no caller started (webhooks, queues, other
-    agents) are not such runs."""
-    if not isinstance(payload, dict) or payload.get("factoryKind") or payload.get("replyTo") or payload.get("turnId"):
+    """TSK-743: a caller woke the agent through the API with keepReply true, and the run has no channel to answer on, so
+    the answer is kept in the run's result. Conversations, schedules, factory-built turns and wakes no caller started
+    (webhooks, queues, other agents) never keep one."""
+    if not isinstance(payload, dict) or payload.get("keepReply") is not True:
+        return False
+    if payload.get("factoryKind") or payload.get("replyTo") or payload.get("turnId"):
         return False
     if is_scheduled_payload(payload) or payload.get("scheduleId") or is_helper_payload(payload):
         return False

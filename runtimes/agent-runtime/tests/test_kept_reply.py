@@ -1,4 +1,4 @@
-"""TSK-743: a wake with no one to reply to stores the agent's final answer as output.reply; other runs do not."""
+"""TSK-743: a wake that asks with keepReply stores the agent's final answer as output.reply; other runs do not."""
 import json
 import sys
 import unittest
@@ -15,7 +15,7 @@ AGENT = {"soul": "You are Flo.", "memory": {"archetype": "purpose-built"}, "skil
 
 
 def wake_input(message="Onboard the product.", **extra):
-    return {"event": {"type": "product-saved"}, "source": "product-portal", "startKey": "k", "message": message,
+    return {"event": {"type": "product-saved"}, "source": "product-portal", "startKey": "k", "message": message, "keepReply": True,
             "caller": {"actor": "user:pat", "roles": ["operator"]}, **extra}
 
 
@@ -24,17 +24,25 @@ def says(text):
 
 
 class TestKeptReply(Base):
-    def test_a_wake_with_no_one_to_reply_to_stores_the_final_answer(self):
+    def test_a_wake_that_asks_stores_the_final_answer(self):
         answer = 'Done.\n\n```json\n{"onboarding": {"repo": "acme/notes"}}\n```'
         code, _, result = self.wake(AGENT, [wake_input()], says(answer))
         self.assertEqual(code, 0)
         self.assertEqual(result["output"]["reply"], answer)
         self.assertEqual(result["output"]["summary"], "handled 1 turn(s)")
 
+    def test_a_wake_that_does_not_ask_stores_no_answer(self):
+        plain = wake_input()
+        del plain["keepReply"]
+        for payload in (plain, wake_input(keepReply=False), wake_input(keepReply="true"), wake_input(keepReply=1)):
+            code, _, result = self.wake(AGENT, [payload], says("Hello."))
+            self.assertEqual(code, 0)
+            self.assertNotIn("reply", result["output"], payload)
+
     def test_other_runs_store_no_answer(self):
         for payload in (
-            turn("hi"),
-            {"message": "a webhook"},
+            {**turn("hi"), "keepReply": True},
+            {"message": "a webhook", "keepReply": True},
             wake_input(source="schedule", scheduleId="s1"),
             wake_input(replyTo={"channel": "discord", "channelId": "1"}, turnId="t1"),
             wake_input(turnId="t1"),
