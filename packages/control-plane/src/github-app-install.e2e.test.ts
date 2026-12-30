@@ -25,6 +25,7 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
   let state: FactoryState;
   let runId = '';
   let minted = 0;
+  let appAnswer: { status: number; body: unknown } | undefined;
   const jwts: string[] = [];
   const stored = new Map<string, string>();
   const dir = mkdtempSync(join(tmpdir(), 'gh-app-install-'));
@@ -38,6 +39,10 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
         minted++;
         res.writeHead(201);
         return res.end(JSON.stringify({ token: `ghs_fake_${minted}`, expires_at: new Date(Date.now() + 3600_000).toISOString() }));
+      }
+      if (req.method === 'GET' && req.url === '/app' && appAnswer) {
+        res.writeHead(appAnswer.status);
+        return res.end(JSON.stringify(appAnswer.body));
       }
       if (req.method === 'GET' && req.url === '/app') {
         // GET /app takes the app JWT, never an installation key.
@@ -150,6 +155,35 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
     assert.equal(none.status, 403);
     const missing = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/nobody/github-app/installations`, { headers: { authorization: `Bearer ${ADMIN}` } });
     assert.equal(missing.status, 404);
+  });
+
+  it('returns the live app slug, owner and installation id after a rename, and no stale current name when GitHub cannot say', async () => {
+    const read = async () => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/archie/github-app/installations`, { headers: { authorization: `Bearer ${ADMIN}` } });
+      assert.equal(r.status, 200);
+      const text = await r.text();
+      assert.ok(!text.includes('ghs_fake') && !text.includes('PRIVATE KEY'));
+      return (JSON.parse(text).owners as any[]).find((o) => o.org === 'sandbox-org');
+    };
+    try {
+      appAnswer = { status: 200, body: { id: 4242, slug: 'archie-renamed', owner: { login: 'sandbox-org', type: 'Organization', email: 'hidden@example.com' }, permissions: { contents: 'write' }, events: [] } };
+      const now = await read();
+      assert.equal(now.app, 'archie-app', 'the stored name is kept for existing readers');
+      assert.equal(now.currentApp, 'archie-renamed');
+      assert.deepEqual(now.appOwner, { login: 'sandbox-org', type: 'Organization' });
+      assert.equal(now.installationId, 77);
+
+      appAnswer = { status: 200, body: { slug: 'archie-personal', owner: { login: 'pat', type: 'User' } } };
+      const personal = await read();
+      assert.equal(personal.currentApp, 'archie-personal');
+      assert.deepEqual(personal.appOwner, { login: 'pat', type: 'User' });
+
+      appAnswer = { status: 503, body: {} };
+      const unknown = await read();
+      assert.equal(unknown.currentApp, undefined);
+      assert.equal(unknown.appOwner, undefined);
+      assert.equal(unknown.app, 'archie-app');
+    } finally { appAnswer = undefined; }
   });
 
   it('is exclusive to the gatekeeper-egress and needs a live run of that agent', async () => {
