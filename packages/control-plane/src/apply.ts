@@ -17,6 +17,7 @@ import { type FactoryState } from './app.js';
 import { registryOf } from '@beercanlabs/factory-registrar';
 import { skillRegistry } from './skills.js';
 import { runActivationSmoke } from './smoke.js';
+import { pruneSkillSecrets } from './skill-credentials.js';
 
 /** SK4: the skills to build into the agent's image: its configuration's adopted skills, each approved, unretired and pinned. */
 export function buildSkillsFor(state: FactoryState, agentId: string): { ok: true; skills: BuildSkill[] } | { ok: false; error: 'skill_unavailable'; message: string } {
@@ -146,6 +147,8 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     target.builds = recordAgentBuild(target.builds, { ...update, commit });
     registryOf(state).save(target);
   };
+  // What this deploy's compute gets. A credential stored while it runs is applied by the deploy that follows it.
+  const skillSecrets = [...(agent.skillSecrets ?? [])];
   // Read once: a policy change while this builds is applied by the deploy that follows it.
   const workspace = agent.createdFrom === 'configuration' ? workspaceImageFor(state, agentId) : undefined;
   const outcome = await admit(source, {
@@ -249,6 +252,8 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
         image: state.sharedRuntime.image,
       };
     }
+    if (skillSecrets.length) agent.deployedSkillSecrets = skillSecrets;
+    else delete agent.deployedSkillSecrets;
     agent.provider = 'cloud';
     // SK6: an agent paused because it ran a skill is resumed once the image no longer has it.
     const resumed = agent.pausedForSkill !== undefined && !agent.deployedSkills.some((s) => s.id === agent.pausedForSkill);
@@ -338,6 +343,9 @@ export function applyConfig(
   // CF6: an agent created from a configuration runs the pinned runtime image; one with adopted skills runs it with the
   // skills layered on (TSK-272), built only by a provider that can, never from a repository as if it were a cartridge.
   const configured = agent.createdFrom === 'configuration';
+  // A secret reaches a container through its compute registration, so a changed set is applied like a changed skill.
+  if (pruneSkillSecrets(state, agent)) registryOf(state).save(agent);
+  const secretsMatch = [...(agent.skillSecrets ?? [])].sort().join() === [...(agent.deployedSkillSecrets ?? [])].sort().join();
   if (configured) {
     const runtimeMatches =
       Boolean(state.sharedRuntime) &&
@@ -346,11 +354,11 @@ export function applyConfig(
         (agent.deployedRuntime.repo === state.sharedRuntime!.repo &&
           agent.deployedRuntime.commit === state.sharedRuntime!.commit &&
           agent.deployedRuntime.image === state.sharedRuntime!.image));
-    if (sameSkills(agent.deployedSkills ?? [], built.skills) && runtimeMatches && agent.deployedWorkspace === workspaceImageFor(state, agentId)) {
+    if (secretsMatch && sameSkills(agent.deployedSkills ?? [], built.skills) && runtimeMatches && agent.deployedWorkspace === workspaceImageFor(state, agentId)) {
       return { status: 'unchanged', reason: 'image_matches' };
     }
   } else {
-    if (sameSkills(agent.deployedSkills ?? [], built.skills)) {
+    if (secretsMatch && sameSkills(agent.deployedSkills ?? [], built.skills)) {
       return { status: 'unchanged', reason: 'image_matches' };
     }
   }

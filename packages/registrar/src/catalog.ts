@@ -153,6 +153,10 @@ export type AgentRecord = {
    * What runs, as `deployedCommit` is for the source; the configuration says what should run (SK3).
    */
   deployedSkills?: Array<{ id: string; version: string; holds?: Record<string, boolean> }>;
+  /** K5, GAP-569: secrets in `requires` that an adopted skill declares and an admin stored for this agent. */
+  skillSecrets?: string[];
+  /** The `skillSecrets` the deployed compute was registered with. */
+  deployedSkillSecrets?: string[];
   /**
    * SK6: set when a forced retire or revocation paused this agent because it ran the skill. Redeploying the agent
    * without that skill resumes it; an agent paused for any other reason is never resumed by a skill change.

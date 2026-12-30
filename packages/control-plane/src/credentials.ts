@@ -19,6 +19,9 @@ import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beer
 import { browserSessionOrigin } from './browser-origin.js';
 import { consentUnavailable, effectiveConnections, getConnections } from './connections.js';
 import { webhookCredentials } from './webhook-triggers.js';
+import { bindSkillSecret, skillCredentials } from './skill-credentials.js';
+import { triggerApply } from './apply.js';
+import { registryOf } from '@beercanlabs/factory-registrar';
 import { invalidateSecret } from './app-setup-providers.js';
 import { isGithubAppKeyMaterial } from './github-app-setup.js';
 import { invalidateGithubApp } from './github-app-install.js';
@@ -106,7 +109,7 @@ export async function agentCredentials(state: FactoryState, agentId: string): Pr
   const base = browserSessionOrigin(state) ?? '';
   const items = await assessCredentials({
     agentId,
-    secrets: [...declaredCredentials(agent), ...webhookCredentials(state, agent)],
+    secrets: [...declaredCredentials(agent), ...skillCredentials(state, agent), ...webhookCredentials(state, agent)],
     connections: await effectiveConnections(state, agentId),
     getProvider: (name) => state.systems?.getConnectionProvider(name),
     gatekeeperEgressHeld: state.gatekeeperEgressHeldSecrets ?? new Set(),
@@ -183,14 +186,21 @@ async function submitCredential(state: FactoryState, req: http.IncomingMessage, 
   if (!SECRET_NAME.test(name)) return noStore(res, 400, { error: 'invalid_name', message: 'credential names are ENV-style (A-Z, 0-9, _)' });
   const held = state.gatekeeperEgressHeldSecrets ?? new Set<string>();
   if (held.has(name)) return noStore(res, 409, { error: 'managed_by_platform', name, message: 'the factory gatekeeper-egress holds this credential for every agent; supply it as a platform credential', path: platformSubmitPath(name) });
+  const fromSkills = skillCredentials(state, agent);
   const allowed = submittableSecrets({
-    secrets: [...declaredCredentials(agent), ...webhookCredentials(state, agent)],
+    secrets: [...declaredCredentials(agent), ...fromSkills, ...webhookCredentials(state, agent)],
     connections: await effectiveConnections(state, agentId),
     gatekeeperEgressHeld: held,
     getProvider: (name) => state.systems?.getConnectionProvider(name),
   });
   if (!allowed.has(name)) return noStore(res, 404, { error: 'undeclared_credential', name, message: `${agentId} does not declare ${name}` });
-  await writeCredential(state, req, res, agentId, name, actor);
+  // GAP-569: a name only a skill declares is stored by a factory admin, and storing it is what delivers it.
+  const skillOnly = fromSkills.some((d) => d.name === name);
+  if (skillOnly && !(await requirePrivilege(req, res, state, 'credentials.platform.set'))) return;
+  if (!(await writeCredential(state, req, res, agentId, name, actor)) || !skillOnly) return;
+  if (bindSkillSecret(agent, name)) registryOf(state).save(agent);
+  invalidateCredentials(state);
+  triggerApply(state, agentId, actor, `credential ${name} stored`);
 }
 
 /**
@@ -198,15 +208,15 @@ async function submitCredential(state: FactoryState, req: http.IncomingMessage, 
  * goes to the secret manager and to the redaction set, and nowhere else. Responses and ledger rows carry the agent
  * (or `platform`), the name, and the actor only.
  */
-async function writeCredential(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, agentId: string, name: string, actor: string) {
+async function writeCredential(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, agentId: string, name: string, actor: string): Promise<boolean> {
   const writer = writableProvider(state.providers);
-  if (!writer) return noStore(res, 503, { error: 'no_writable_secrets_backend' });
+  if (!writer) return noStore(res, 503, { error: 'no_writable_secrets_backend' }), false;
 
   const raw = await readRaw(req);
-  if (raw === undefined) return noStore(res, 413, { error: 'value_too_large', max: MAX_VALUE });
+  if (raw === undefined) return noStore(res, 413, { error: 'value_too_large', max: MAX_VALUE }), false;
   const value = submittedValue(req, raw);
-  if (!value) return noStore(res, 400, { error: 'value_required', message: 'send {"value": "..."} as JSON, or the value as the raw body' });
-  if (value.length < MIN_VALUE || value.length > MAX_VALUE) return noStore(res, 400, { error: 'value_invalid', message: `a value is ${MIN_VALUE} to ${MAX_VALUE} characters` });
+  if (!value) return noStore(res, 400, { error: 'value_required', message: 'send {"value": "..."} as JSON, or the value as the raw body' }), false;
+  if (value.length < MIN_VALUE || value.length > MAX_VALUE) return noStore(res, 400, { error: 'value_invalid', message: `a value is ${MIN_VALUE} to ${MAX_VALUE} characters` }), false;
 
   // Redact it everywhere from now on (S1 backstop), before anything else can see it.
   state.secretValues.add(value);
@@ -216,7 +226,7 @@ async function writeCredential(state: FactoryState, req: http.IncomingMessage, r
   } catch {
     // The backend's error text is not trusted not to contain what was sent.
     console.error(`[keymaster] writing ${name} for ${agentId} failed`);
-    return noStore(res, 502, { error: 'write_failed', name });
+    return noStore(res, 502, { error: 'write_failed', name }), false;
   }
   invalidateSecret(state, name);
   // K3, GAP-269 (#504): rotating the app id or private key drops keys minted from the previous one.
@@ -227,6 +237,7 @@ async function writeCredential(state: FactoryState, req: http.IncomingMessage, r
   const at = new Date().toISOString();
   state.ledger.append({ timestamp: at, agentId, type: 'action', action, actor, credential: name });
   noStore(res, existed ? 200 : 201, { agentId, name, status: 'present', action, at });
+  return true;
 }
 
 /**
