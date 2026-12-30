@@ -90,7 +90,7 @@ export function thrownCause(err: unknown): string {
   return [name, code ?? (inner && inner !== name ? inner : undefined)].filter(Boolean).join(' ');
 }
 
-type MintResult = { ok: true; token: string; expiresAt: string } | { ok: false; status: number; error: string; githubStatus?: number };
+type MintResult = { ok: true; token: string; expiresAt: string; installationId: number } | { ok: false; status: number; error: string; githubStatus?: number };
 /** #501: installation ids per agent, org and app id. Stable while the app stays installed; dropped on any refusal. */
 const installations = new WeakMap<FactoryState, Map<string, number>>();
 /**
@@ -204,7 +204,7 @@ async function mint(state: FactoryState, agentId: string, org: string, key: stri
     state.secretValues.add(token);
     // #506: the token is returned to this caller only. It is not stored for a later request.
     if (stillCurrent()) known.set(instKey, id);
-    return done({ ok: true, token, expiresAt: expires_at });
+    return done({ ok: true, token, expiresAt: expires_at, installationId: id });
   } catch (err) {
     const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
     return done({ ok: false, status: timedOut ? 504 : 502, error: timedOut ? 'github_timeout' : 'github_unavailable' }, thrownCause(err));
@@ -245,7 +245,7 @@ export async function handleGitHubAppInstall(state: FactoryState, req: http.Inco
     const legacySlug = await readSecret(state, githubAppSecretNames(agentId).slug);
     const owners = chosenOrgs(state, agentId);
     // The App's own permissions and events (GET /app, signed with the app key), once per app; never the key itself.
-    const apps = new Map<string, Promise<{ permissions: Record<string, string>; events: string[] } | undefined>>();
+    const apps = new Map<string, Promise<{ permissions: Record<string, string>; events: string[]; identity: { currentApp?: string; appOwner?: { login: string; type: string } } } | undefined>>();
     const appInfo = (names: ReturnType<typeof githubAppSecretNames>) => {
       if (!apps.has(names.id)) {
         apps.set(names.id, (async () => {
@@ -262,13 +262,18 @@ export async function handleGitHubAppInstall(state: FactoryState, req: http.Inco
               console.warn(`[keymaster] github-app installations ${agentId}: GitHub GET /app ${describeCause(await githubCause(state, r, [pem, jwt]))}`);
               return undefined;
             }
-            const body = (await r.json()) as { permissions?: unknown; events?: unknown };
+            const body = (await r.json()) as { permissions?: unknown; events?: unknown; slug?: unknown; owner?: unknown };
             const permissions: Record<string, string> = {};
             if (body.permissions && typeof body.permissions === 'object') {
               for (const [k, v] of Object.entries(body.permissions as Record<string, unknown>)) if (typeof v === 'string') permissions[k] = v;
             }
             const events = Array.isArray(body.events) ? body.events.filter((e): e is string => typeof e === 'string') : [];
-            return { permissions, events };
+            // GitHub's current name and owner: the stored slug stays as it was when the app was created.
+            const identity: { currentApp?: string; appOwner?: { login: string; type: string } } = {};
+            if (typeof body.slug === 'string' && body.slug) identity.currentApp = body.slug;
+            const owner = body.owner && typeof body.owner === 'object' && !Array.isArray(body.owner) ? body.owner as { login?: unknown; type?: unknown } : undefined;
+            if (owner && typeof owner.login === 'string' && owner.login && typeof owner.type === 'string') identity.appOwner = { login: owner.login, type: owner.type };
+            return { permissions, events, identity };
           } catch (err) {
             console.warn(`[keymaster] github-app installations ${agentId}: GitHub GET /app failed (${thrownCause(err)})`);
             return undefined;
@@ -282,9 +287,10 @@ export async function handleGitHubAppInstall(state: FactoryState, req: http.Inco
       const slug = (own ? await readSecret(state, githubAppSecretNames(agentId, own.owner).slug) : undefined) ?? legacySlug;
       const installUrl = slug ? `${webBase(state)}/apps/${encodeURIComponent(slug)}/installations/new` : undefined;
       const app = await appInfo(own ? githubAppSecretNames(agentId, own.owner) : githubAppSecretNames(agentId));
-      const base = { org, ...(slug ? { app: slug, installUrl } : {}), ...(app ? { permissions: app.permissions, events: app.events } : {}) };
+      const known = { org, ...(slug ? { app: slug, installUrl } : {}), ...(app ? { permissions: app.permissions, events: app.events, ...app.identity } : {}) };
       const minted = await mintInstallationToken(state, agentId, org);
-      if (!minted.ok) return { ...base, installed: false, error: minted.error, ...(minted.githubStatus ? { githubStatus: minted.githubStatus } : {}) };
+      if (!minted.ok) return { ...known, installed: false, error: minted.error, ...(minted.githubStatus ? { githubStatus: minted.githubStatus } : {}) };
+      const base = { ...known, ...(Number.isSafeInteger(minted.installationId) && minted.installationId > 0 ? { installationId: minted.installationId } : {}) };
       const repos: string[] = [];
       let selection: string | undefined;
       let truncated = false;
