@@ -41,6 +41,11 @@ MAX_USER_CHARS = 200000
 # Helper/subagent run results store the model text under output.reply (sdlc-reviewer _reply_text).
 MAX_HELPER_REPLY_CHARS = 20000
 HELPER_REPLY_TRUNCATION = "\n… [truncated]"
+# TSK-743: a wake that asks with keepReply stores the final answer under output.reply. The factory takes a result of 256 KiB, so
+# the stored text is held to both a length and an encoded size.
+MAX_KEPT_REPLY_CHARS = 100000
+MAX_KEPT_REPLY_BYTES = 192 * 1024
+KEPT_REPLY_TRUNCATION = "[truncated] …\n"
 DEFAULT_SOUL = "You are a helpful assistant."
 
 # Injected on every turn, every channel. There is no separate "correct prior mistakes first"
@@ -166,6 +171,32 @@ def capped_helper_reply(text: str) -> str:
         return s
     keep = max(0, MAX_HELPER_REPLY_CHARS - len(HELPER_REPLY_TRUNCATION))
     return s[:keep] + HELPER_REPLY_TRUNCATION
+
+
+def keeps_reply(payload: dict) -> bool:
+    """TSK-743: a caller woke the agent through the API with keepReply true, and the run has no channel to answer on, so
+    the answer is kept in the run's result. Conversations, schedules, factory-built turns and wakes no caller started
+    (webhooks, queues, other agents) never keep one."""
+    if not isinstance(payload, dict) or payload.get("keepReply") is not True:
+        return False
+    if payload.get("factoryKind") or payload.get("replyTo") or payload.get("turnId"):
+        return False
+    if is_scheduled_payload(payload) or payload.get("scheduleId") or is_helper_payload(payload):
+        return False
+    actor = caller_of(payload).get("actor")
+    return isinstance(actor, str) and bool(actor) and actor != "system"
+
+
+def capped_kept_reply(text: str) -> str:
+    """The final answer, cut at the start when it is too long: callers read the block at its end."""
+    s = str(text)
+    size = lambda t: len(json.dumps(t, ensure_ascii=False).encode("utf-8", "replace"))
+    if len(s) <= MAX_KEPT_REPLY_CHARS and size(s) <= MAX_KEPT_REPLY_BYTES:
+        return s
+    keep = min(len(s), MAX_KEPT_REPLY_CHARS) - len(KEPT_REPLY_TRUNCATION)
+    while size(KEPT_REPLY_TRUNCATION + s[len(s) - keep:]) > MAX_KEPT_REPLY_BYTES:
+        keep = int(keep * 0.9)
+    return KEPT_REPLY_TRUNCATION + s[len(s) - keep:]
 
 
 def caller_of(payload: dict) -> dict:
@@ -1314,10 +1345,12 @@ def main(factory: Factory | None = None) -> int:
     last_reply = None
     is_smoke = False
     is_helper = False
+    keep_reply = False
     try:
         payload = factory.input()
         is_smoke = payload.get("factoryKind") == "smoke"
         is_helper = is_helper_payload(payload)
+        keep_reply = keeps_reply(payload)
         is_background = is_scheduled_payload(payload)
         warm = 0 if (is_smoke or is_background) else int(config.get("warmDownSeconds") or 0)
         with turn_under_way(factory, warm):
@@ -1404,6 +1437,8 @@ def main(factory: Factory | None = None) -> int:
         # Parent skills (sdlc-reviewer 1.3.0 _reply_text) read result.reply. Smoke already
         # stored it; ordinary conversational runs still do not (they deliver on the channel).
         output["reply"] = capped_helper_reply(last_reply)
+    elif keep_reply and last_reply is not None:
+        output["reply"] = capped_kept_reply(last_reply)
     write_result({"status": "succeeded", "output": output})
     print("[runtime] done")
     return 0
