@@ -196,4 +196,27 @@ describe('AM5, E9: run content belongs to its people (TSK-681)', { concurrency: 
       assert.equal((await tool(who, 'list_approvals', {})).includes(WORDS), false);
     }
   });
+
+  it('TSK-743: an API wake reaches the agent with its caller and no reply address, and the kept answer is shown only to those the run belongs to', async () => {
+    const woke = await call('oper', 'POST', '/api/v1/agents/ada/wake', { input: { event: { type: 'product-saved' }, source: 'product-portal', startKey: 'k', message: 'go' } });
+    assert.equal(woke.status, 202, woke.text);
+    const id = woke.body.runId as string;
+    const token = await runTokens.mint({ runId: id, agentId: 'ada' });
+    const asRun = (method: string, what: string, body?: unknown) => fetch(`http://127.0.0.1:${port}/api/v1/runs/${id}/${what}`, {
+      method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const { input } = (await (await asRun('GET', 'input')).json()) as { input: Record<string, any> };
+    assert.ok(input.caller?.actor, 'the runtime sees who woke it');
+    assert.deepEqual([input.replyTo, input.turnId, input.factoryKind], [undefined, undefined, undefined]);
+    const kept = 'the answer kept for oper';
+    const reply = `${kept}\n${'"quoted" '.repeat(10_000)}`;
+    const done = await asRun('POST', 'result', { status: 'succeeded', output: { summary: 'handled 1 turn(s)', reply } });
+    assert.equal(done.status, 200, await done.text());
+    for (const who of ['oper', 'owner', 'admin'] as const) assert.equal((await call(who, 'GET', `/api/v1/runs/${id}`)).body.result.reply, reply, who);
+    for (const who of ['alice', 'dave'] as const) {
+      onlyMetadata((await call(who, 'GET', `/api/v1/runs/${id}`)).body);
+      assert.equal((await call(who, 'GET', '/api/v1/runs?agent=ada')).text.includes(kept), false, who);
+    }
+    assert.equal(JSON.stringify(state.ledger.query()).includes(kept), false, 'the ledger keeps no answer');
+  });
 });
