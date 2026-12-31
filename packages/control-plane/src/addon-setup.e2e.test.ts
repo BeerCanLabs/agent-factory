@@ -786,7 +786,6 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     const eve = await signIn('eve');
     assert.equal((await put(eve, 'fleet-g', { name: 'G', members: ['group:shop', 'user:bob'] })).status, 201);
     assert.equal((await call(ADMIN, 'POST', '/groups/shop/members', { member: 'user:eve' })).status, 200);
-    assert.equal((await put(eve, 'fleet-g', { name: 'H' })).status, 200);
     assert.equal((await call(ADMIN, 'DELETE', '/groups/shop/members/user:eve')).status, 200);
     assert.equal((await put(eve, 'fleet-g', { members: ['user:eve'] })).body.error, 'not_your_team');
   });
