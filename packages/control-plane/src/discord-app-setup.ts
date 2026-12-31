@@ -11,6 +11,7 @@
  */
 import http from 'node:http';
 import { writableProvider } from '@beercanlabs/factory-secrets-bind';
+import './github-app-install.js'; // Setup lists apps in the order these modules load: GitHub, then Discord.
 import { signsForTeams } from './addon-setup.js';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { invalidateCredentials } from './credentials.js';
