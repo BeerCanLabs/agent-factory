@@ -18,6 +18,7 @@ import { requirePrivilege, json, type FactoryState } from './app.js';
 import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { browserSessionOrigin } from './browser-origin.js';
 import { consentUnavailable, effectiveConnections, getConnections } from './connections.js';
+import { signsForTeams } from './addon-setup.js';
 import { webhookCredentials } from './webhook-triggers.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { isGithubAppKeyMaterial } from './github-app-setup.js';
@@ -211,6 +212,9 @@ async function writeCredential(state: FactoryState, req: http.IncomingMessage, r
   // Redact it everywhere from now on (S1 backstop), before anything else can see it.
   state.secretValues.add(value);
   const existed = await secretPresent(name, state.providers);
+  // AS7, RT9: this one lets its holder start an agent for other people's teams. Asked last, so an approval given while the
+  // value was still on its way counts.
+  if (signsForTeams(state, name) && !(await requirePrivilege(req, res, state, 'policy.set'))) return;
   try {
     await writer.put(name, value);
   } catch {

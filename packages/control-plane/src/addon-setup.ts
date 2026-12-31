@@ -30,6 +30,7 @@ import { authMethodOf, requestAccessJwt } from './auth-method.js';
 import { recordConfig } from './config-store.js';
 import { repositoryChecker } from './github-repo-check.js';
 import { mayActFor, teamsServedBy, type TeamChoice } from './teams.js';
+import { webhookSecretOf } from './webhook-triggers.js';
 import { agentsByTeam, agentsServing } from './team-routes.js';
 
 type AgentJob = CiJob & { agent: string };
@@ -181,10 +182,25 @@ const lastDay = (record: SetupRecord): string[] => (record.newTeams ?? []).filte
  */
 export function hookTeam(state: FactoryState, agentId: string, requested: unknown): TeamChoice {
   if (requested === undefined || requested === null) return { ok: true };
-  const addons = [...storeOf(state).records.values()].filter((r) => r.approval?.agents.some((a) => a.agent === agentId && a.hookTeams)).map((r) => r.addon);
-  if (!addons.length) return { ok: true };
-  if (typeof requested === 'string' && teamsServedBy(state, agentId).includes(requested) && addons.some((a) => recordOf(state, a).teams.some((t) => t.id === requested))) return { ok: true, teamId: requested };
-  return { ok: false, status: 403, body: { error: 'team_not_allowed', message: `a call to this webhook may name only a team that ${addons.join(' or ')} made and that ${agentId} serves` } };
+  const addon = hookTeamsAddon(state, agentId);
+  if (!addon) return { ok: true };
+  if (typeof requested === 'string' && teamsServedBy(state, agentId).includes(requested) && recordOf(state, addon).teams.some((t) => t.id === requested)) return { ok: true, teamId: requested };
+  return { ok: false, status: 403, body: { error: 'team_not_allowed', message: `a call to this webhook may name only a team that ${addon} made and that ${agentId} serves` } };
+}
+
+/** The one add-on whose approval lets this agent's webhook name a team. A second one is refused: they would share the secret. */
+const hookTeamsAddon = (state: FactoryState, agentId: string): string | undefined =>
+  [...storeOf(state).records.values()].find((r) => r.approval?.agents.some((a) => a.agent === agentId && a.hookTeams))?.addon;
+
+/**
+ * True when this stored secret signs a webhook that may name a team. Whoever writes it can start that agent for every team of
+ * the add-on, so writing it takes what the approval took. Asked by name: another agent may declare the same one.
+ */
+export function signsForTeams(state: FactoryState, secretName: string): boolean {
+  return [...storeOf(state).records.values()].some((r) => r.approval?.agents.some(({ agent: id, hookTeams }) => {
+    const agent = hookTeams && state.agents.get(id);
+    return agent && webhookSecretOf(state, agent) === secretName;
+  }));
 }
 
 /**
@@ -279,12 +295,14 @@ function repositoriesOf(raw: unknown): string[] | undefined {
 /** `approval` is missing when it does not cover the team any more, or one of its agents is missing, and the request only takes something away. */
 type Plan = { approval?: AddonSetupApproval; before?: SetupTeam; team?: Team; fields: Pick<Team, 'name' | 'members'> };
 
-/** True when the request leaves out members or repositories and brings nothing new. */
+/** True when the request takes a member or a repository off and brings nothing new. */
 function onlyRemoves(team: Team, before: SetupTeam, body: Record<string, unknown>): boolean {
   const { name, members, repositories } = body;
   if (name !== undefined && name !== team.name) return false;
   if (members !== undefined && !(Array.isArray(members) && members.every((m) => team.members.includes(m)))) return false;
-  return repositories === undefined || (Array.isArray(repositories) && repositories.every((r) => before.repositories.some((had) => sameRepo(had, String(r)))));
+  if (repositories !== undefined && !(Array.isArray(repositories) && repositories.every((r) => before.repositories.some((had) => sameRepo(had, String(r)))))) return false;
+  // The same again takes nothing off. It may be there to finish what a stop left half made, so it must not look done.
+  return (members !== undefined && team.members.some((m) => !(members as unknown[]).includes(m))) || (repositories !== undefined && before.repositories.some((had) => !(repositories as unknown[]).some((r) => sameRepo(had, String(r)))));
 }
 
 /** The checked name and members. A member an admin added may be sent back; a new one is a person or a group. */
@@ -569,9 +587,11 @@ async function changeApproval(state: FactoryState, req: http.IncomingMessage, re
   }
   const checked = addonSetupApproval(body);
   if (!checked.ok) throw new Refusal(400, 'invalid_approval', checked.message);
-  for (const { agent } of checked.value.agents) {
+  for (const { agent, hookTeams } of checked.value.agents) {
     const problem = agentProblem(state, agent);
     if (problem) throw new Refusal(422, 'agent_not_eligible', problem, { agent });
+    const other = hookTeams ? hookTeamsAddon(state, agent) : undefined;
+    if (other && other !== addon) throw new Refusal(409, 'hook_teams_taken', `${other} may already name teams on ${agent}'s webhook, and both would use the same secret. Only one add-on can do this for an agent`, { agent, addon: other });
   }
   save(state, { ...record, approval: { ...checked.value, approvedBy: actor, approvedAt: at } });
   state.ledger.append({ timestamp: at, agentId: `addon:${addon}`, type: 'action', action: 'ADDON_SETUP_APPROVED', actor, payloadSha256: payloadHash(checked.value) });

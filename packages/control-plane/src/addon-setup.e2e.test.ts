@@ -21,6 +21,7 @@ import { createFactoryServer, type FactoryState } from './app.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { SessionStore } from './login.js';
 import { McpOAuthStore } from './mcp-oauth.js';
+import { webhookSecretName } from './webhook-triggers.js';
 import { chooseTeam, teamFromRun } from './teams.js';
 
 const ADMIN = 'admin-addon-setup';
@@ -714,6 +715,72 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, null]);
     await approve();
     assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, null], 'a new approval without the flag');
+  });
+
+  it('AS7 RT9 only an admin writes the secret of a webhook that may name teams', async () => {
+    const written: string[] = [];
+    state.providers = [...state.providers, { name: 'store', get: async () => undefined, put: async (name: string) => void written.push(name) } as never];
+    const trigger = (id: string, over: object) => state.agents.set(id, { ...state.agents.get(id)!, owners: ['user:bob'], ...over } as never);
+    trigger('cody', { requires: ['CODY_HOOK', 'CODY_OTHER'], triggers: [{ type: 'webhook', secretRef: 'CODY_HOOK' }] });
+    // Another agent of the same owner that declares the same name, and one whose chat channel is said to use it.
+    trigger('tessa', { requires: ['CODY_HOOK'] });
+    trigger('other', { triggers: [{ type: 'discord', secretRef: 'CODY_HOOK' }] });
+    for (const id of ['cody', 'tessa', 'other']) await state.grants!.grant({ subject: 'user:bob', scope: { kind: 'agent', id }, role: 'content-owner', by: 'user:setup', granterIsAdmin: true });
+    const bob = await signIn('bob');
+    const set = async (who: string, agent: string, name: string) => (await call(who, 'POST', `/keymaster/agents/${agent}/credentials/${name}`, { value: 'a-new-value-123' })).status;
+
+    await approve();
+    assert.equal(await set(bob, 'cody', 'CODY_HOOK'), 201, 'without hookTeams an owner still sets it');
+    const [cody, ...others] = APPROVAL.agents;
+    const allow = () => approve({ agents: [{ ...cody, hookTeams: true }, ...others] });
+    assert.equal((await allow()).status, 200);
+    written.length = 0;
+    assert.equal(await set(bob, 'cody', 'CODY_HOOK'), 403);
+    assert.equal(await set(bob, 'tessa', 'CODY_HOOK'), 403, 'through another agent');
+    assert.equal((await call(bob, 'POST', '/keymaster/agents/other/discord-app/token', { value: 'x' })).status, 403, 'as a chat token');
+    assert.deepEqual(written, []);
+    assert.equal(await set(bob, 'cody', 'CODY_OTHER'), 201, 'his other credentials are still his');
+    assert.equal(await set(ADMIN, 'cody', 'CODY_HOOK'), 201);
+
+    // A trigger in the agent's configuration: its secret has a name the factory makes.
+    trigger('cody', { createdFrom: 'configuration', triggers: [] });
+    Object.assign(state, { configs: { current: () => ({ agent: { triggers: [{ type: 'webhook', secretRef: 'HOOK' }] } }) } });
+    const name = webhookSecretName('cody', 'HOOK');
+    assert.equal(await set(bob, 'cody', name), 403);
+    assert.equal(await set(ADMIN, 'cody', name), 201);
+    await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval');
+    assert.equal(await set(bob, 'cody', name), 201, 'after the approval is withdrawn');
+  });
+
+  it('AS7 RT9 one add-on alone may name teams on an agent\'s webhook', async () => {
+    const agents = [{ agent: 'cody', serveTeams: true, workflows: [], hookTeams: true }];
+    const desk = (over: object = {}) => call(ADMIN, 'PUT', '/addons/desk/setup-approval', { teamPrefix: 'desk-', agents, ...over });
+    assert.equal((await approve({ agents })).status, 200);
+    assert.equal((await approve({ agents })).status, 200, 'its own again');
+    const second = await desk();
+    assert.deepEqual([second.status, second.body.error, second.body.agent, second.body.addon], [409, 'hook_teams_taken', 'cody', 'fleet']);
+    assert.equal((await call(ADMIN, 'GET', '/addons/desk/setup-approval')).body.approval, null);
+    assert.equal((await desk({ agents: [{ ...agents[0], hookTeams: false }, { ...agents[0], agent: 'tessa' }] })).status, 200);
+    await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval');
+    assert.equal((await desk()).status, 200);
+  });
+
+  it('AS7 the same request again does not look done while an approved agent is gone', async () => {
+    await approve();
+    const ann = await signIn('ann');
+    const set = state.policies.set.bind(state.policies);
+    Object.assign(state.policies, { set: () => { throw new Error('stopped'); } });
+    assert.ok((await put(ann, 'fleet-shop')).status >= 400);
+    Object.assign(state.policies, { set });
+    const thanos = state.agents.get('thanos')!;
+    state.agents.delete('thanos');
+    for (const body of [SHOP, {}]) {
+      const again = await put(ann, 'fleet-shop', body);
+      assert.deepEqual([again.status, again.body.error, again.body.agent], [409, 'agent_unavailable', 'thanos']);
+    }
+    assert.deepEqual((await put(ann, 'fleet-shop', { members: ['user:ann'] })).body.team.members, ['user:ann'], 'taking someone off is not held up');
+    state.agents.set('thanos', thanos);
+    assert.deepEqual((await put(ann, 'fleet-shop')).body.team.agents, ['cody', 'tessa']);
   });
 
   it('AS7 a policy the add-on filled can always be saved by an admin', async () => {

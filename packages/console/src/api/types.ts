@@ -303,6 +303,14 @@ export interface TeamCapacity {
   warnings: Array<{ kind: string; at: string; provider?: string; message: string }>;
 }
 
+/** AS7: what an admin let an add-on set up, and whether it may add teams now. */
+export interface AddonSetup {
+  addon: string;
+  approval: { teamPrefix: string; agents: Array<{ agent: string }>; approvedBy: string; approvedAt: string } | null;
+  newTeams: { perDay: number | null; addedLast24Hours: number; paused: boolean; pausedSince: string | null };
+  teamsUsed: number;
+}
+
 export interface AgentPolicy {
   routes: string[];
   teams?: string[];

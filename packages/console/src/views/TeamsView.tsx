@@ -3,7 +3,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { failed } from '../components/friendly-error.js';
 import { factoryApi } from '../api/client.js';
-import type { AgentRecord, Team, TeamCapacity } from '../api/types.js';
+import type { AddonSetup, AgentRecord, Team, TeamCapacity } from '../api/types.js';
 import { capacityLine, listOf, teamIdFrom, teamWork } from './teams-model.js';
 
 const box = 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs';
@@ -17,6 +17,7 @@ export type TeamsPanelProps = {
   teams: Team[];
   capacity?: TeamCapacity;
   agents: AgentRecord[];
+  addons?: AddonSetup[];
   onSave: (draft: { id?: string; name: string; members: string[]; channels: string[] }) => void;
   onDelete: (team: Team) => void;
   /** Whether this agent works for this team. */
@@ -24,7 +25,7 @@ export type TeamsPanelProps = {
 };
 
 /** RT9: the teams, who may start work for each, and which agents work for them now. */
-export const TeamsPanel: React.FC<TeamsPanelProps> = ({ teams, capacity, agents, onSave, onDelete, onServe }) => {
+export const TeamsPanel: React.FC<TeamsPanelProps> = ({ teams, capacity, agents, addons = [], onSave, onDelete, onServe }) => {
   const [draft, setDraft] = useState<Draft>(empty);
   const [deleting, setDeleting] = useState<Team | null>(null);
   const work = teamWork(teams, agents);
@@ -52,6 +53,27 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = ({ teams, capacity, agents,
           </tbody></table>
         ) : <p className="text-slate-500">No agent works for a team yet.</p>}
       </section>
+      {addons.length > 0 && (
+        <section className={box} aria-label="Add-ons that add teams">
+          <h2 className="font-semibold mb-2">Add-ons that add teams</h2>
+          {addons.map(({ addon, approval, newTeams, teamsUsed }) => (
+            <div key={addon} className="border-t border-slate-100 dark:border-slate-800 py-2 space-y-1">
+              <div><span className="font-medium">{addon}</span>{`: ${teamsUsed} ${teamsUsed === 1 ? 'team' : 'teams'}, ${newTeams.addedLast24Hours} new in the last 24 hours.`}</div>
+              <div>
+                {approval
+                  ? `Approved by ${approval.approvedBy} on ${new Date(approval.approvedAt).toLocaleDateString()} for ${approval.agents.map(({ agent }) => agents.find((a) => a.id === agent)?.name ?? agent).join(', ')}.`
+                  : 'Its approval was withdrawn. The teams it added stay.'}
+              </div>
+              {newTeams.pausedSince && (
+                <p role="status" className="border border-amber-300 dark:border-amber-800 rounded p-2 text-amber-800 dark:text-amber-300">
+                  {`Paused since ${new Date(newTeams.pausedSince).toLocaleString()}: it wanted to add more new teams in 24 hours than an admin expected. It adds no new team until an admin switches it back on, in the add-on or with `}
+                  <span className="font-mono">{`factory addon resume-setup ${addon}`}</span>. The teams it has are not affected.
+                </p>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
       <section className={box} aria-label="Teams">
         <h2 className="font-semibold mb-2">Teams</h2>
         <p className="mb-2">An agent keeps a separate memory for each team it works for. Only people in a team can start work for it.</p>
@@ -98,6 +120,7 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = ({ teams, capacity, agents,
 export const TeamsView: React.FC = () => {
   const [data, setData] = useState<{ teams: Team[]; capacity?: TeamCapacity }>({ teams: [] });
   const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [addons, setAddons] = useState<AddonSetup[]>([]);
   const [error, setError] = useState<unknown>(null);
 
   const load = async () => {
@@ -107,6 +130,11 @@ export const TeamsView: React.FC = () => {
       setAgents(a);
     } catch (err) {
       setError(failed('load the teams', err));
+    }
+    try {
+      setAddons(await factoryApi.listAddonSetups());
+    } catch (err) {
+      setError(failed('load the add-ons that add teams', err));
     }
   };
   useEffect(() => { void load(); }, []);
@@ -127,6 +155,7 @@ export const TeamsView: React.FC = () => {
       <TeamsPanel
         {...data}
         agents={agents}
+        addons={addons}
         onSave={({ id, ...fields }) => void act('save the team', () => (id ? factoryApi.updateTeam(id, fields) : factoryApi.createTeam({ id: teamIdFrom(fields.name), ...fields })))}
         onDelete={(t) => void act('delete the team', () => factoryApi.deleteTeam(t.id))}
         onServe={(agentId, teamId, serves) => void act('change who works for the team', () => factoryApi.changePolicy(agentId, (policy) => {

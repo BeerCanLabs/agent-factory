@@ -1,4 +1,5 @@
 import type {
+  AddonSetup,
   AgentCredentials,
   AgentPolicy,
   AgentRecord,
@@ -453,6 +454,12 @@ export const factoryApi = {
 
   async listTeams(): Promise<{ teams: Team[]; capacity?: TeamCapacity }> {
     return request<{ teams: Team[]; capacity?: TeamCapacity }>('/teams');
+  },
+  /** AS7: the add-ons that an admin approved to add teams, or that are paused. */
+  async listAddonSetups(): Promise<AddonSetup[]> {
+    const { items } = await request<{ items: Array<{ name: string }> }>('/addons');
+    const all = await Promise.all(items.map((a) => request<AddonSetup>(`/addons/${encodeURIComponent(a.name)}/setup-approval`)));
+    return all.filter((s) => s.approval || s.newTeams.paused);
   },
   async createTeam(team: { id: string; name: string; members: string[]; channels: string[] }): Promise<{ team: Team }> {
     return request<{ team: Team }>('/teams', { method: 'POST', body: JSON.stringify(team) });

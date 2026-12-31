@@ -7380,7 +7380,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: ["policy.set","groups.manage","addons.manage"],
     requestBodySchema: AddonSetupApprovalBodySchema,
     responseSchema: AddonSetupResponseSchema,
-    statusCodes: [200, 400, 403, 404, 422],
+    statusCodes: [200, 400, 403, 404, 409, 422],
   },
   {
     operationId: "withdraw_addon_setup",

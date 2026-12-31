@@ -147,8 +147,8 @@ There is no limit on how many products an add-on may have. But when it would add
   and neither does a team an admin makes on the Teams page.
 - `GET` shows it: `"newTeams": { "perDay": 20, "addedLast24Hours": 3, "paused": false, "pausedSince": null }`.
 - The ledger has one `ADDON_SETUP_PAUSED`, with the person whose request it was, and one `ADDON_SETUP_RESUMED`. The first also goes to
-  the factory's event bus, as a budget alert does. The factory itself sends no message to a person (GAP-047), so where no
-  bus is connected an admin sees it only here, in the ledger and in the add-on.
+  the factory's event bus, as a budget alert does. That is the whole alert: the factory itself sends no message to a person
+  (GAP-047). An admin sees it in the add-on, on the Teams page of the console, and in the ledger.
 
 ### A webhook that names a team
 
@@ -164,6 +164,10 @@ product when no person asks.
   ledger as `TEAM_REFUSED`.
 - Without `hookTeams`, or after the approval is withdrawn, a `teamId` in the body means nothing and the run has no team. The same
   holds for a call with the plain secret header and for one from GitHub (`X-GitHub-Event`).
+- While an approval has `hookTeams` for an agent, writing that agent's webhook secret takes `policy.set`; its owner alone cannot. A
+  value the owner set earlier still works, so **set a new secret after the approval**. An agent whose trigger is in its
+  configuration never receives the secret; one with a `cartridge.yaml` may, when that also lists it under `secrets`.
+- One add-on for an agent: a second approval with `hookTeams` for the same agent gets `409 hook_teams_taken`.
 - `hookTeams` needs `serveTeams`.
 
 ### A product's repositories in a workspace
@@ -211,7 +215,8 @@ nothing writes nothing, in the ledger neither.
 - After a stop in the middle, the same request finishes what was begun, and writes the `TEAM_CREATED` row if it may be missing.
   So after a stop at the wrong moment that row can be there twice. If an admin made a team with that id meanwhile, it is the
   admin's: the add-on neither lists, changes nor removes it.
-- While an approved agent is gone, members and repositories can still be taken off; such a request adds nothing.
+- While an approved agent is gone, members and repositories can still be taken off; such a request adds nothing. A request that
+  takes nothing off gets `409 agent_unavailable`, also when it is the same as before, because the product may be half set up.
 
 `DELETE` on the same path removes the team and only the entries the add-on added for it. An entry an admin made stays,
 and so does one that another of its products still needs. A team's id is not used again.

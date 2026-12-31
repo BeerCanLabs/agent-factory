@@ -11,6 +11,7 @@
  */
 import http from 'node:http';
 import { writableProvider } from '@beercanlabs/factory-secrets-bind';
+import { signsForTeams } from './addon-setup.js';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { invalidateCredentials } from './credentials.js';
 import { agentPath, invalidateSecret, readSecret, registerAppSetupProvider } from './app-setup-providers.js';
@@ -77,6 +78,8 @@ export async function handleDiscordAppSetup(state: FactoryState, req: http.Incom
     if (!state.agents.has(agentId)) return json(res, 404, { error: 'not_found' }), true;
     const names = discordSecretNames(state, agentId);
     if (names.shared) return json(res, 409, { error: 'shared_secret_ref', message: `${agentId}'s Discord trigger uses the shared ${SHARED_TOKEN}; declare its own secretRef (e.g. ${agentId.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_DISCORD_BOT_TOKEN) first` }), true;
+    // The name comes from the agent's own cartridge, which could name a secret that signs a webhook for teams (AS7).
+    if (signsForTeams(state, names.token) && !(await requirePrivilege(req, res, state, 'policy.set'))) return true;
     const writer = writableProvider(state.providers);
     if (!writer) return json(res, 503, { error: 'no_writable_secrets_backend' }), true;
     const b = await readJson(req);
