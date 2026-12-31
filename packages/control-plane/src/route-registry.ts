@@ -1223,6 +1223,40 @@ const GitHubAppConversionResponseSchema: JsonSchemaObject = jsonSchema.object({
   installUrl: jsonSchema.string({ description: 'Where to install the app on an org or account' }),
 });
 
+// GAP-572: github-repo-setup.ts.
+const GitHubRepoSetupStartBodySchema: JsonSchemaObject = jsonSchema.object({
+  repo: jsonSchema.string({ description: 'The repo, as organization/name' }),
+  create: jsonSchema.object({
+    visibility: jsonSchema.string({ enum: ['private', 'internal', 'public'] }),
+    description: jsonSchema.string({ description: 'At most 350 characters' }),
+    template: { ...jsonSchema.string({ description: 'A template repo as owner/name, or null. Not with internal' }), type: ['string', 'null'] } as JsonSchemaObject,
+    topics: jsonSchema.array(jsonSchema.string(), { description: '1 to 20 topics. A repo that is there already and has them all counts as made by an earlier try' }),
+  }, { required: ['visibility', 'topics'], description: 'The repo to create. Left out when the repo is there already' }),
+  apps: jsonSchema.array(jsonSchema.string(), { description: 'The agents whose GitHub Apps are added: only agents the system github-sign-in lists for the add-on' }),
+  redirectUri: jsonSchema.string({ description: 'The page of the add-on GitHub sends the person back to' }),
+}, { required: ['repo', 'apps', 'redirectUri'] });
+
+const GitHubRepoSetupStartResponseSchema: JsonSchemaObject = jsonSchema.object({
+  authorizeUrl: jsonSchema.string({ description: 'GitHub\'s page where the person signs in' }),
+  state: jsonSchema.string({ description: 'The signed state: works once, for ten minutes, for the person who started' }),
+});
+
+const GitHubRepoSetupFinishResponseSchema: JsonSchemaObject = jsonSchema.object({
+  repo: jsonSchema.string(),
+  login: jsonSchema.string({ description: 'The person\'s GitHub account' }),
+  createdNow: jsonSchema.boolean({ description: 'This call created the repo' }),
+  madeEarlier: jsonSchema.boolean({ description: 'An earlier try created it' }),
+  admin: jsonSchema.boolean({ description: 'GitHub said the person is an admin of the repo' }),
+  apps: jsonSchema.array(jsonSchema.object({ agentId: jsonSchema.string(), result: jsonSchema.string({ enum: ['added', 'already', 'not-installed', 'refused'] }) })),
+  code: jsonSchema.string({ description: 'Why it stopped. Left out when it is done' }),
+  ssoUrl: jsonSchema.string({ description: 'With sso_required: GitHub\'s page for the organization\'s single sign-on' }),
+});
+
+const GitHubRepoSetupReadyResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ready: jsonSchema.boolean(),
+  missing: jsonSchema.array(jsonSchema.string({ enum: ['client_secret', 'permission', 'org'] })),
+}, { required: ['ready'] });
+
 const AgentPolicyQuerySchema: JsonSchemaObject = jsonSchema.object({
   include: jsonSchema.string({ description: 'Set to "revision" to get the policy revision in the body (it is always in the ETag header)', enum: ['revision'] }),
 });
@@ -6003,6 +6037,45 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "credentials.agent.set",
     requestBodySchema: GitHubAppLinkBodySchema,
     responseSchema: GitHubAppConversionResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_github_repo_setup_readiness",
+    method: "GET",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/repo-setup",
+    summary: "Whether a person can sign in at GitHub through this agent's app to set up a repo",
+    description: "Query org. Only for a person signed in through the add-on that the approved system github-sign-in names.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    querySchema: jsonSchema.object({ org: jsonSchema.string({ description: 'GitHub organization' }) }, { required: ['org'] }),
+    responseSchema: GitHubRepoSetupReadyResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "start_github_repo_setup",
+    method: "POST",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/repo-setup/start",
+    summary: "Send a person to GitHub to create a repo as themselves, or to add the agents' GitHub Apps to one",
+    description: "Answers GitHub's authorize address (PKCE S256, no scope) and the signed one-time state. Same caller as the readiness route.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    requestBodySchema: GitHubRepoSetupStartBodySchema,
+    responseSchema: GitHubRepoSetupStartResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "finish_github_repo_setup",
+    method: "POST",
+    pattern: "/api/v1/keymaster/github-app/repo-setup/finish",
+    summary: "Finish it with the code GitHub gave the person",
+    description: "One repo for each call, by the person who started. The person's GitHub token serves this call only, is revoked at its end and never stored. Once the code was sent to GitHub the answer is 200, and a refusal adds its code: never a success. With any other status nothing was done; 409 busy, while another call works on the same repo, leaves the state usable.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    requestBodySchema: GitHubAppConversionBodySchema,
+    responseSchema: GitHubRepoSetupFinishResponseSchema,
     statusCodes: [200],
   },
   {

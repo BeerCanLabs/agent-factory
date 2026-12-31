@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { ConnectionKeymaster, grantSecretName, type Grant, type ConnectionProvider } from './connections.js';
+import { ConnectionKeymaster, connectionProviderFromSystem, grantSecretName, type Grant, type ConnectionProvider } from './connections.js';
 
 const TEST_PROVIDERS: Record<string, ConnectionProvider> = {
   google: {
@@ -224,6 +224,21 @@ describe('Keymaster connections (§6.11)', () => {
     assert.equal(tok.calls[0].form.get('redirect_uri'), 'https://f.example/cb');
     assert.ok(secretValues.has('refresh-from-code') && secretValues.has('access-from-code') && secretValues.has('client-secret-value'));
     assert.deepEqual(await km.exchangeCode('google', { code: 'bad', redirectUri: 'x' }), { ok: false, error: 'invalid_grant' });
+  });
+
+  it('GAP-572 a sign-in for one request sends its PKCE verifier, needs no refresh token, and is forgotten on request', async () => {
+    const secretValues = new Set<string>();
+    const mem = memoryProvider({ 'shared/person-sign-in/oauth-client': CLIENT });
+    const tok = fakeTokenEndpoint(() => ({ status: 200, body: { access_token: 'one-request-access', expires_in: 28_800 } }));
+    const def = connectionProviderFromSystem({ id: 'person-sign-in', oauth: { kind: 'oauth-user', authUrl: 'https://id.example/authorize', tokenUrl: 'https://id.example/token', forAddon: { name: 'fleet', agents: ['flo'] } } });
+    const km = new ConnectionKeymaster({ providers: [mem.provider], fetch: tok.fn, secretValues, getProvider: () => def });
+    const out = await km.exchangeCode('person-sign-in', { code: 'c', redirectUri: 'https://f.example/fleet/back', codeVerifier: 'the-verifier' });
+    assert.equal(out.ok && out.accessToken, 'one-request-access');
+    assert.equal(tok.calls[0].form.get('code_verifier'), 'the-verifier');
+    assert.deepEqual([...mem.values.keys()], ['shared/person-sign-in/oauth-client'], 'nothing is stored');
+    assert.equal(secretValues.has('one-request-access'), true);
+    km.forget('one-request-access');
+    assert.equal(secretValues.has('one-request-access'), false);
   });
 
   it('K4 LinkedIn: a grant without a refresh token is the access token, says when it ends, and ends then', async () => {

@@ -58,6 +58,8 @@ export type UserOAuthProvider = {
   refresh?: false;
   /** Optional default scopes when none requested. */
   defaultScopes?: string[];
+  /** GAP-572: a person's sign-in through this add-on, for one request about its own agents. Never an agent's connection, never stored. */
+  forAddon?: { name: string; agents: string[] };
 };
 
 export type JwtBearerProvider = {
@@ -94,6 +96,7 @@ export function connectionProviderFromSystem(sys: { id: string; oauth?: any }): 
     authParams: sys.oauth.authParams ?? {},
     refresh: sys.oauth.refresh === false ? false : undefined,
     defaultScopes: sys.oauth.defaultScopes,
+    ...(sys.oauth.forAddon ? { forAddon: sys.oauth.forAddon } : {}),
   };
 }
 
@@ -172,6 +175,11 @@ export class ConnectionKeymaster {
 
   private remember(...values: Array<string | undefined>) {
     for (const v of values) if (v && v.length >= 8) this.secretValues.add(v);
+  }
+
+  /** Tokens that no longer work and are kept nowhere need no redaction either (GAP-572). */
+  forget(...values: Array<string | undefined>): void {
+    for (const v of values) if (v) this.secretValues.delete(v);
   }
 
   async getGrant(agentId: string, provider: string): Promise<Grant | undefined> {
@@ -430,7 +438,7 @@ export class ConnectionKeymaster {
   /** Exchange an authorization code for a grant (does not store it). */
   async exchangeCode(
     connection: string,
-    params: { code: string; redirectUri: string; clientRef?: string },
+    params: { code: string; redirectUri: string; clientRef?: string; codeVerifier?: string },
   ): Promise<{ ok: true; refreshToken: string; accessToken?: string; expiresAt?: string; scopes: string[]; clientRef: string } | { ok: false; error: string }> {
     const def = await this.resolveProvider(connection);
     if (!def || def.kind !== 'oauth-user') return { ok: false, error: 'unknown_connection' };
@@ -449,6 +457,7 @@ export class ConnectionKeymaster {
           redirect_uri: params.redirectUri,
           client_id: client.client_id,
           client_secret: client.client_secret,
+          ...(params.codeVerifier ? { code_verifier: params.codeVerifier } : {}),
         }).toString(),
         signal: AbortSignal.timeout(15_000),
       });
@@ -459,8 +468,10 @@ export class ConnectionKeymaster {
     if (!res.ok) return { ok: false, error: typeof body.error === 'string' ? body.error : `http_${res.status}` };
     const accessToken = typeof body.access_token === 'string' ? body.access_token : undefined;
     const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token : '';
-    // A provider without refresh tokens grants the access token alone; every other provider must send one.
-    if (def.refresh === false ? !accessToken : !refreshToken) return { ok: false, error: def.refresh === false ? 'no_access_token' : 'no_refresh_token' };
+    // A provider without refresh tokens grants the access token alone, and a sign-in for one request needs no other.
+    // Every other provider must send one.
+    const accessOnly = def.refresh === false || Boolean(def.forAddon);
+    if (accessOnly ? !accessToken : !refreshToken) return { ok: false, error: accessOnly ? 'no_access_token' : 'no_refresh_token' };
     this.remember(refreshToken, accessToken);
     const expiresAt = accessToken ? new Date(this.now() + (typeof body.expires_in === 'number' ? body.expires_in : 3600) * 1000).toISOString() : undefined;
     // Google separates granted scopes with spaces, LinkedIn with commas.

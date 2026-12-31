@@ -7,7 +7,8 @@ import type http from 'node:http';
 import { StateDir } from '@beercanlabs/factory-ledger';
 import { addonNameIssue, addonOAuthClientId, validateAddon, type AddonRecord } from '@beercanlabs/factory-contract';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
-import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { json, readJson, requestApiKey, requirePrivilege, type FactoryState } from './app.js';
+import { requestAccessJwt } from './auth-method.js';
 import { applyFamilyRevocation, isValidRedirectUri } from './mcp-oauth.js';
 import { removeAddonGrants } from './addon-grants.js';
 
@@ -57,6 +58,20 @@ function addonCallback(state: FactoryState, name: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** §6.20 AS5: whether this request carries a sign-in the factory issued to this installed add-on's own client. */
+export function signedInThrough(state: FactoryState, req: http.IncomingMessage, name: string): boolean {
+  const clientId = requestAccessJwt.get(req)?.clientId ?? requestApiKey.get(req)?.oauthClientId;
+  return clientId === addonOAuthClientId(name) && addonsOf(state).has(name) && state.mcpOAuthStore?.getClient(clientId)?.firstParty === true;
+}
+
+/** Whether the address is a page of this add-on on the factory's public address, with no query or fragment. */
+export function isAddonPage(state: FactoryState, name: string, uri: unknown): uri is string {
+  const callback = addonCallback(state, name);
+  if (!callback || typeof uri !== 'string' || !URL.canParse(uri)) return false;
+  const u = new URL(uri);
+  return u.href === uri && !u.search && !u.hash && !/[?#%]/.test(uri) && uri.startsWith(callback.slice(0, -'auth/callback'.length));
 }
 
 /**
