@@ -57,6 +57,8 @@ type SetupRecord = {
   addon: string;
   approval?: AddonSetupApproval & { approvedBy: string; approvedAt: string };
   teams: SetupTeam[];
+  /** Every agent an approval of this add-on ever named, also after it was withdrawn. */
+  agentsNamed?: string[];
   /** When it added each new team of the last 24 hours. A removed team stays in it. */
   newTeams?: string[];
   /** The circuit breaker is tripped since then; only an admin takes this away. */
@@ -178,6 +180,11 @@ export function noteMembers(state: FactoryState, team: Team): void {
   keep(state, { ...record, teams: record.teams.map((t) => (t === mine ? { ...t, creatorJoined: true } : t)) });
 }
 
+/** The same after somebody joined a group: a team may name the group. */
+export function noteGroupMembers(state: FactoryState): void {
+  for (const team of state.teams?.list() ?? []) if (team.addedBy) noteMembers(state, team);
+}
+
 /**
  * What this add-on set up. After a stop before the team was made, an admin may have made one with the same id. That team
  * has no mark of the add-on, so it is the admin's, and the unfinished entry is nothing.
@@ -197,21 +204,25 @@ const lastDay = (record: SetupRecord): string[] => (record.newTeams ?? []).filte
  * The team of a signed webhook call that names one (RT9). The signature proves the caller holds the agent's webhook secret,
  * and with `hookTeams` an admin said that this holder may act for the teams of that add-on. A team that was there when the
  * admin took this back keeps it, as it keeps its agents and jobs. Any other team is refused, never left out: the job would
- * run with the wrong memory. Only where the agent has to do with no team, and no team ever had this id, is it the caller's own field.
+ * run with the wrong memory. Where no add-on was ever approved for the agent and no team ever had this id, it is a field of the
+ * caller's own, as it was before AS7.
  */
 export function hookTeam(state: FactoryState, agentId: string, requested: unknown): TeamChoice {
   if (requested === undefined || requested === null) return { ok: true };
   const addon = hookTeamsAddon(state, agentId);
-  const served = teamsServedBy(state, agentId);
-  if (addon && typeof requested === 'string' && served.includes(requested)) {
+  if (addon && typeof requested === 'string' && teamsServedBy(state, agentId).includes(requested)) {
     const record = recordOf(state, addon);
     const team = record.teams.find((t) => t.id === requested);
     if (team && hookMayName(record, team, agentId)) return { ok: true, teamId: requested };
   }
-  if (!addon && !served.length && !(typeof requested === 'string' && state.teams?.isUsed(requested))) return { ok: true };
+  if (!everSetUp(state, agentId) && !(typeof requested === 'string' && state.teams?.isUsed(requested))) return { ok: true };
   const what = addon ? `only a team that ${addon} made and that ${agentId} serves, while an admin allowed this` : 'no team: no admin allowed it';
   return { ok: false, status: 403, body: { error: 'team_not_allowed', message: `a call to this webhook may name ${what}` } };
 }
+
+/** True when an approval of an add-on that is still here names or named this agent. */
+const everSetUp = (state: FactoryState, agentId: string): boolean =>
+  [...storeOf(state).records.values()].some((r) => r.agentsNamed?.includes(agentId) || r.approval?.agents.some((a) => a.agent === agentId) || claimedAgents(r).has(agentId));
 
 const hooksApproved = (record: SetupRecord, agentId: string): boolean => record.approval?.agents.some((a) => a.agent === agentId && a.hookTeams) ?? false;
 const hookMayName = (record: SetupRecord, team: SetupTeam, agentId: string): boolean => hooksApproved(record, agentId) || (team.hookAgents ?? []).includes(agentId);
@@ -319,6 +330,23 @@ const mayManage = (state: FactoryState, who: Person, team: SetupTeam): boolean =
 const jobKey = (j: AgentJob): string => `${j.agent} ${j.repository.toLowerCase()} ${j.workflow} ${j.ref}`;
 const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+/**
+ * A repository belongs to one product: its agents work in it for that product's team. So nobody adds one that a team of any
+ * add-on has, unless they may change that team too. What this team has already, it keeps.
+ */
+function refuseTaken(state: FactoryState, who: Person, teamId: string, before: SetupTeam | undefined, sent: string[]): void {
+  const added = sent.filter((r) => !before?.repositories.some((had) => sameRepo(had, r)));
+  if (!added.length || who.admin) return;
+  for (const addon of storeOf(state).records.keys()) {
+    for (const t of recordOf(state, addon).teams) {
+      // A deleted team holds nothing; its product is added again with another id.
+      if (t.id === teamId || (!state.teams?.has(t.id) && state.teams?.isUsed(t.id)) || mayManage(state, who, t)) continue;
+      const repository = added.find((r) => t.repositories.some((had) => sameRepo(had, r)));
+      if (repository) throw new Refusal(409, 'repository_taken', `${repository} already belongs to another product. Ask somebody in that product's team, or an admin`);
+    }
+  }
+}
+
 /** Entries another team added too: two products may share a repository. */
 function claimedByOthers(state: FactoryState, addon: string, teamId: string): Set<string> {
   const keys = new Set<string>();
@@ -373,7 +401,7 @@ const paused = (addon: string, perDay: number, since: string): Refusal =>
 const full = (agent: string, what: string): Refusal => new Refusal(409, 'agent_full', `the factory is full for ${agent}: ${what}. This is all the factory can hold, not a limit somebody set`, { agent });
 
 /** Everything that decides whether this person may make this change now. Nothing here waits. */
-function plan(state: FactoryState, addon: string, who: Person, teamId: string, body: Record<string, unknown>): Plan {
+function plan(state: FactoryState, addon: string, who: Person, teamId: string, body: Record<string, unknown>, sent: string[] = []): Plan {
   if (!addonsOf(state).has(addon)) throw new Refusal(404, 'addon_not_installed', `no add-on ${addon} is installed`);
   const teams = state.teams;
   if (!teams) throw new Refusal(503, 'teams_unavailable', 'this factory keeps no teams');
@@ -395,6 +423,8 @@ function plan(state: FactoryState, addon: string, who: Person, teamId: string, b
   if (!before && team) throw new Refusal(409, 'team_exists', `${teamId} is a team this add-on did not add`);
   if (!before && pausedSince && !who.mayResume) throw paused(addon, approval.newTeamsPerDay, pausedSince);
   const fields = fieldsOf(body, team, who);
+  if (!before && teams.isUsed(teamId)) throw new Refusal(409, 'team_id_used', `${teamId} was the id of an earlier team, whose memory is kept; choose another id`);
+  refuseTaken(state, who, teamId, before, sent);
   for (const { agent } of approval.agents) {
     if (state.agents.has(agent) && state.policies.has(agent) && !state.policies.isDamaged(agent)) continue;
     // Taking something off needs none of them. Nothing is added then, on the other agents neither.
@@ -425,11 +455,11 @@ async function defaultBranches(state: FactoryState, approval: AddonSetupApproval
 async function putTeam(state: FactoryState, addon: string, who: Person, teamId: string, body: Record<string, unknown>): Promise<{ created: boolean; answer: unknown }> {
   for (const k of Object.keys(body)) if (!['name', 'members', 'repositories'].includes(k)) throw new Refusal(400, 'unknown_field', `an add-on may send name, members and repositories; not ${k.slice(0, 40)}`);
   const sent = repositoriesOf(body.repositories);
-  const first = plan(state, addon, who, teamId, body).approval;
+  const first = plan(state, addon, who, teamId, body, sent).approval;
   const branches = first ? await defaultBranches(state, first, sent ?? []) : new Map<string, string>();
 
   // Asking GitHub took time: decide again on what is true now. From here to the last write nothing waits.
-  const { approval, before, team: had, fields } = plan(state, addon, who, teamId, body);
+  const { approval, before, team: had, fields } = plan(state, addon, who, teamId, body, sent);
   const now = new Date().toISOString();
   const repositories = sent ?? before?.repositories ?? [];
   const approved = approval?.agents ?? [];
@@ -644,7 +674,7 @@ async function changeApproval(state: FactoryState, req: http.IncomingMessage, re
     const other = hookTeams ? hookTeamsAddon(state, agent) : undefined;
     if (other && other !== addon) throw new Refusal(409, 'hook_teams_taken', `${other} may already name teams on ${agent}'s webhook, and both would use the same secret. Only one add-on can do this for an agent`, { agent, addon: other });
   }
-  save(state, { ...record, teams: keepHooks(state, { ...record, ...(was ? { approval: was } : {}) }, checked.value), approval: { ...checked.value, approvedBy: actor, approvedAt: at } });
+  save(state, { ...record, teams: keepHooks(state, { ...record, ...(was ? { approval: was } : {}) }, checked.value), agentsNamed: [...new Set([...(record.agentsNamed ?? []), ...checked.value.agents.map((a) => a.agent)])], approval: { ...checked.value, approvedBy: actor, approvedAt: at } });
   state.ledger.append({ timestamp: at, agentId: `addon:${addon}`, type: 'action', action: 'ADDON_SETUP_APPROVED', actor, payloadSha256: payloadHash(checked.value) });
   json(res, 200, approvalShown(state, addon, () => true));
 }

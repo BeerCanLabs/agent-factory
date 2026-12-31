@@ -165,9 +165,9 @@ product when no person asks.
 - The team counts only when the body is signed with that secret (HMAC). It must be a team this add-on made, not an admin's or
   another add-on's, and the agent must serve it. Anything else gets `403 team_not_allowed`, starts nothing, and is in the
   ledger as `TEAM_REFUSED`.
-- **A signed call that names a team is never started without it.** Without `hookTeams` it gets `403 team_not_allowed` too. Only when
-  the agent serves no team, no add-on may name one for it, and the factory never had a team with that id, is `teamId` a field of
-  the sender's own; then the run starts with no team. In a call with the plain secret header, or from GitHub (`X-GitHub-Event`), it is
+- **For an agent an add-on is or was approved for, a signed call that names a team is never started without it.** Without
+  `hookTeams`, or after a withdrawal, it gets `403 team_not_allowed` too; so does a call to any agent that names the id of a team
+  the factory has or had. Otherwise `teamId` is a field of the sender's own, and the run starts with no team. In a call with the plain secret header, or from GitHub (`X-GitHub-Event`), it is
   never read.
 - **After the approval is withdrawn, or replaced by one without `hookTeams`, the teams that are there keep it**, and new ones do not
   get it. An admin ends it for one team: delete the team, or take it off the agent. `hookAgents` in a team's answer names the agents
@@ -197,8 +197,9 @@ agent in the approval, a team's repositories are approved for that agent's works
   withdrawn approval, products keep what they have and nothing new is added.
 - The ledger has one `WORKSPACE_REPOSITORY_APPROVED` or `WORKSPACE_REPOSITORY_REMOVED` for each agent and repository, with the person,
   the team, and `repository:<owner/name>` as its `requestId`. A removed add-on or an admin's change of the policy has its own row instead.
-- **Which repository belongs to which product is the add-on's to check.** Someone who may sign in to it could send the request by
-  hand and name any repository the agent's app reaches. So install the app on the products' repositories only.
+- A repository another product has is refused with `409 repository_taken`; see [One product](#one-product). **For a repository no product
+  has yet, the add-on has to check whose it is.** Someone who may sign in to it could send the request by hand and name any such
+  repository the agent's app reaches. So install the app on the products' repositories only.
 - `workspace` needs `serveTeams`.
 
 ### One product
@@ -216,6 +217,14 @@ after a wider approval it adds what is missing. A field left out keeps its value
 changes. A repository that is no longer listed loses the add-on's own entries. Nothing else can be sent. A request that changes
 nothing writes nothing, in the ledger neither.
 
+- **A repository belongs to one product.** One that a team of this or another add-on has already gets `409 repository_taken`, unless
+  the person is an admin or may change that team too. The answer names no team. A repository the team has already is always
+  fine, and a deleted team holds none.
+- **The CI jobs are not separated by team.** They are entries in the agent's policy, so that agent may start each of them on any of its
+  jobs, for whichever team. Only the workspace's repositories are tied to jobs for the team.
+- **No role is needed to add a team**: signing in through the add-on is enough. Having the factory create the repository, or put the
+  agents' apps on one, needs `agents.wake` on the agent whose app does it ([Creating agents](../CREATING_AGENTS.md)). So somebody
+  with no role can add a product only for a repository that is there and that the agents' apps are on.
 - **Who may change it**: the people in the team, and an admin. The person who added it may too, until they have been in it; from then on
   they are like everyone, so being taken off the team ends it. Nobody but an admin takes the last member off: `409 last_member`.
 - **Members** are people and groups (`user:`, `group:`). A service, an agent, a token or an add-on is an admin's to add; one
@@ -252,6 +261,7 @@ and so does one that another of its products still needs. A team's id is not use
 | 403 | `not_your_team` | The person is not in the team and is no admin, and did not add it or was in it and is no more |
 | 400 | `invalid_team` | A name or member that is not valid, or a new member who is no person or group |
 | 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one, whoever asks. When an admin deleted a team the add-on added, `DELETE` on this path frees its place |
+| 409 | `repository_taken` | A team of this or another add-on has that repository, and the person may not change that team. The message names the repository, not the team |
 | 409 | `last_member` | Nobody would be left in the team. Put somebody else in it first, remove the team, or ask an admin |
 | 409 | `new_teams_paused` | More new teams within 24 hours than `newTeamsPerDay`, and the person is not an admin. An admin switches it back on; `pausedSince` says since when |
 | 409 | `agent_full` | The factory is full for that agent: it holds 500 teams, 1,000 CI jobs and a policy of 200 KB for one. Nobody chose this as a limit |
@@ -272,11 +282,12 @@ is sent with one, and otherwise when it would leave out what the add-on added. T
 
 It trusts the add-on, and through the approval everyone who can sign in to it, for the rest:
 
-- **Which repository belongs to which product.** The factory cannot know. It makes sure only that the agents can reach it.
+- **Which repository belongs to which product**, for one that no product has yet. The factory cannot know. It makes sure that the agents
+  can reach it and that no other product has it.
 - **Who may add a product.** The token proves the person and the client, not that the add-on's server sent the
   request. Somebody who can sign in could send it by hand and pass over the add-on's own rules. They can then make a team of
   their own, and let the approved agents start the approved workflow files on a repository those agents
-  already reach. They cannot touch a team that is not theirs, and when they make too many the add-on is paused, for everybody. Every row in the ledger names them.
+  already reach and no other product has. They cannot touch a team that is not theirs, and when they make too many the add-on is paused, for everybody. Every row in the ledger names them.
 - **Who the members are.** Whoever may change a team decides who may use its memory.
 
 ### Size
