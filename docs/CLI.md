@@ -86,6 +86,8 @@ Done: set an agent's spend limit.
 
 `factory readiness` (or `/readiness`) prints the rows of the factory's readiness route (`GET /api/v1/readiness`): what is left before the factory works, in fix order, from stored state with no model call. It is a different command from `factory status`, which stays the infrastructure command when you pass `--deployment <id>` and otherwise shows the factory metrics.
 
+`factory addon approve-setup <name>` lets an add-on set up products after one approval by an admin (AS7); `factory addon setup <name>` shows the approval and `factory addon withdraw-setup <name>` ends it. `--new-per-day` is how many new teams in a day are normal: with more, the add-on is paused until an admin runs `factory addon resume-setup <name>`. `--workspace <agent,...>` lets those agents work on each product's repositories in their workspace. The options are in [Add-on services](design/addon-services.md#how-it-sets-up-products-as7).
+
 `/help` lists them all. Add `--json` for the factory's answer as JSON (values under secret-looking names are hidden). They also run outside the conversation, for scripts:
 
 ```

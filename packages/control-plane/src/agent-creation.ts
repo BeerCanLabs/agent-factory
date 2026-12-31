@@ -12,6 +12,8 @@
  */
 import { approveSkillActions } from './action-grants.js';
 import { isHouseStaff } from './house-staff.js';
+import { workspaceForRun } from './addon-setup.js';
+import { PolicyChanges } from './policy-undo.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { SEMVER, addonRoute, SKILL_ID, effectiveSkillDataClass, parallelToolsOf, type AgentKind } from '@beercanlabs/factory-contract';
@@ -193,6 +195,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
       ...(parallelTools.length ? { parallelTools, actionMethods: rec!.manifest.actions.map((a) => a.method) } : {}),
     };
   });
+  const workspace = workspaceForRun(state, run);
   json(res, 200, {
     soul: current.agent.soul ?? '',
     memory: current.agent.memory ?? {},
@@ -215,7 +218,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     ...(handoffAgents.length ? { handoffAgents } : {}),
     ...(delegatedOps.length ? { delegatedOps } : {}),
     // RT10: what the workspace beside the runtime may copy and download. The gatekeeper-egress checks both again.
-    ...(agent.deployedWorkspace && state.policies.has(run.agentId) && state.policies.get(run.agentId).workspace ? { workspace: state.policies.get(run.agentId).workspace } : {}),
+    ...(agent.deployedWorkspace && workspace ? { workspace } : {}),
     ...(channels.length ? { channels } : {}),
     owners,
     ...(Object.keys(principalAliases).length ? { principalAliases } : {}),
@@ -1508,6 +1511,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
   const prevRepo = agent.repo;
   const prevCommit = agent.commit;
   const prevModel = agent.model;
+  const prevApprovedModels = agent.approvedModels ? [...agent.approvedModels] : undefined;
   const prevDeployedCommit = agent.deployedCommit;
   const prevDeployedSkills = agent.deployedSkills ? [...agent.deployedSkills] : undefined;
   const prevDeployedRuntime = agent.deployedRuntime ? { ...agent.deployedRuntime } : undefined;
@@ -1517,7 +1521,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
   const prevSkillIds = agent.skillIds ? [...agent.skillIds] : undefined;
   const prevSkillRoutes = agent.skillRoutes ? structuredClone(agent.skillRoutes) : undefined;
   const prevAdmission = agent.admission ? structuredClone(agent.admission) : undefined;
-  const prevPolicy = state.policies.get(agentId) ? structuredClone(state.policies.get(agentId)!) : undefined;
+  const policyChanges = new PolicyChanges(state);
 
   const restoreAgent = () => {
     delete (agent as any).pendingConfig;
@@ -1525,6 +1529,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     agent.repo = prevRepo;
     agent.commit = prevCommit;
     if (prevModel === undefined) delete agent.model; else agent.model = prevModel;
+    if (prevApprovedModels) agent.approvedModels = prevApprovedModels;
     if (prevDeployedCommit === undefined) delete agent.deployedCommit; else agent.deployedCommit = prevDeployedCommit;
     if (prevDeployedSkills === undefined) delete agent.deployedSkills; else agent.deployedSkills = prevDeployedSkills;
     if (prevDeployedRuntime === undefined) delete agent.deployedRuntime; else agent.deployedRuntime = prevDeployedRuntime;
@@ -1535,7 +1540,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     if (prevSkillRoutes === undefined) delete agent.skillRoutes; else agent.skillRoutes = prevSkillRoutes;
     delete (agent as any).pendingConfig;
     if (prevAdmission === undefined) delete agent.admission; else agent.admission = prevAdmission;
-    if (prevPolicy) state.policies.set(agentId, prevPolicy);
+    policyChanges.undo();
     registryOf(state).save(agent);
   };
 
@@ -1543,7 +1548,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     const uncoveredSet = new Set(uncovered);
     const existingPolicy = state.policies.get(agentId);
     if (existingPolicy) {
-      state.policies.set(agentId, {
+      policyChanges.set(agentId, {
         ...existingPolicy,
         routes: existingPolicy.routes.filter((r) => !uncoveredSet.has(r)),
         ...(existingPolicy.actionGrants ? { actionGrants: Object.fromEntries(Object.entries(existingPolicy.actionGrants).filter(([system]) => !uncoveredSet.has(system))) } : {}),
@@ -1679,8 +1684,8 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     registryOf(state).save(agent);
 
     ledgerVersion(state, stored, principal.actor);
-    for (const s of validatedSkills) approveSkillActions(state, agent.id, s.id, principal);
-    await detachDisallowedPersonalModelsOnAgent(state, agent.id, principal.actor, 'agent converted (D15)');
+    for (const s of validatedSkills) approveSkillActions(state, agent.id, s.id, principal, policyChanges);
+    await detachDisallowedPersonalModelsOnAgent(state, agent.id, principal.actor, 'agent converted (D15)', policyChanges);
 
     state.ledger.append({
       timestamp: new Date().toISOString(),

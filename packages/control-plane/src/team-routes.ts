@@ -15,12 +15,27 @@ import { TeamStoreError } from '@beercanlabs/factory-registrar';
 import type { Team } from '@beercanlabs/factory-contract';
 import { capacityOf } from './capacity.js';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { noteMembers } from './addon-setup.js';
 
 const TEAM_ITEM = /^\/api\/v1\/teams\/([a-z0-9][a-z0-9-]{0,62})$/;
 const STATUS: Record<TeamStoreError['code'], number> = { invalid_team: 400, team_exists: 409, team_id_used: 409, team_not_found: 404, channel_taken: 409 };
 
-function agentsServing(state: FactoryState, teamId: string): string[] {
+export function agentsServing(state: FactoryState, teamId: string): string[] {
   return [...state.agents.keys()].filter((id) => state.policies.has(id) && (state.policies.get(id).teams ?? []).includes(teamId)).sort();
+}
+
+/** The same for every team at once, for a list: each policy is read one time. */
+export function agentsByTeam(state: FactoryState): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const id of [...state.agents.keys()].sort()) {
+    if (!state.policies.has(id)) continue;
+    for (const team of new Set(state.policies.get(id).teams ?? [])) {
+      const have = out.get(team);
+      if (have) have.push(id);
+      else out.set(team, [id]);
+    }
+  }
+  return out;
 }
 
 export async function handleTeamRoutes(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
@@ -44,7 +59,10 @@ async function handleTeam(state: FactoryState, req: http.IncomingMessage, res: h
   const row = (action: string, team: { id: string }) =>
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'factory', type: 'action', action, actor: principal.actor, teamId: team.id, payloadSha256: payloadHash(team) });
 
-  if (method === 'GET' && !id) return json(res, 200, { teams: store.list().map(shown), capacity: capacityOf(state) }), true;
+  if (method === 'GET' && !id) {
+    const serving = agentsByTeam(state);
+    return json(res, 200, { teams: store.list().map((t) => ({ ...t, agents: serving.get(t.id) ?? [] })), capacity: capacityOf(state) }), true;
+  }
   if (method === 'GET' && id) {
     const team = store.get(id);
     return json(res, team ? 200 : 404, team ? { team: shown(team) } : { error: 'team_not_found' }), true;
@@ -61,6 +79,7 @@ async function handleTeam(state: FactoryState, req: http.IncomingMessage, res: h
   if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: 'invalid_json', message: 'body must be a JSON object' }), true;
   try {
     const team = id ? store.update(id, body) : store.create(body);
+    noteMembers(state, team);
     row(id ? 'TEAM_UPDATED' : 'TEAM_CREATED', team);
     json(res, id ? 200 : 201, { team: shown(team) });
   } catch (err) {

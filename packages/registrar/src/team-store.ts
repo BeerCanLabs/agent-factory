@@ -58,13 +58,19 @@ export class TeamStore {
     return undefined;
   }
 
-  create(input: TeamInput & { id?: unknown }): Team {
+  /** True when the id was ever a team's: one now, a deleted one, or one whose file cannot be read. */
+  isUsed(id: string): boolean {
+    return this.teams.has(id) || this.files.isDamaged(id);
+  }
+
+  /** `addedBy` is the factory's own mark (AS7), never part of what a caller sends. */
+  create(input: TeamInput & { id?: unknown }, addedBy?: string): Team {
     if (!isTeamId(input.id)) throw new TeamStoreError('invalid_team', 'id must be lowercase letters, digits and hyphens, at most 63 characters');
     const id = input.id;
     if (this.has(id)) throw new TeamStoreError('team_exists', `there is already a team ${id}`);
-    if (this.teams.has(id) || this.files.isDamaged(id)) throw new TeamStoreError('team_id_used', `${id} was the id of an earlier team, whose memory is kept; choose another id`);
+    if (this.isUsed(id)) throw new TeamStoreError('team_id_used', `${id} was the id of an earlier team, whose memory is kept; choose another id`);
     const now = new Date().toISOString();
-    return this.save({ id, ...this.checked(id, input), createdAt: now, updatedAt: now });
+    return this.save({ id, ...this.checked(id, input), ...(addedBy ? { addedBy } : {}), createdAt: now, updatedAt: now });
   }
 
   update(id: string, input: TeamInput): Team {

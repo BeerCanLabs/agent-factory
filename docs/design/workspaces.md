@@ -14,7 +14,7 @@ In the agent's policy (`PUT /api/v1/agents/:id/policy`, `policy.set`):
 }
 ```
 
-- `repositories`: what a job may copy, push a branch to and open a pull request on. Exact names only.
+- `repositories`: what a job may copy, push a branch to and open a pull request on. Exact names only, at most 50. The list may be empty, but not left out: the agent then reaches no repository. A product that an add-on sets up can bring its own, on jobs for its team alone ([AS7](addon-services.md#a-products-repositories-in-a-workspace)).
 - `packageSites`: hosts builds may download packages from. GitHub is not one: code comes from the approved repositories.
 - `ciJobs`: the CI jobs the agent may start. It needs no workspace. See `connectors/README.md`.
 

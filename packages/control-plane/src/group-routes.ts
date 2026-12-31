@@ -16,6 +16,7 @@ import type http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { validateGroupId } from '@beercanlabs/factory-contract';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
+import { noteGroupMembers } from './addon-setup.js';
 
 const GROUP_BASE = /^\/api\/v1\/groups$/;
 const GROUP_ITEM = /^\/api\/v1\/groups\/([^/]+)$/;
@@ -101,6 +102,7 @@ export async function handleGroupRoutes(
 
       try {
         const group = state.groups.addMember(id, member);
+        noteGroupMembers(state);
         state.ledger.append({
           timestamp: new Date().toISOString(),
           agentId: 'factory',

@@ -173,6 +173,28 @@ describe('RT9 the team of a job', () => {
     assert.equal((await f.call(await f.token(s), 'POST', `/runs/${s.runId}/wake/coder`, { teamId: 'alpha' })).body.teamId, 'alpha');
   });
 
+  it('work a run starts for its own team stays in the run’s project, and goes to no other team', async () => {
+    f = await factory();
+    f.state.policies.set('coder', { routes: [], teams: ['alpha', 'beta'], wakeAgents: ['helper', 'solo'] });
+    const start = async (who: string, input: object) => (await f.call(who, 'POST', '/agents/coder/wake', { input })).body as Run;
+    const wake = async (run: Run, body: object, target = 'helper') => f.call(await f.token(run), 'POST', `/runs/${run.runId}/wake/${target}`, body);
+    const inputOf = async (run: Run, body: object) => f.state.runs.get((await wake(run, body)).body.runId)?.input;
+    const a = await start('user:ann', { message: 'x', project_id: 'shop' });
+    assert.deepEqual(await inputOf(a, { input: { message: 'go' } }), { message: 'go', project_id: 'shop' });
+    assert.deepEqual(await inputOf(a, {}), { project_id: 'shop' });
+    assert.deepEqual(await inputOf(a, { input: { message: 'go', project_id: 'desk' } }), { message: 'go', project_id: 'desk' }, 'it names one');
+    assert.deepEqual(await inputOf(a, { input: { message: 'go' }, project_id: 'desk' }), { message: 'go', project_id: 'desk' }, 'the turn it is in now');
+    assert.equal((await wake(a, { teamId: 'beta', input: {} })).status, 403);
+    assert.equal((await wake(a, { input: {} }, 'solo')).status, 403);
+    // Without a team there is nothing to stay in: the target may work for another one, or for everybody.
+    const d = await start('user:dan', { message: 'x', project_id: 'shop' });
+    assert.equal(d.teamId, undefined);
+    const free = await wake(d, { input: { message: 'go' }, project_id: 'shop' });
+    assert.deepEqual(f.state.runs.get(free.body.runId)?.input, { message: 'go' });
+    const n = await start('user:ann', { message: 'x' });
+    assert.deepEqual(await inputOf(n, { input: { message: 'go' } }), { message: 'go' });
+  });
+
   it('a schedule keeps its team, is checked again when it fires, and is another team’s secret', async () => {
     f = await factory();
     const made = await f.call('user:ann', 'POST', '/schedules', { agentId: 'coder', cron: '0 6 * * *', prompt: 'report', teamId: 'alpha' });

@@ -61,13 +61,14 @@ describe('§6.5 which events go on an enterprise bus', () => {
   const ledgerEvent = (type: string, action?: string): FactoryEvent =>
     ({ kind: 'ledger', agentId: 'a', event: { type, action } as never }) as FactoryEvent;
 
-  it('run outcomes and blocks, budget alerts, crashes and approval requests only', () => {
+  it('run outcomes and blocks, budget alerts, crashes, approval requests and an add-on that was stopped only', () => {
     assert.equal(isBusWorthy(runEvent(run('SUCCEEDED'))), true);
     assert.equal(isBusWorthy(runEvent(run('FAILED'))), true);
     for (const s of ['QUEUED', 'STARTING', 'WORKING']) assert.equal(isBusWorthy(runEvent(run(s))), false, s);
     assert.equal(isBusWorthy(ledgerEvent('budget.alert')), true);
     assert.equal(isBusWorthy(ledgerEvent('crash')), true);
     assert.equal(isBusWorthy(ledgerEvent('action', 'APPROVAL_REQUESTED')), true);
+    assert.equal(isBusWorthy(ledgerEvent('action', 'ADDON_SETUP_PAUSED')), true);
     assert.equal(isBusWorthy(ledgerEvent('action', 'SPEND_READ')), false);
     assert.equal(isBusWorthy({ kind: 'progress', agentId: 'a', progress: { seq: 1, ...progress('r', 'c') } }), false);
   });

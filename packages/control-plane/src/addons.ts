@@ -11,6 +11,7 @@ import { json, readJson, requestApiKey, requirePrivilege, type FactoryState } fr
 import { requestAccessJwt } from './auth-method.js';
 import { applyFamilyRevocation, isValidRedirectUri } from './mcp-oauth.js';
 import { removeAddonGrants } from './addon-grants.js';
+import { forgetAddonSetup } from './addon-setup.js';
 
 export type { AddonRecord };
 
@@ -235,8 +236,11 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
       installedAt: current?.installedAt ?? now,
       updatedAt: now,
     };
-    // §6.20 AS6: a product installed for the first time starts with no agent's grant, whoever had this name before.
-    if (!current) await removeAddonGrants(state, name, principal.actor);
+    // §6.20 AS6, AS7: a product installed for the first time starts with no agent's grant and no approval, whoever had this name before.
+    if (!current) {
+      forgetAddonSetup(state, name, principal.actor);
+      await removeAddonGrants(state, name, principal.actor);
+    }
     let createdClient = false;
     try {
       createdClient = await ensureAddonClient(state, name);
@@ -296,8 +300,15 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
     forget(state, name);
     addonsOf(state).delete(name);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: `addon:${name}`, type: 'action', action: 'ADDON_REMOVED', actor: principal.actor, detail: purge ? 'data deleted' : 'data kept' });
+    const teamsLeft = forgetAddonSetup(state, name, principal.actor);
     await removeAddonGrants(state, name, principal.actor);
-    json(res, 200, { name, removed: true, dataDeleted: purge });
+    json(res, 200, {
+      name,
+      removed: true,
+      dataDeleted: purge,
+      // §6.20 AS7: an add-on installed again starts with no record of these, and a team's id is never used twice.
+      ...(teamsLeft.length ? { teamsLeft, warning: `${teamsLeft.length} team(s) that ${name} added stay, with their members, agents and CI jobs; an admin manages them from now on. If ${name} is installed again it cannot take them over, and their ids cannot be used for a new team: a product then needs a new id, and starts with an empty memory.` } : {}),
+    });
     return true;
   }
   return false;

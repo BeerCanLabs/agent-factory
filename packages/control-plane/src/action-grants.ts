@@ -15,6 +15,7 @@ import { isHouseStaffId, SYSTEM_SERVICE_IDS } from '@beercanlabs/factory-registr
 import { effectiveGrantsForActor, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { changeReason, recordConfig } from './config-store.js';
 import { effectiveAgentSkillActionHolds } from './skills.js';
+import type { PolicyChanges } from './policy-undo.js';
 import { budgetHolder } from './subagents.js';
 
 /** What the factory's own runtime sends for every agent that answers people on Discord. */
@@ -134,7 +135,7 @@ export function approveNewSystems(state: FactoryState, agentId: string, next: Ag
  * Approves the actions one skill declares at the systems the agent may already use, when the person adopting it may set
  * policy: that adoption is the approval. From anyone else the actions wait for a policy owner.
  */
-export function approveSkillActions(state: FactoryState, agentId: string, skillId: string, principal: Principal): void {
+export function approveSkillActions(state: FactoryState, agentId: string, skillId: string, principal: Principal, changes?: PolicyChanges): void {
   if (!state.policies.has(agentId) || !hasActionGrants(state, agentId)) return;
   const { actor } = principal;
   const held = effectiveGrantsForActor(state, principal.onBehalfOf ?? actor);
@@ -150,11 +151,11 @@ export function approveSkillActions(state: FactoryState, agentId: string, skillI
     grants[system] = newGrant(state, system, [...have, ...added.map(plain)], actor);
     changed = true;
   }
-  if (changed) store(state, agentId, withGrants(policy, grants), actor);
+  if (changed) store(state, agentId, withGrants(policy, grants), actor, undefined, changes);
 }
 
-function store(state: FactoryState, agentId: string, policy: AgentPolicy, actor: string, system?: string): void {
-  state.policies.set(agentId, policy);
+function store(state: FactoryState, agentId: string, policy: AgentPolicy, actor: string, system?: string, changes?: PolicyChanges): void {
+  (changes ?? state.policies).set(agentId, policy);
   state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'ACTION_GRANTS_UPDATED', actor, ...(system ? { route: system } : {}) });
 }
 

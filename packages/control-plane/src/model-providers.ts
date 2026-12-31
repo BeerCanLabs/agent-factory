@@ -27,6 +27,7 @@ import {
 import { modelAccessOf } from './model-access.js';
 import { subagentsOf } from './subagents.js';
 import { SubagentStore } from '@beercanlabs/factory-registrar';
+import { PolicyChanges } from './policy-undo.js';
 import { recordConfig } from './config-store.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { ModelCatalogError, type StagedModel, type StoredModel } from './models.js';
@@ -213,16 +214,6 @@ function restoreHelpers(state: FactoryState, snap: Map<string, SubagentRecord>):
   }
 }
 
-function snapshotPolicies(state: FactoryState): Map<string, AgentPolicy> {
-  const snap = new Map<string, AgentPolicy>();
-  for (const id of state.policies.ids()) snap.set(id, structuredClone(state.policies.get(id)));
-  return snap;
-}
-
-function restorePolicies(state: FactoryState, snap: Map<string, AgentPolicy>): void {
-  for (const [id, policy] of snap) state.policies.set(id, structuredClone(policy));
-}
-
 function snapshotAgents(state: FactoryState): Map<string, { model?: string; approvedModels?: string[] }> {
   const snap = new Map<string, { model?: string; approvedModels?: string[] }>();
   for (const agent of state.agents.values()) {
@@ -247,6 +238,7 @@ async function applyReplacements(
   remaining: Set<string>,
   removing: Set<string>,
   actor: string,
+  changes: PolicyChanges,
 ): Promise<void> {
   for (const row of affected) {
     const replacement = replacements[row.agentId];
@@ -267,7 +259,7 @@ async function applyReplacements(
       continue;
     }
     const current = state.policies.get(row.agentId) ?? { routes: [] };
-    state.policies.set(row.agentId, reassignPolicy(current, removing, replacement));
+    changes.set(row.agentId, reassignPolicy(current, removing, replacement));
     const agent = state.agents.get(row.agentId);
     if (agent) {
       const approved = (agent.approvedModels ?? []).filter((m) => !removing.has(m));
@@ -418,10 +410,10 @@ export async function previewProvider(state: FactoryState, providerId: string) {
   };
 }
 
-async function retireNamedModels(state: FactoryState, names: string[], actor: string): Promise<string[]> {
+async function retireNamedModels(state: FactoryState, names: string[], actor: string, changes: PolicyChanges): Promise<string[]> {
   const retired: string[] = [];
   for (const name of names) {
-    const out = await retireCatalogModel(state, name, actor);
+    const out = await retireCatalogModel(state, name, actor, { changes });
     if (out.retired) retired.push(name);
   }
   return retired;
@@ -455,22 +447,22 @@ export async function removeModelsFromProvider(
   const remaining = remainingNames(state, removingSet);
   const affected = affectedAgentsForModels(state, removing);
   const catalogSnap: CatalogSnap = state.modelStore.snapshot();
-  const policySnap = snapshotPolicies(state);
+  const policyChanges = new PolicyChanges(state);
   const helperSnap = snapshotHelpers(state);
   const agentSnap = snapshotAgents(state);
   const previousDefault = state.defaultModel;
   try {
-    await applyReplacements(state, affected, replacements, remaining, removingSet, actor);
+    await applyReplacements(state, affected, replacements, remaining, removingSet, actor, policyChanges);
     if (def && removingSet.has(def) && newDefault) {
       state.modelStore.setDefault(newDefault, actor);
       state.defaultModel = newDefault;
     }
-    const retired = await retireNamedModels(state, removing, actor);
+    const retired = await retireNamedModels(state, removing, actor, policyChanges);
     syncModelCatalogFromStore(state);
     return { ok: true as const, retired, affectedAgents: affected.map((a) => a.agentId), default: defaultModelOf(state) ?? null };
   } catch (err) {
     state.modelStore.restore(catalogSnap);
-    restorePolicies(state, policySnap);
+    policyChanges.undo();
     restoreHelpers(state, helperSnap);
     restoreAgents(state, agentSnap);
     state.defaultModel = previousDefault;
@@ -538,19 +530,19 @@ export async function removeProvider(
   }
   const affected = affectedAgentsForModels(state, removing);
   const catalogSnap = state.modelStore.snapshot();
-  const policySnap = snapshotPolicies(state);
+  const policyChanges = new PolicyChanges(state);
   const helperSnap = snapshotHelpers(state);
   const agentSnap = snapshotAgents(state);
   const previousDefault = state.defaultModel;
   const secrets = [...new Set(models.map((m) => m.secret).filter((s): s is string => Boolean(s)))];
   let irreversible = false;
   try {
-    await applyReplacements(state, affected, replacements, remaining, removingSet, actor);
+    await applyReplacements(state, affected, replacements, remaining, removingSet, actor, policyChanges);
     if (def && removingSet.has(def) && newDefault) {
       state.modelStore.setDefault(newDefault, actor);
       state.defaultModel = newDefault;
     }
-    const retired = await retireNamedModels(state, removing, actor);
+    const retired = await retireNamedModels(state, removing, actor, policyChanges);
     // A subscription shares a vendor name with API models; clearing staged rows would drop those API offers.
     if (provider.kind !== 'subscription' && provider.vendorId) state.modelStore.clearStagedForVendor(provider.vendorId);
     const credentialCleanup: Record<string, string> = {};
@@ -598,7 +590,7 @@ export async function removeProvider(
   } catch (err) {
     if (!irreversible) {
       state.modelStore.restore(catalogSnap);
-      restorePolicies(state, policySnap);
+      policyChanges.undo();
       restoreHelpers(state, helperSnap);
       restoreAgents(state, agentSnap);
       state.defaultModel = previousDefault;
@@ -659,7 +651,6 @@ export async function handleModelProviderRoutes(state: FactoryState, req: http.I
     const body = await readJson(req);
     const providerId = decodeURIComponent(edit[1]);
     const catalogSnap = state.modelStore?.snapshot();
-    const policySnap = snapshotPolicies(state);
     const helperSnap = snapshotHelpers(state);
     const agentSnap = snapshotAgents(state);
     const previousDefault = state.defaultModel;
@@ -680,7 +671,7 @@ export async function handleModelProviderRoutes(state: FactoryState, req: http.I
       json(res, 200, { ok: true, admitted: added.admitted, ...(removed ? { retired: removed.retired, affectedAgents: removed.affectedAgents, default: removed.default } : {}) });
     } catch (err) {
       if (catalogSnap && state.modelStore) state.modelStore.restore(catalogSnap);
-      restorePolicies(state, policySnap);
+      // Policies: removing models takes back its own changes, and adding models makes none.
       restoreHelpers(state, helperSnap);
       restoreAgents(state, agentSnap);
       state.defaultModel = previousDefault;

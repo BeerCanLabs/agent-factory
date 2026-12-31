@@ -3,8 +3,11 @@
  * identified and the admin's records; never from what a message, an agent's input or an agent says.
  *
  * - A team named in the request (`teamId`, beside `input`) is used only if the agent serves it and the caller may act for it.
+ *   One exception: a webhook an admin allowed to name a team, by its signed body (AS7, `hookTeam` in addon-setup.ts).
  * - A chat channel an admin gave to a team means that team, under the same check.
  * - Otherwise the caller's team, when exactly one of the agent's teams is theirs. With several the caller must say which.
+ *   A team an add-on added (AS7) does not count here: anyone who signs in to the add-on may name its members, and nobody's
+ *   work moves to another memory because someone else put them in a team.
  * - A person acts for the teams that list them or one of their groups. A service or an agent only for a team that lists it by name.
  */
 import { normalizeActorToPrincipal } from '@beercanlabs/factory-bouncer';
@@ -25,7 +28,11 @@ export function teamsServedBy(state: FactoryState, agentId: string): string[] {
 /** True when an admin's record lets this caller act for the team. */
 export function mayActFor(state: FactoryState, actor: string, teamId: string): boolean {
   const team = state.teams?.get(teamId);
-  if (!team) return false;
+  return team !== undefined && isAmong(state, actor, team.members);
+}
+
+/** True when this list names the caller, or a group a person is in. */
+export function isAmong(state: FactoryState, actor: string, list: readonly string[]): boolean {
   let who: string;
   try {
     who = normalizeActorToPrincipal(actor, state.principals).toLowerCase();
@@ -33,7 +40,7 @@ export function mayActFor(state: FactoryState, actor: string, teamId: string): b
     return false;
   }
   if (state.principals && !state.principals.healthy) return false;
-  const members = new Set(team.members.map((m) => m.toLowerCase()));
+  const members = new Set(list.map((m) => m.toLowerCase()));
   if (members.has(who)) return true;
   if (!who.startsWith('user:')) return false;
   const groups = state.groups ? [...state.groups.listUserGroups(actor), ...state.groups.listUserGroups(who)] : [];
@@ -65,7 +72,7 @@ export function chooseTeam(state: FactoryState, q: TeamQuestion): TeamChoice {
     if (!served.includes(mapped)) return refuse(403, 'agent_does_not_serve_team', `${q.agentId} does not work for this channel's team`);
     return { ok: true, teamId: mapped };
   }
-  const mine = served.filter(may);
+  const mine = served.filter((id) => !state.teams?.get(id)?.addedBy && may(id));
   if (mine.length > 1) {
     return refuse(409, 'team_required', 'you belong to more than one team this agent works for; say which one this is for', {
       teams: mine.map((id) => ({ id, name: state.teams?.get(id)?.name ?? id })),
@@ -83,6 +90,19 @@ export function teamFromRun(state: FactoryState, run: Pick<Run, 'agentId' | 'tea
   if (requested !== undefined && requested !== null && requested !== run.teamId) return NOT_ALLOWED();
   if (!teamsServedBy(state, targetAgentId).includes(run.teamId)) return refuse(403, 'agent_does_not_serve_team', `${targetAgentId} does not work for that team`);
   return { ok: true, teamId: run.teamId };
+}
+
+/**
+ * The input of work one run starts for its own team, with the run's `project_id` (or that of the turn it is in) when it names none. A `team-member` agent keeps
+ * its memory by project, so without it a hand-off would open another notebook. Nothing goes to another team, or to none.
+ */
+export function inProjectOf(from: Pick<Run, 'teamId' | 'input'> | undefined, teamId: string | undefined, input: unknown, turn?: unknown): unknown {
+  const started = from?.input && typeof from.input === 'object' ? (from.input as { project_id?: unknown }).project_id : undefined;
+  const project = typeof turn === 'string' && turn.trim() ? turn : started;
+  if (!teamId || from?.teamId !== teamId || typeof project !== 'string' || !project.trim()) return input;
+  if (input === undefined || input === null) return { project_id: project };
+  if (typeof input !== 'object' || Array.isArray(input) || (input as { project_id?: unknown }).project_id) return input;
+  return { ...input, project_id: project };
 }
 
 /** The channel a message from the ingress came from, as teams name it. */

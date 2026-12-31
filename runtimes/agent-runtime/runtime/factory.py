@@ -225,13 +225,13 @@ class Factory:
         body["createdAt"] = int(time.time())
         ride_through(lambda: self._call("POST", f"{self.buzz_base}/publish", body, timeout=30), "Buzz reply", lambda err: err.channel_away)
 
-    def wake(self, agent: str, message: str) -> dict:
+    def wake(self, agent: str, message: str, project: str | None = None) -> dict:
         """Start another agent on the run-token wake route. The factory refuses a target outside this agent's `wakeAgents`."""
         quote = urllib.parse.quote
         out = self._call(
             "POST",
             f"{self.url}/api/v1/runs/{quote(self.run_id, safe='')}/wake/{quote(agent, safe='')}",
-            {"input": {"message": message}},
+            {"input": {"message": message}, **({"project_id": project} if project else {})},
             timeout=60,
         )
         return out if isinstance(out, dict) else {}

@@ -222,6 +222,9 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/addons/nope', privilege: 'addons.read', role: 'admin' },
   { method: 'PUT', path: '/api/v1/addons/nope', privilege: 'addons.manage', role: 'admin', body: {} },
   { method: 'DELETE', path: '/api/v1/addons/nope', privilege: 'addons.manage', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/addons/nope/setup-approval', privilege: 'policy.set', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/addons/nope/setup-approval', privilege: 'policy.set', role: 'admin' },
+  { method: 'POST', path: '/api/v1/addons/nope/setup-approval/resume', privilege: 'policy.set', role: 'admin' },
   { method: 'PUT', path: '/api/v1/registry/subagents/x/models', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/registry/agents/nope/budget', privilege: 'registry.budget.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents/nope/retire', privilege: 'registry.retire', role: 'admin', body: {} },
@@ -601,6 +604,16 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       assert.equal(r.status, 200, `${lookup} as ${cred}`);
       assert.ok(Array.isArray((r.body as { results?: unknown[] })?.results));
       assert.equal((await call(port, 'GET', `${lookup}?path=package.json`, cred)).status, 403);
+    }
+  });
+
+  it('AS7: an add-on\'s teams take only a sign-in through that add-on, and its approval is read with addons.read', async () => {
+    for (const cred of CREDENTIALS) {
+      const want = cred === 'none' ? 401 : 403;
+      assert.equal((await call(port, 'GET', '/api/v1/addons/nope/teams', cred)).status, want, `list its teams as ${cred}`);
+      assert.equal((await call(port, 'PUT', '/api/v1/addons/nope/teams/nope-a', cred, {})).status, want, `set a team as ${cred}`);
+      assert.equal((await call(port, 'DELETE', '/api/v1/addons/nope/teams/nope-a', cred)).status, want, `remove a team as ${cred}`);
+      assert.equal((await call(port, 'GET', '/api/v1/addons/nope/setup-approval', cred)).status, cred === 'admin' ? 404 : want, `read the approval as ${cred}`);
     }
   });
 

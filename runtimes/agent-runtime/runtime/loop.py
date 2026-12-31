@@ -686,6 +686,7 @@ def _exec_standard_tool(
         tool_ctx = {
             "caller": caller_of(payload),
             "turnId": payload.get("turnId"),
+            "project": payload.get("project_id"),
             "roles": getattr(factory, "roles", None),
             "result_classifications": classifications,
             "scheduled": is_scheduled_payload(payload),

@@ -14,6 +14,7 @@ import { MemoryRunStore, applyKillSwitch, finishRun, noopRuntime, type Run } fro
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+import { TeamStore } from '@beercanlabs/factory-registrar';
 
 const ADMIN = 'admin-token';
 const EGRESS = 'egress-token';
@@ -122,6 +123,26 @@ describe('helper-run-ended wakes the parent agent (#481)', { concurrency: false 
       assert.equal(wakes().length, before + 1, `${end}: once`);
       assert.equal(rowFor(helper.runId).length, 1);
     }
+  });
+
+  it('RT9 the woken run is in the project of the run that started the helper, when that was for a team', async () => {
+    const own = state.policies.get('reviewer');
+    state.teams = new TeamStore(join(registryDir, 'teams'));
+    state.teams.create({ id: 'shop', name: 'Shop' });
+    state.policies.set('reviewer', { ...own, teams: ['shop'] });
+    for (const [teamId, project] of [['shop', 'web'], [undefined, undefined]] as const) {
+      const parent = state.runs.create({ agentId: 'reviewer', state: 'WORKING', actor: 'test', trigger: 'api', input: { message: 'x', project_id: 'web' }, ...(teamId ? { teamId } : {}) } as never);
+      const helper = await spawn({ runId: parent.runId, token: await tokens.mint(parent) });
+      const id = helper.runId;
+      await finishRun(state, parent.runId, 'DONE', { actor: 'test' });
+      await finishRun(state, id, 'DONE', { actor: 'test' });
+      await settled(() => rowFor(id).length > 0);
+      const woken = wakes().find((r) => (r.input as { event: { helperRunId: string } }).event.helperRunId === id)!;
+      assert.deepEqual([woken.teamId, (woken.input as { project_id?: string }).project_id], [teamId, project]);
+      reset('reviewer');
+    }
+    state.policies.set('reviewer', own);
+    delete state.teams;
   });
 
   it('the woken run reads the result with its own token; another agent and an unknown id get the same 403', async () => {

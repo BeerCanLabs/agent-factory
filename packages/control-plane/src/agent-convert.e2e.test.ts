@@ -383,6 +383,8 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     // Configure state.smokeHandler to fail smoke during conversion
     state.smokeHandler = async ({ agent }) => {
       if (agent.id === 'repo-stay') {
+        // AS7: while the conversion waits, an add-on adds its team and an admin changes the limit.
+        state.policies.set('repo-stay', { ...state.policies.get('repo-stay'), teams: ['fleet-shop'], tokensPerMinute: 7 });
         return { ok: false, error: 'simulated activation smoke failure for repo-stay' };
       }
       return { ok: true };
@@ -398,6 +400,7 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
       });
 
       assert.equal(res.status, 502);
+      assert.deepEqual(state.policies.get('repo-stay'), { routes: ['knowledge'], models: ['gemini-2.0-flash'], teams: ['fleet-shop'], tokensPerMinute: 7 }, 'only its own change is taken back');
 
       // Verify AGENT_SMOKE_FAILED was recorded
       const smokeFailed = ledger.query().find((e) => e.agentId === 'repo-stay' && e.action === 'AGENT_SMOKE_FAILED');
@@ -666,5 +669,51 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     assert.equal(operatorRes.status, 200, JSON.stringify(operatorRes.body));
     assert.equal(operatorRes.body?.ok, true);
     assert.equal(operatorRes.body?.createdFrom, 'configuration');
+  });
+
+  it('E7 a conversion that fails at the very end takes back the approved actions and the removed models too', async () => {
+    skillRegistry(state).save({
+      id: 'crm-notes',
+      version: '1.0.0',
+      repo: 'https://github.com/BeerCanLabs/test-skills',
+      path: '.',
+      commit: COMMIT_RUNTIME,
+      manifest: {
+        schema: 1, id: 'crm-notes', version: '1.0.0', name: 'CRM notes', description: 'Writes notes',
+        requires: { routes: ['crm'] },
+        actions: [{ id: 'add-note', route: 'crm', method: 'POST', path: '/notes', hold: false }],
+        smoke: { action: 'add-note', input: {} },
+      } as any,
+      status: 'approved', tests: 'passed', registeredBy: 'admin', registeredAt: new Date().toISOString(), published: true,
+    });
+    const late: AgentRecord = {
+      id: 'repo-late', name: 'Late', role: 'Worker', state: 'SLEEPING', provider: 'cloud', artifact: 'repo-image:late', repo: 'https://github.com/BeerCanLabs/repo-late',
+      commit: REPO_COMMIT, deployedCommit: REPO_COMMIT, requires: [], ungated: [], gated: [], triggers: [], memoryPrefix: 'repo-late', dir: '/tmp/repo-late', approvedModels: ['gemini-2.0-flash', 'someone-elses'],
+    };
+    state.agents.set(late.id, late);
+    registryOf(state).save(late);
+    const was = { routes: ['crm'], models: ['gemini-2.0-flash', 'someone-elses'] };
+    state.policies.set(late.id, structuredClone(was));
+    const { modelCatalog } = state;
+    state.modelCatalog = { ...modelCatalog, 'someone-elses': { provider: 'openai', id: 'x', credentialMode: 'subscription', scope: 'personal', ownerPrincipalId: 'user:ada' } } as typeof state.modelCatalog;
+    const append = ledger.append.bind(ledger);
+    let atEnd: any;
+    ledger.append = ((e: Parameters<typeof append>[0]) => {
+      if (e.action === 'AGENT_CONVERTED') {
+        atEnd = state.policies.get('repo-late');
+        throw new Error('the ledger is full');
+      }
+      return append(e);
+    }) as typeof ledger.append;
+    try {
+      const res = await call('/api/v1/agents/repo-late/convert', 'POST', ADMIN, { soul: 'Late', roles: {}, memory: { archetype: 'purpose-built' }, skills: [{ id: 'crm-notes', version: '1.0.0' }] });
+      assert.equal(res.status, 502, JSON.stringify(res.body));
+    } finally {
+      ledger.append = append as typeof ledger.append;
+      state.modelCatalog = modelCatalog;
+    }
+    assert.deepEqual([atEnd?.models, atEnd?.actionGrants?.crm?.actions?.length], [['gemini-2.0-flash'], 1], 'both had been written');
+    assert.deepEqual(state.policies.get('repo-late'), was);
+    assert.deepEqual(state.agents.get('repo-late')!.approvedModels, was.models);
   });
 });

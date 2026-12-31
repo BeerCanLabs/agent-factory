@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { main, parseSkillAdoptionArgs } from './main.js';
+import { main, parseAddonApproval, parseSkillAdoptionArgs } from './main.js';
 import { FileStore } from './credentials.js';
 
 const MAIN = fileURLToPath(new URL('./main.ts', import.meta.url));
@@ -383,6 +383,41 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
     const noArg = await factory(home, ['skill', 'register']);
     assert.equal(noArg.code, 1);
     assert.match(noArg.err, /usage: factory skill register <dir\|package\.tar\.gz>/);
+  });
+
+  it('AS7 factory addon approves, shows and withdraws what an add-on may set up', async () => {
+    const approval = { teamPrefix: 'fleet-', newTeamsPerDay: 5, agents: [{ agent: 'cody', serveTeams: true, workflows: [] }, { agent: 'tessa', serveTeams: true, workflows: ['fleet-tessa.yml'] }, { agent: 'thanos', serveTeams: false, workflows: ['fleet-thanos.yml'] }] };
+    const flags = ['--prefix', 'fleet-', '--new-per-day', '5', '--serve', 'cody,tessa', '--jobs', 'tessa=fleet-tessa.yml,thanos=fleet-thanos.yml'];
+    assert.deepEqual(parseAddonApproval(flags), approval);
+    assert.deepEqual(parseAddonApproval(['--prefix', 'a-', '--serve', 'cody', '--hook-teams', 'cody', '--workspace', 'cody']), { teamPrefix: 'a-', agents: [{ agent: 'cody', serveTeams: true, workflows: [], hookTeams: true, workspace: true }] });
+    for (const bad of [[], ['--prefix', 'fleet-'], ['--prefix', 'fleet-', '--new-per-day', 'many', '--serve', 'cody'], ['--serve', 'cody'], [...flags, '--ref', 'dev'], [...flags, '--max', '3'], ['--prefix', 'a-', '--jobs', 'tessa'], [...flags, '--new-per-day', '4'], ['--prefix', '--serve', 'cody']]) assert.throws(() => parseAddonApproval(bad), JSON.stringify(bad));
+
+    const path = '/api/v1/addons/fleet/setup-approval';
+    let kept: unknown = null;
+    let paused = true;
+    const srv = await fakeServer(['admin'], {
+      onJson: (method, at, body) => {
+        if (method === 'POST' && at === `${path}/resume`) paused = false;
+        else if (at !== path) return undefined;
+        if (method === 'PUT') kept = { ...JSON.parse(body), approvedBy: 'user:root', approvedAt: '2026-12-31T00:00:00Z' };
+        if (method === 'DELETE') kept = null;
+        return { status: 200, body: { approval: kept, newTeams: { perDay: 5, addedLast24Hours: 5, paused, pausedSince: paused ? '2026-12-31T01:00:00Z' : null }, teamsUsed: 2, teams: [] } };
+      },
+    });
+    try {
+      const home = await mkdtemp(join(tmpdir(), 'cli-addon-'));
+      const made = await factory(home, ['addon', 'approve-setup', 'fleet', ...flags], env(srv.url));
+      assert.equal(made.code, 0, made.err);
+      assert.deepEqual(JSON.parse(srv.seen.find((s) => s.method === 'PUT')!.body), approval);
+      assert.match(made.out, /teams whose ids begin with fleet- \(it has 2\)[\s\S]*thanos: starts fleet-thanos\.yml on the default branch\nApproved by user:root[\s\S]*last 24 hours: 5\. More than 5 pauses it[\s\S]*Paused since 2026-12-31T01:00:00Z[\s\S]*factory addon resume-setup fleet/);
+      assert.doesNotMatch((await factory(home, ['addon', 'resume-setup', 'fleet'], env(srv.url))).out, /Paused/);
+      assert.match((await factory(home, ['addon', 'setup', 'fleet'], env(srv.url))).out, /tessa: serves its teams; starts fleet-tessa\.yml/);
+      assert.match((await factory(home, ['addon', 'withdraw-setup', 'fleet'], env(srv.url))).out, /No approval: fleet can add nothing/);
+      assert.equal((await factory(home, ['addon', 'setup', 'absent'], env(srv.url))).code, 1);
+      assert.match((await factory(home, ['addon', 'approve-setup'], env(srv.url))).err, /usage: factory addon/);
+    } finally {
+      await srv.close();
+    }
   });
 
   it('factory skill adopt and approve send redeploy, defaulting to true (#519)', async () => {

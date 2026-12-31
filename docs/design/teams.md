@@ -7,13 +7,17 @@ and no other; jobs of an agent that serves teams run at the same time.
 
 - An admin keeps the teams (`/api/v1/teams`, privilege `groups.manage`): members (`user:`, `group:`, `service:`,
   `agent:`, `token:`, `addon:`) and chat channels (`discord:<id>`, `buzz:<room>`). An agent's policy lists the teams it
-  serves (`teams`). Adding a team makes no agent.
+  serves (`teams`, at most 500). Adding a team makes no agent.
+- An add-on can add teams itself, for people who are no admins, inside one approval an admin gave
+  ([Add-on services](addon-services.md#how-it-sets-up-products-as7)). A team it added has `addedBy`, and a job is for it only
+  when a `teamId`, a channel or the starting run names it. The first team an agent serves lets it do jobs at the same time.
 - A wake, a conversation or a schedule names its team in the top-level field `teamId`. It is never read from the message
-  or `input`. The control plane checks that the caller may act for the team and that the agent serves it before a run
+  or `input`, except from the signed body of a webhook an admin allowed this for
+  ([A webhook that names a team](addon-services.md#a-webhook-that-names-a-team)). The control plane checks that the caller may act for the team and that the agent serves it before a run
   exists; otherwise 403.
 - A service, a token, an add-on or another agent needs to be listed by name. A group it belongs to is not enough.
 - With no `teamId`: a channel an admin gave to a team decides, for people in that team. Otherwise the one team of the
-  agent's that the person is in. In more than one: 409 `team_required`, and in chat a sentence that says so. In none:
+  agent's that the person is in, not counting teams an add-on added. In more than one: 409 `team_required`, and in chat a sentence that says so. In none:
   the job has no team and uses the agent's own memory.
 - Helper runs and the wake at a helper's end keep the parent's team. A run may wake another agent for its own team only,
   and only one that serves it. A schedule keeps its team and is checked again each time it fires.
@@ -21,6 +25,10 @@ and no other; jobs of an agent that serves teams run at the same time.
   plane puts it on every ledger row of the run. Older rows have none and verify as before.
 
 ## Memory
+
+A `team-member` agent keeps a notebook for each `project_id` in its input. Work a run starts for its own team, a wake of another
+agent or the news of a helper's end or of an approval, has the run's `project_id` when it names none, so it opens the same notebook. It
+goes to no other team, and not from or to a job without one. A schedule's job has none.
 
 A team's memory with an agent is the folder `.teams/<agent's prefix>/<team id>`, beside the agents' own folders and not
 inside one, because an agent's standing access covers everything under its own folder. A team's id is never used again.

@@ -134,6 +134,8 @@ import { allowedSubagents, budgetHolder, cancelHelperRun, handleSubagents, ownHe
 import { handleAddons, type AddonRecord } from './addons.js';
 import { handleUndeclaredActions } from './undeclared-actions.js';
 import { actionGrantsForRun, approveNewSystems, declaredActions, hasActionGrants, handleActionGrants, pruneActionGrants } from './action-grants.js';
+import { claimedEntriesDropped, handleAddonSetup, hookTeam, releaseClaims, workspaceForRun } from './addon-setup.js';
+import type { PolicyChanges } from './policy-undo.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
@@ -170,7 +172,7 @@ import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from 
 import { handleChannels, type ChannelStore } from './channels.js';
 import { handleGroupRoutes } from './group-routes.js';
 import { handleTeamRoutes } from './team-routes.js';
-import { chooseTeam, recordTeamRefusal, teamChannelOf, teamFromRun } from './teams.js';
+import { chooseTeam, inProjectOf, recordTeamRefusal, teamChannelOf, teamFromRun } from './teams.js';
 import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
 import { applySpeakAs, clientHasSpeakAsGrant, parseSpeakAsFromRequest, type VoiceConversation } from './speak-as-converse.js';
@@ -1281,6 +1283,7 @@ export async function detachDisallowedPersonalModelsOnAgent(
   agentId: string,
   actor: string,
   reason = 'agent ownership changed (D15)',
+  changes?: PolicyChanges,
 ): Promise<{ detached: string[] }> {
   const activeOwner = activePersonalOwnerOf(state, agentId);
   const isDisallowed = (modelName: string | null | undefined): modelName is string => {
@@ -1315,7 +1318,7 @@ export async function detachDisallowedPersonalModelsOnAgent(
   if (state.policies.has(agentId)) {
     const pol = state.policies.get(agentId);
     const updated = applyModelsRemoval(pol, detached);
-    state.policies.set(agentId, updated);
+    (changes ?? state.policies).set(agentId, updated);
     fallbackModel = updated.currentModel ?? updated.primaryModel ?? undefined;
     state.ledger.append({
       timestamp: new Date().toISOString(),
@@ -3495,7 +3498,7 @@ export async function retireCatalogModel(
   state: FactoryState,
   modelName: string,
   actor: string,
-  opts?: { onBehalfOf?: string },
+  opts?: { onBehalfOf?: string; changes?: PolicyChanges },
 ): Promise<{ retired: false; affectedAgents: []; policiesUpdated: 0 } | { retired: true; affectedAgents: string[]; policiesUpdated: number }> {
   const existing = state.modelStore?.getOffered(modelName);
   if (!state.modelStore?.retire(modelName)) {
@@ -3513,7 +3516,7 @@ export async function retireCatalogModel(
     if (!usesModel) continue;
     affectedAgents.push(agentId);
     const updated = applyModelsRemoval(policy, [modelName]);
-    state.policies.set(agentId, updated);
+    (opts?.changes ?? state.policies).set(agentId, updated);
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId,
@@ -4032,7 +4035,7 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
   const sideBySide = runsSideBySide(state.policies, a.agentId);
   const live = sideBySide ? (originRun?.lane ? activeRun(state, a.agentId, originRun.lane) : undefined) : activeRun(state, a.agentId);
   if (live && live.teamId === originRun?.teamId) {
-    deliverToMailbox(state, a.agentId, sameRequester(live) ? full : plain, live);
+    deliverToMailbox(state, a.agentId, inProjectOf(originRun, live.teamId, sameRequester(live) ? full : plain), live);
     return 'mailbox';
   }
   // A person's request stays that person's. An origin that cannot be placed starts a run that holds nothing: a
@@ -4049,7 +4052,7 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
         : typeof who === 'object' && who.kind === 'principal'
           ? { ...(originRun?.caller ? { caller: originRun.caller } : {}) }
           : {};
-  const out = await createRun(state, a.agentId, { actor: runActor, trigger: 'approval', input: who === 'unknown' ? plain : full, factoryKind: 'approval', ...(originRun?.teamId ? { teamId: originRun.teamId } : {}), ...(originRun?.lane ? { lane: originRun.lane } : {}), ...forPerson });
+  const out = await createRun(state, a.agentId, { actor: runActor, trigger: 'approval', input: inProjectOf(originRun, originRun?.teamId, who === 'unknown' ? plain : full), factoryKind: 'approval', ...(originRun?.teamId ? { teamId: originRun.teamId } : {}), ...(originRun?.lane ? { lane: originRun.lane } : {}), ...forPerson });
   if (out.status < 300) return 'run';
   state.ledger.append({
     timestamp: new Date().toISOString(),
@@ -4494,6 +4497,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleAgentMemory(state, req, res, path)) return;
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
+  if (await handleAddonSetup(state, req, res, path)) return;
   if (await handleAddons(state, req, res, path)) return;
   if (await handleAddonAssertion(state, req, res, path)) return;
   if (await handleUndeclaredActions(state, req, res, path)) return;
@@ -4924,6 +4928,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     } else if (githubEvent && input && typeof input === 'object' && !Array.isArray(input)) {
       input = { ...(input as Record<string, unknown>), githubEvent, ...(delivery ? { githubDelivery: delivery } : {}) };
     }
+    // RT9: a team counts only from a body its sender signed, never from GitHub or beside the plain secret, and only where an
+    // admin's approval lets this webhook name one.
+    const named = hmacSignature && !('x-github-event' in req.headers) && input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>).teamId : undefined;
+    const team = hookTeam(state, agent.id, named);
+    if (!team.ok) {
+      recordTeamRefusal(state, agent.id, `webhook:${agent.id}`, team);
+      json(res, team.status, team.body);
+      return;
+    }
     // One run per delivery per agent: a redelivery (GitHub's retry, or a person's "Redeliver") starts nothing new. GitHub
     // signs the body, not the delivery id, so an app delivery is also deduplicated on the body's sha256.
     const deliveries = webhookDeliveries(state);
@@ -4978,7 +4991,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     let out: Awaited<ReturnType<typeof createRun>>;
     try {
-      out = await createRun(state, agent.id, { actor, trigger: 'webhook', input });
+      out = await createRun(state, agent.id, { actor, trigger: 'webhook', input, ...(team.teamId ? { teamId: team.teamId } : {}) });
     } catch (err) {
       if (stateKey) checkStateLog(state).release(agent.id, stateKey);
       for (const key of claimed) deliveries.release(agent.id, key);
@@ -5079,7 +5092,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       recordTeamRefusal(state, target, actor, team);
       return json(res, team.status, team.body);
     }
-    const out = await createRun(state, target, { actor, trigger: 'agent', input: body.input, model: body.model as string | undefined, ...(team.teamId ? { teamId: team.teamId } : {}) });
+    const out = await createRun(state, target, { actor, trigger: 'agent', input: inProjectOf(run, team.teamId, body.input, body.project_id), model: body.model as string | undefined, ...(team.teamId ? { teamId: team.teamId } : {}) });
     if (account && out.status < 300) bindRun(state, (out.body as Run).runId, account);
     json(res, out.status, out.body);
     return;
@@ -6922,6 +6935,18 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         return;
       }
     }
+    // §6.20 AS7: what an add-on added since the caller read the policy is never lost by accident. A caller that sends the
+    // current revision has seen the entries, and may take them away.
+    const dropped = claimedEntriesDropped(state, agentId, state.policies.get(agentId), checked.policy);
+    if (expectedRevision === undefined && dropped.teams.length + dropped.ciJobs.length > 0) {
+      const names = [...dropped.teams.map((t) => `team ${t}`), ...dropped.ciJobs.map((j) => `CI job ${j.repository} ${j.workflow} on ${j.ref}`)];
+      json(res, 409, {
+        error: 'addon_entries_dropped',
+        message: `This policy leaves out what an add-on set up for ${agentId}: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}. Nothing was changed. Read the policy with GET /api/v1/agents/${agentId}/policy?include=revision, make your change to it and send it with its revision. To take these away on purpose, leave them out then.`,
+        ...dropped,
+      });
+      return;
+    }
     // §6.20 AS6: a new add-on grant names an installed add-on and an action the agent declares (E8).
     const addonProblem = addonGrantProblem(state, agentId, checked.policy);
     if (addonProblem) {
@@ -6950,7 +6975,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     const hadWorkspace = Boolean(state.policies.has(agentId) && state.policies.get(agentId).workspace);
     const nextPolicy = approveNewSystems(state, agentId, checked.policy, principal.actor);
+    const policyBefore = state.policies.get(agentId);
     state.policies.set(agentId, nextPolicy);
+    releaseClaims(state, agentId, policyBefore, nextPolicy);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
     if (hadWorkspace !== Boolean(checked.policy.workspace)) triggerApply(state, agentId, principal.actor, hadWorkspace ? 'workspace removed' : 'workspace given');
@@ -6973,7 +7000,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
     // §6.20 AS6, E11: the egress is given the add-on and action grants in force, never the raw policy fields.
-    const { addons: _granted, actionGrants: _approved, ...pol } = state.policies.get(run.agentId);
+    const { addons: _granted, actionGrants: _approved, workspace: _own, ...others } = state.policies.get(run.agentId);
+    // RT10: a job for a team may also copy that team's repositories (§6.20 AS7).
+    const workspace = workspaceForRun(state, run);
+    const pol = { ...others, ...(workspace ? { workspace } : {}) };
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
     const skillModels = isBuiltin ? {} : skillModelsForAgent(state, run.agentId);

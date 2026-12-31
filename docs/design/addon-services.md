@@ -1,7 +1,7 @@
 # Add-on services
 
-Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS6), Dale's decisions on 2026-12-22 and 2026-12-27. Gaps: GAP-423; GAP-540 for
-AS6. Tasks: TSK-514 to TSK-518; TSK-710 and TSK-711 for AS6.
+Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS7), Dale's decisions on 2026-12-22, 2026-12-27 and 2026-12-31 (AS7).
+Gaps: GAP-423; GAP-540 for AS6; GAP-571 for AS7. Tasks: TSK-514 to TSK-518; TSK-710 and TSK-711 for AS6; TSK-746 for AS7.
 
 An add-on service is a web service that a product built for the factory needs, such as the BCL Fleet's Product
 Portal. The factory runs it, so the product brings no hosting or identity provider of its own.
@@ -91,6 +91,211 @@ and unrouted when it cannot), and reads health at `/<name><healthPath>` (`/<name
 - **TSK-517:** GCP. The Cloud Run host and storage.
 - **TSK-518:** the CLI: `factory addon install`, `list` and `remove`.
 - **TSK-524:** the service's own first-party sign-in client (AS5, GAP-429).
+
+## How it sets up products (AS7)
+
+Each product an add-on manages needs a team, a place for that team in some agents' policies, and CI jobs for its
+repositories. Without this, each of those takes an admin. With it, an admin approves once and people signed in through
+the add-on do the rest.
+
+### The approval
+
+`PUT /api/v1/addons/:name/setup-approval`, by an admin (`policy.set`, `groups.manage` and `addons.manage`):
+
+```json
+{
+  "teamPrefix": "fleet-",
+  "newTeamsPerDay": 20,
+  "agents": [
+    { "agent": "acme-cody", "serveTeams": true, "workflows": [], "workspace": true },
+    { "agent": "acme-tessa", "serveTeams": true, "workflows": ["fleet-tessa.yml"] },
+    { "agent": "acme-thanos", "serveTeams": false, "workflows": ["fleet-thanos.yml"] }
+  ]
+}
+```
+
+- `serveTeams` lets the add-on add its teams to that agent. An agent that serves a team does its jobs at the same time,
+  so leave it `false` for one whose jobs must not overlap.
+- `newTeamsPerDay` is a circuit breaker, from 1 to 500, and 20 when it is left out. See [Too many new teams](#too-many-new-teams).
+- `hookTeams` is optional, for one agent, and `false` when it is left out. See [A webhook that names a team](#a-webhook-that-names-a-team).
+- `workspace` is optional, for one agent, and `false` when it is left out. See [A product's repositories in a workspace](#a-products-repositories-in-a-workspace).
+- `workflows` are exact file names. The branch is always the repository's default branch, as GitHub names it.
+- It replaces an earlier approval. A narrower one stops new entries and leaves the old ones.
+- `DELETE` withdraws it: nothing more is added and what was added keeps working. The add-on may still remove a team, or take
+  members and repositories off one. The same holds for a team whose id a newer approval no longer covers.
+- An upgrade keeps it. Removing the add-on ends it and leaves the teams and jobs, which an admin then manages. **An add-on
+  installed again cannot take those teams over, and their ids cannot be used again**: each product then needs a new id and
+  starts with an empty memory. The answer to `DELETE /api/v1/addons/:name` lists them in `teamsLeft`, with this warning.
+- The same from a terminal: `factory addon approve-setup fleet --prefix fleet- --new-per-day 20 --serve acme-cody,acme-tessa
+  --jobs acme-tessa=fleet-tessa.yml,acme-thanos=fleet-thanos.yml`, `factory addon setup fleet`, `factory addon resume-setup fleet`, `factory addon withdraw-setup fleet`. `--hook-teams <agent,...>` sets `hookTeams`,
+  `--workspace <agent,...>` sets `workspace`.
+
+`GET` on the same path (`addons.read`) returns the approval, who gave it and when, how many teams are used, and every
+team. A person signed in through the add-on gets the same answer from `GET /api/v1/addons/:name/teams`, with only the
+teams they may change.
+
+### Too many new teams
+
+There is no limit on how many products an add-on may have. But when it would add more new teams than `newTeamsPerDay` within
+24 hours, something is probably wrong, and it is paused: that request and each later one for a new team gets
+`409 new_teams_paused`. Changing, finishing and removing teams it has goes on.
+
+- It stays paused, also after a restart or a new approval, until an admin (the same three privileges as the approval) sends
+  `POST /api/v1/addons/:name/setup-approval/resume`, with no body. Counting then starts afresh. When it is not paused, this changes
+  nothing. It is a route of its own so that a product that sends its approval again does not switch it back on unseen.
+- Every new team that somebody who is not an admin makes through the add-on counts, also after it was removed. A repeated request
+  does not.
+- A team an admin makes does not count and does not pause the add-on, on the Teams page or signed in through the add-on. An admin here is
+  who may switch it back on. So a product can give what it already has its teams at the first approval. While the add-on is
+  paused, an admin may still add a team through it; it stays paused for everybody else.
+- `GET` shows it: `"newTeams": { "perDay": 20, "addedLast24Hours": 3, "paused": false, "pausedSince": null }`.
+- The ledger has one `ADDON_SETUP_PAUSED`, with the person whose request it was, and one `ADDON_SETUP_RESUMED`. The first also goes to
+  the factory's event bus, as a budget alert does. That is the whole alert: the factory itself sends no message to a person
+  (GAP-047). An admin sees it in the add-on, on the Teams page of the console, and in the ledger.
+
+### A webhook that names a team
+
+A run that a webhook starts (`POST /api/v1/hooks/:agent`) has no team. With `"hookTeams": true` on an agent in the approval, a call
+to that agent's webhook may name one, in a top-level `teamId` of its JSON body. An add-on needs this to wake an agent for a
+product when no person asks.
+
+- Whoever starts a job must be allowed to act for its team (RT9). Here an admin allows it, in the approval: **whoever holds that
+  agent's webhook secret may start it for any team this add-on made.** So set it only for an agent whose webhook secret the add-on
+  alone holds, never for one whose secret is also in the products' own systems. A run a webhook starts names no person.
+- The team counts only when the body is signed with that secret (HMAC). It must be a team this add-on made, not an admin's or
+  another add-on's, and the agent must serve it. Anything else gets `403 team_not_allowed`, starts nothing, and is in the
+  ledger as `TEAM_REFUSED`.
+- **For an agent an add-on is or was approved for, a signed call that names a team is never started without it.** Without
+  `hookTeams`, or after a withdrawal, it gets `403 team_not_allowed` too; so does a call to any agent that names the id of a team
+  the factory has or had. Otherwise `teamId` is a field of the sender's own, and the run starts with no team. In a call with the plain secret header, or from GitHub (`X-GitHub-Event`), it is
+  never read.
+- **After the approval is withdrawn, or replaced by one without `hookTeams`, the teams that are there keep it**, and new ones do not
+  get it. An admin ends it for one team: delete the team, or take it off the agent. `hookAgents` in a team's answer names the agents
+  whose webhook may name it now.
+- A `project_id` in the body reaches the run with the rest of the body, and a job that run starts for the same team keeps it
+  ([Teams](teams.md#memory)).
+- While this may name a team for an agent, writing that agent's webhook secret takes `policy.set`; its owner alone cannot. A
+  value the owner set earlier still works, so **set a new secret after the approval**. An agent whose trigger is in its
+  configuration never receives the secret; one with a `cartridge.yaml` may, when that also lists it under `secrets`.
+- One add-on for an agent: while one may name a team, a second approval with `hookTeams` for the same agent gets `409 hook_teams_taken`.
+- `hookTeams` needs `serveTeams`.
+
+### A product's repositories in a workspace
+
+An agent with a workspace (RT10) works only on the repositories an admin listed in its policy. With `"workspace": true` on an
+agent in the approval, a team's repositories are approved for that agent's workspace as well, **on jobs for that team alone**.
+
+- An admin gives the agent its workspace once, at setup. The list may be empty: `"workspace": { "repositories": [], "packageSites":
+  ["registry.npmjs.org"] }`. The agent then reaches no repository until a product is added. An agent without a workspace gets none.
+- The factory works the list out for each job, from the job's team. It is written in no policy, so an admin's save or a new
+  version of the policy cannot lose it, and the limit of 50 repositories in a policy does not count it. A job for no team,
+  or for another one, does not have it.
+- The agent's own GitHub App must be on the repository; if not, the request gets `422 repository_not_reachable`. Everything else
+  of RT10 stays: exact names, branches only and never the default one, and the package sites the admin listed.
+- It ends when the repository is taken off the team, the team or the add-on is removed, or an admin takes the team out of the agent's
+  policy. After that last one it comes back only with the next request for that product, while the approval covers it. After a
+  withdrawn approval, products keep what they have and nothing new is added.
+- The ledger has one `WORKSPACE_REPOSITORY_APPROVED` or `WORKSPACE_REPOSITORY_REMOVED` for each agent and repository, with the person,
+  the team, and `repository:<owner/name>` as its `requestId`. A removed add-on or an admin's change of the policy has its own row instead.
+- A repository another product has is refused with `409 repository_taken`; see [One product](#one-product). **For a repository no product
+  has yet, the add-on has to check whose it is.** Someone who may sign in to it could send the request by hand and name any such
+  repository the agent's app reaches. So install the app on the products' repositories only.
+- `workspace` needs `serveTeams`.
+
+### One product
+
+`PUT /api/v1/addons/:name/teams/:teamId`, with the person's access token from the add-on's own sign-in (AS5, scope `admin`):
+
+```json
+{ "name": "Web shop", "members": ["user:ann", "group:shop"], "repositories": ["acme/shop"] }
+```
+
+In one step it makes the team, sets its members, lists it in the policies of the agents with `serveTeams`, adds each
+approved workflow for each repository, and approves the repositories for the agents with `workspace`. The answer names the jobs in
+`ciJobs` and the repositories in `workspaces` (`[{ "agent", "repository" }]`). It answers `201`, or `200` for a team that was there. Sending it again is safe, and
+after a wider approval it adds what is missing. A field left out keeps its value; without `repositories` no CI job
+changes. A repository that is no longer listed loses the add-on's own entries. Nothing else can be sent. A request that changes
+nothing writes nothing, in the ledger neither.
+
+- **A repository belongs to one product.** One that a team of this or another add-on has already gets `409 repository_taken`, unless
+  the person is an admin or may change that team too. The answer names no team. A repository the team has already is always
+  fine, and a deleted team holds none.
+- **The CI jobs are not separated by team.** They are entries in the agent's policy, so that agent may start each of them on any of its
+  jobs, for whichever team. Only the workspace's repositories are tied to jobs for the team.
+- **No role is needed to add a team**: signing in through the add-on is enough. Having the factory create the repository, or put the
+  agents' apps on one, needs `agents.wake` on the agent whose app does it ([Creating agents](../CREATING_AGENTS.md)). So somebody
+  with no role can add a product only for a repository that is there and that the agents' apps are on.
+- **Who may change it**: the people in the team, and an admin. The person who added it may too, until they have been in it; from then on
+  they are like everyone, so being taken off the team ends it. Nobody but an admin takes the last member off: `409 last_member`.
+- **Members** are people and groups (`user:`, `group:`). A service, an agent, a token or an add-on is an admin's to add; one
+  that is already in the team may be sent back.
+- **A job is for such a team only when it is named**: by `teamId` on the wake, conversation or schedule, by a chat channel an
+  admin gave the team, or by the run that starts it. The factory never picks it because the person is in it, and it does not
+  count towards `team_required`. So nobody's work moves to another memory because someone put them in a team. The add-on
+  has to send `teamId` with every job for a product. This stays so after the add-on is removed.
+- After a stop in the middle, the same request finishes what was begun, and writes the `TEAM_CREATED` row if it may be missing.
+  So after a stop at the wrong moment that row can be there twice. If an admin made a team with that id meanwhile, it is the
+  admin's: the add-on neither lists, changes nor removes it.
+- While an approved agent is gone, members and repositories can still be taken off; such a request adds nothing. A request that
+  takes nothing off gets `409 agent_unavailable`, also when it is the same as before, because the product may be half set up.
+
+`DELETE` on the same path removes the team and only the entries the add-on added for it. An entry an admin made stays,
+and so does one that another of its products still needs. A team's id is not used again.
+
+### When an admin saves the same policy
+
+- `PUT /api/v1/agents/:id/policy` replaces the whole policy. With the current `revision` an admin may take the add-on's
+  entries away. Without a `revision`, a policy that leaves them out is refused with `409 addon_entries_dropped`; `teams` and
+  `ciJobs` in the answer name them, and nothing is changed. A stale `revision` is refused as always.
+- An entry an admin took away is no longer the add-on's. If an admin adds the same one later, it stays when the product is
+  removed. The add-on's next request for that product does add an approved entry that is missing; to stop that, make the
+  approval narrower.
+
+| Status | `error` | Meaning |
+|---|---|---|
+| 401 | `unauthorized` | No valid sign-in. An agent's run token is none |
+| 403 | `addon_sign_in_required` | Not a person signed in through this add-on: another add-on, an API key, an admin's own token |
+| 403 | `insufficient_scope` | The sign-in did not ask for the scope `admin` |
+| 403 | `setup_not_approved` | No approval, or it was withdrawn |
+| 403 | `team_outside_approval` | The id does not begin with the approved prefix |
+| 403 | `not_your_team` | The person is not in the team and is no admin, and did not add it or was in it and is no more |
+| 400 | `invalid_team` | A name or member that is not valid, or a new member who is no person or group |
+| 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one, whoever asks. When an admin deleted a team the add-on added, `DELETE` on this path frees its place |
+| 409 | `repository_taken` | A team of this or another add-on has that repository, and the person may not change that team. The message names the repository, not the team |
+| 409 | `last_member` | Nobody would be left in the team. Put somebody else in it first, remove the team, or ask an admin |
+| 409 | `new_teams_paused` | More new teams within 24 hours than `newTeamsPerDay`, and the person is not an admin. An admin switches it back on; `pausedSince` says since when |
+| 409 | `agent_full` | The factory is full for that agent: it holds 500 teams, 1,000 CI jobs and a policy of 200 KB for one. Nobody chose this as a limit |
+| 409 | `team_in_use` | Removal: an admin gave the team to other agents |
+| 409 | `agent_unavailable` | An approved agent is gone, or has no policy of its own, and the request does more than take members or repositories off |
+| 409 | `setup_approval_changed` | The approval changed meanwhile. Send it again |
+| 422 | `repository_not_reachable` | The agent's GitHub App is not on that repository |
+| 422 | `default_branch_not_supported` | The repository's default branch, named in the message, has a character a CI job cannot name |
+| 502 | `github_unavailable` | GitHub gave the agent's app no usable answer. Nothing was changed |
+
+### What the factory checks, and what it leaves to the add-on
+
+The factory checks by itself, on every request: who the person is and that they signed in through this add-on; the
+approval; that each agent's GitHub App is installed on the repository, and its default branch; and that the person
+may change the team. It decides and writes in one go after GitHub has answered, so requests at the
+same time keep each other's entries. A policy an admin read before that is refused when it is saved: by its `revision` if it
+is sent with one, and otherwise when it would leave out what the add-on added. The console always sends the revision.
+
+It trusts the add-on, and through the approval everyone who can sign in to it, for the rest:
+
+- **Which repository belongs to which product**, for one that no product has yet. The factory cannot know. It makes sure that the agents
+  can reach it and that no other product has it.
+- **Who may add a product.** The token proves the person and the client, not that the add-on's server sent the
+  request. Somebody who can sign in could send it by hand and pass over the add-on's own rules. They can then make a team of
+  their own, and let the approved agents start the approved workflow files on a repository those agents
+  already reach and no other product has. They cannot touch a team that is not theirs, and when they make too many the add-on is paused, for everybody. Every row in the ledger names them.
+- **Who the members are.** Whoever may change a team decides who may use its memory.
+
+### Size
+
+500 products with two CI jobs each make a policy of about 90 KB. The add-on fills one to at most 200 KB, so that an admin can
+still save it (a request may have 256 KB). Every change of a policy keeps a full copy in the configuration history, on disk
+and in the control plane's memory, so the history grows with the square of the number of products: adding 500 products one
+by one to three agents took about 40 MB. It is not shortened, because each version is a record of who changed what.
 
 ## How an agent calls it (AS6)
 

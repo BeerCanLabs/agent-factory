@@ -31,6 +31,12 @@ export function configuredWebhookSecret(state: FactoryState, agent: AgentRecord)
   return trigger && webhookSecretName(agent.id, trigger.secretRef);
 }
 
+/** The stored name of the secret that signs this agent's deliveries, wherever its trigger is written down. */
+export function webhookSecretOf(state: FactoryState, agent: AgentRecord): string | undefined {
+  const trigger = agent.triggers?.find((t) => t.type === 'webhook');
+  return configuredWebhookSecret(state, agent) ?? (trigger?.type === 'webhook' ? trigger.secretRef : undefined);
+}
+
 /** What the Keymaster asks a person for (K5): the signing secret, listed beside the credentials the agent declares. */
 export function webhookCredentials(state: FactoryState, agent: AgentRecord): Array<{ name: string; description: string }> {
   const trigger = configuredWebhook(state, agent);

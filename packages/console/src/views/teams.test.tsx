@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { offences } from '@beercanlabs/factory-conformance/plain-language';
-import type { AgentRecord, Team } from '../api/types.js';
+import type { AddonSetup, AgentRecord, Team } from '../api/types.js';
 import { TeamsPanel } from './TeamsView.js';
 import { capacityLine, listOf, teamIdFrom, teamWork } from './teams-model.js';
 
@@ -28,6 +28,19 @@ describe('RT9 the Teams tab', () => {
     assert.ok(html.includes(warning));
     assert.ok(html.includes('Your cloud account can run 25 at once.'));
     assert.deepEqual(offences('teams', html), []);
+  });
+
+  it('shows an add-on that adds teams, and says when it is paused (AS7)', () => {
+    const setup = { addon: 'fleet', approval: { teamPrefix: 'fleet-', agents: [{ agent: 'coder' }], approvedBy: 'user:root', approvedAt: '2026-12-31T10:00:00Z' }, newTeams: { perDay: 20, addedLast24Hours: 3, paused: false, pausedSince: null }, teamsUsed: 7 };
+    const show = (addons?: AddonSetup[]) => renderToStaticMarkup(<TeamsPanel teams={teams} agents={agents} addons={addons} onSave={() => {}} onDelete={() => {}} onServe={() => {}} />);
+    assert.doesNotMatch(show(), /Add-ons that add teams/);
+    const working = show([setup]);
+    assert.match(working, /7 teams, 3 new in the last 24 hours\..*Approved by user:root .* for Coder\./);
+    assert.doesNotMatch(working, /Paused/);
+    const paused = show([{ ...setup, newTeams: { ...setup.newTeams, addedLast24Hours: 20, paused: true, pausedSince: '2026-12-31T12:00:00Z' } }]);
+    assert.match(paused, /role="status"[^>]*>Paused since .*It adds no new team until an admin switches it back on.*resume-setup fleet/);
+    assert.match(show([{ ...setup, approval: null }]), /Its approval was withdrawn/);
+    assert.deepEqual(offences('teams', working + paused), []);
   });
 
   it('reads what the admin types', () => {
