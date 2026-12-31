@@ -16,6 +16,7 @@
 import { StateFile } from '@beercanlabs/factory-ledger';
 import { createRun, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
 import type { FactoryState } from './app.js';
+import { inProjectOf } from './teams.js';
 
 export const HELPER_RUN_ENDED = 'helper-run-ended';
 type Entry = {
@@ -170,7 +171,7 @@ export async function wakeParentOfHelper(state: FactoryState, helper: Run, recov
         ...(helper.teamId ? { teamId: helper.teamId } : {}),
         // And in its parent's turn, not beside it, while the parent is still at work.
         ...(state.runs.get(parentRunId)?.lane ? { lane: state.runs.get(parentRunId)!.lane } : {}),
-        input: { event: { type: HELPER_RUN_ENDED, parentRunId, helperRunId: helper.runId, subagent, state: helper.state } },
+        input: inProjectOf(state.runs.get(parentRunId), helper.teamId, { event: { type: HELPER_RUN_ENDED, parentRunId, helperRunId: helper.runId, subagent, state: helper.state } }),
       });
       if (out.status < 300) runId = (out.body as Run).runId;
       else refused = String((out.body as { error?: unknown } | undefined)?.error ?? `status_${out.status}`);

@@ -162,12 +162,19 @@ product when no person asks.
 - The team counts only when the body is signed with that secret (HMAC). It must be a team this add-on made, not an admin's or
   another add-on's, and the agent must serve it. Anything else gets `403 team_not_allowed`, starts nothing, and is in the
   ledger as `TEAM_REFUSED`.
-- Without `hookTeams`, or after the approval is withdrawn, a `teamId` in the body means nothing and the run has no team. The same
-  holds for a call with the plain secret header and for one from GitHub (`X-GitHub-Event`).
-- While an approval has `hookTeams` for an agent, writing that agent's webhook secret takes `policy.set`; its owner alone cannot. A
+- **A signed call that names a team is never started without it.** Without `hookTeams` it gets `403 team_not_allowed` too. Only when
+  the agent serves no team, no add-on may name one for it, and the factory never had a team with that id, is `teamId` a field of
+  the sender's own; then the run starts with no team. In a call with the plain secret header, or from GitHub (`X-GitHub-Event`), it is
+  never read.
+- **After the approval is withdrawn, or replaced by one without `hookTeams`, the teams that are there keep it**, and new ones do not
+  get it. An admin ends it for one team: delete the team, or take it off the agent. `hookAgents` in a team's answer names the agents
+  whose webhook may name it now.
+- A `project_id` in the body reaches the run with the rest of the body, and a job that run starts for the same team keeps it
+  ([Teams](teams.md#memory)).
+- While this may name a team for an agent, writing that agent's webhook secret takes `policy.set`; its owner alone cannot. A
   value the owner set earlier still works, so **set a new secret after the approval**. An agent whose trigger is in its
   configuration never receives the secret; one with a `cartridge.yaml` may, when that also lists it under `secrets`.
-- One add-on for an agent: a second approval with `hookTeams` for the same agent gets `409 hook_teams_taken`.
+- One add-on for an agent: while one may name a team, a second approval with `hookTeams` for the same agent gets `409 hook_teams_taken`.
 - `hookTeams` needs `serveTeams`.
 
 ### A product's repositories in a workspace
@@ -206,6 +213,8 @@ after a wider approval it adds what is missing. A field left out keeps its value
 changes. A repository that is no longer listed loses the add-on's own entries. Nothing else can be sent. A request that changes
 nothing writes nothing, in the ledger neither.
 
+- **Who may change it**: the people in the team, and an admin. The person who added it may too, until they have been in it; from then on
+  they are like everyone, so being taken off the team ends it. Nobody but an admin takes the last member off: `409 last_member`.
 - **Members** are people and groups (`user:`, `group:`). A service, an agent, a token or an add-on is an admin's to add; one
   that is already in the team may be sent back.
 - **A job is for such a team only when it is named**: by `teamId` on the wake, conversation or schedule, by a chat channel an
@@ -237,9 +246,10 @@ and so does one that another of its products still needs. A team's id is not use
 | 403 | `insufficient_scope` | The sign-in did not ask for the scope `admin` |
 | 403 | `setup_not_approved` | No approval, or it was withdrawn |
 | 403 | `team_outside_approval` | The id does not begin with the approved prefix |
-| 403 | `not_your_team` | The person did not add the team, is not in it and is no admin |
+| 403 | `not_your_team` | The person is not in the team and is no admin, and did not add it or was in it and is no more |
 | 400 | `invalid_team` | A name or member that is not valid, or a new member who is no person or group |
-| 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one. When an admin deleted a team the add-on added, `DELETE` on this path frees its place |
+| 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one, whoever asks. When an admin deleted a team the add-on added, `DELETE` on this path frees its place |
+| 409 | `last_member` | Nobody would be left in the team. Put somebody else in it first, remove the team, or ask an admin |
 | 409 | `new_teams_paused` | More new teams within 24 hours than `newTeamsPerDay`. An admin switches it back on; `pausedSince` says since when |
 | 409 | `agent_full` | The factory is full for that agent: it holds 500 teams, 1,000 CI jobs and a policy of 200 KB for one. Nobody chose this as a limit |
 | 409 | `team_in_use` | Removal: an admin gave the team to other agents |
@@ -252,8 +262,8 @@ and so does one that another of its products still needs. A team's id is not use
 ### What the factory checks, and what it leaves to the add-on
 
 The factory checks by itself, on every request: who the person is and that they signed in through this add-on; the
-approval; that each agent's GitHub App is installed on the repository, and its default branch; and that the person added
-the team, is a member of it or is an admin. It decides and writes in one go after GitHub has answered, so requests at the
+approval; that each agent's GitHub App is installed on the repository, and its default branch; and that the person
+may change the team. It decides and writes in one go after GitHub has answered, so requests at the
 same time keep each other's entries. A policy an admin read before that is refused when it is saved: by its `revision` if it
 is sent with one, and otherwise when it would leave out what the add-on added. The console always sends the revision.
 

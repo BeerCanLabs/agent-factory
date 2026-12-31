@@ -15,6 +15,7 @@ import { TeamStoreError } from '@beercanlabs/factory-registrar';
 import type { Team } from '@beercanlabs/factory-contract';
 import { capacityOf } from './capacity.js';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { noteMembers } from './addon-setup.js';
 
 const TEAM_ITEM = /^\/api\/v1\/teams\/([a-z0-9][a-z0-9-]{0,62})$/;
 const STATUS: Record<TeamStoreError['code'], number> = { invalid_team: 400, team_exists: 409, team_id_used: 409, team_not_found: 404, channel_taken: 409 };
@@ -78,6 +79,7 @@ async function handleTeam(state: FactoryState, req: http.IncomingMessage, res: h
   if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: 'invalid_json', message: 'body must be a JSON object' }), true;
   try {
     const team = id ? store.update(id, body) : store.create(body);
+    noteMembers(state, team);
     row(id ? 'TEAM_UPDATED' : 'TEAM_CREATED', team);
     json(res, id ? 200 : 201, { team: shown(team) });
   } catch (err) {

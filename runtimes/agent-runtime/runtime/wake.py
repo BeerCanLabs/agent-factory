@@ -72,7 +72,10 @@ def wake_tools(factory: Factory, allowed: list[str]) -> list[Tool]:
             log.append({"agent": agent, "ok": False, "error": "message_too_long"})
             return json.dumps({"ok": False, "error": "message_too_long", "max": MAX_MESSAGE, "message": f"the message is {len(message)} characters; the limit is {MAX_MESSAGE}. Nothing was sent."})
         try:
-            run = factory.wake(agent, message)
+            # The project this turn is in. The factory hands it on when the job is for a team, so the woken agent opens the
+            # same notebook, and does nothing with it otherwise.
+            project = context.get("project")
+            run = factory.wake(agent, message, *([project] if isinstance(project, str) and project.strip() else []))
         except FactoryError as err:
             body = err.body if isinstance(err.body, dict) else {}
             code = str(body.get("error") or f"wake_failed:{err.status}")[:80]

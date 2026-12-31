@@ -26,6 +26,10 @@ and no other; jobs of an agent that serves teams run at the same time.
 
 ## Memory
 
+A `team-member` agent keeps a notebook for each `project_id` in its input. Work a run starts for its own team, a wake of another
+agent or the news of a helper's end or of an approval, has the run's `project_id` when it names none, so it opens the same notebook. It
+goes to no other team, and not from or to a job without one. A schedule's job has none.
+
 A team's memory with an agent is the folder `.teams/<agent's prefix>/<team id>`, beside the agents' own folders and not
 inside one, because an agent's standing access covers everything under its own folder. A team's id is never used again.
 

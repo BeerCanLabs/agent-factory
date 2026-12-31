@@ -166,7 +166,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.deepEqual({ ...made.body.team, createdAt: undefined }, {
       id: 'fleet-shop', name: 'Shop', members: ['user:ann', 'user:bob'], agents: ['cody', 'tessa'], repositories: ['acme/shop'], createdBy: 'user:ann', createdAt: undefined,
       ciJobs: [{ agent: 'tessa', repository: 'acme/shop', workflow: 'fleet-tessa.yml', ref: 'main' }, { agent: 'thanos', repository: 'acme/shop', workflow: 'fleet-thanos.yml', ref: 'main' }],
-      workspaces: [],
+      workspaces: [], hookAgents: [],
     });
     assert.deepEqual(policy('cody'), { ...POLICY, teams: ['fleet-shop'] });
     assert.deepEqual(policy('tessa'), { ...POLICY, teams: ['fleet-shop'], ciJobs: [{ repository: 'acme/shop', workflow: 'fleet-tessa.yml', ref: 'main' }] });
@@ -311,6 +311,75 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.equal((await put(bob, 'fleet-shop', { members: ['user:bob', 'user:eve'] })).status, 200);
     assert.equal((await put(await signIn('root'), 'fleet-shop', { members: ['user:bob'] })).status, 200);
     assert.equal((await put(ann, 'fleet-shop', { name: 'Shop 2' })).body.team.members.join(), 'user:bob', 'a list left out is kept');
+  });
+
+  it('AS7 a person taken off a team may do nothing with it any more, also the one who added it', async () => {
+    await approve();
+    const [ann, bob, root] = [await signIn('ann'), await signIn('bob'), await signIn('root')];
+    await state.grants!.grant({ subject: 'user:ann', scope: { kind: 'agent', id: 'cody' }, role: 'content-owner', by: 'user:setup', granterIsAdmin: true });
+    const wake = async (who: string, teamId: string) => (await call(who, 'POST', '/agents/cody/wake', { teamId, input: { message: 'hi' } })).body.error;
+    const group = { listUserGroups: (who: string) => (who === 'user:ann' && inGroup ? [{ id: 'shop' }] : []) };
+    let inGroup = true;
+    state.groups = group as never;
+    const nothing = async (id: string, why: string) => {
+      for (const body of [{ name: 'Mine' }, { members: ['user:ann'] }, SHOP]) assert.equal((await put(ann, id, body)).body.error, 'not_your_team', why);
+      assert.equal((await call(ann, 'DELETE', `/addons/fleet/teams/${id}`)).body.error, 'not_your_team', why);
+      assert.ok(!(await call(ann, 'GET', '/addons/fleet/teams')).body.teams.some((t: any) => t.id === id), why);
+      assert.equal(await wake(ann, id), 'team_not_allowed', why);
+    };
+    // By somebody in the team, by an admin on the Teams page, and with the group she was in it through.
+    assert.equal((await put(ann, 'fleet-a')).status, 201);
+    assert.equal(await wake(ann, 'fleet-a'), undefined);
+    assert.equal((await put(bob, 'fleet-a', { members: ['user:bob'] })).status, 200);
+    await nothing('fleet-a', 'by bob');
+    assert.equal((await put(ann, 'fleet-b', { ...SHOP, members: ['user:bob'] })).status, 201);
+    assert.equal((await put(ann, 'fleet-b', { name: 'B' })).status, 200, 'she added it, and nobody took her off');
+    for (const members of [['user:ann', 'user:bob'], ['user:bob']]) assert.equal((await call(ADMIN, 'PUT', '/teams/fleet-b', { members })).status, 200);
+    await nothing('fleet-b', 'by an admin');
+    assert.equal((await put(ann, 'fleet-c', { ...SHOP, members: ['group:shop', 'user:bob'] })).status, 201);
+    inGroup = false;
+    await nothing('fleet-c', 'out of the group');
+    await restart();
+    await nothing('fleet-a', 'after a restart');
+
+    // Nobody but an admin leaves a team with nobody in it.
+    assert.deepEqual([(await put(bob, 'fleet-a', { members: [] }))].map((r) => [r.status, r.body.error]), [[409, 'last_member']]);
+    assert.equal((await put(bob, 'fleet-a', { name: 'A' })).status, 200);
+    assert.equal((await put(root, 'fleet-a', { members: [] })).status, 200);
+    await nothing('fleet-a', 'an empty team does not go back to her');
+    assert.equal((await put(root, 'fleet-a', { members: ['user:bob'] })).status, 200);
+    assert.equal((await call(bob, 'DELETE', '/addons/fleet/teams/fleet-a')).status, 200);
+  });
+
+  it('AS7 the id of a deleted team is said to be used up, to whoever asks', async () => {
+    await approve();
+    const [ann, bob, eve] = [await signIn('ann'), await signIn('bob'), await signIn('eve')];
+    for (const id of ['fleet-a', 'fleet-b', 'fleet-live']) assert.equal((await put(ann, id, { ...SHOP, members: ['user:ann'] })).status, 201);
+    // One removed through the add-on, and one an admin deleted.
+    assert.equal((await call(ann, 'DELETE', '/addons/fleet/teams/fleet-a')).status, 200);
+    for (const agent of ['cody', 'tessa']) await adminChange(agent, (p) => ({ ...p, teams: ['fleet-live'] }));
+    assert.equal((await call(ADMIN, 'DELETE', '/teams/fleet-b')).status, 200);
+    for (const who of [bob, eve, ann]) for (const id of ['fleet-a', 'fleet-b']) {
+      const r = await put(who, id);
+      assert.deepEqual([r.status, r.body.error], [409, 'team_id_used'], id);
+    }
+    assert.equal((await put(eve, 'fleet-live')).body.error, 'not_your_team');
+  });
+
+  it('AS7 RT9 a signed webhook hands its project on, and a job woken from that one stays in it', async () => {
+    const SIGN = 'cody-hook-value-0123456789'; // secret-scan:allow (test fixture)
+    state.providers = [...state.providers, envProvider({ CODY_HOOK: SIGN })];
+    state.agents.set('cody', { ...state.agents.get('cody')!, state: 'SLEEPING', triggers: [{ type: 'webhook', secretRef: 'CODY_HOOK' }] } as never);
+    await approve({ agents: [{ ...APPROVAL.agents[0], hookTeams: true }, ...APPROVAL.agents.slice(1)] });
+    assert.equal((await put(await signIn('ann'), 'fleet-shop')).status, 201);
+    state.policies.set('cody', { ...policy('cody'), wakeAgents: ['tessa'] });
+    const body = JSON.stringify({ message: 'stalled', teamId: 'fleet-shop', project_id: 'shop' });
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/hooks/cody`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-factory-signature': `sha256=${createHmac('sha256', SIGN).update(body).digest('hex')}` }, body });
+    const run = state.runs.get(((await res.json()) as { runId: string }).runId)!;
+    assert.deepEqual([run.teamId, (run.input as any).project_id], ['fleet-shop', 'shop']);
+    state.runs.update(run.runId, { state: 'WORKING' });
+    const woke = await call(await state.runTokens.mint!(run), 'POST', `/runs/${run.runId}/wake/tessa`, { input: { message: 'go' } });
+    assert.deepEqual([woke.status, woke.body.teamId, woke.body.input], [202, 'fleet-shop', { message: 'go', project_id: 'shop' }], JSON.stringify(woke.body));
   });
 
   it('AS7 requests at the same time keep each other\'s entries, and never pass the daily number', async () => {
@@ -703,18 +772,42 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.equal((await hook('cody', 'fleet-shop', { 'x-factory-signature': `sha256=${'0'.repeat(64)}` })).status, 401);
     assert.deepEqual(started(await hook('cody', 'fleet-shop', { 'x-factory-secret': SIGN })), [202, null]);
     assert.deepEqual(started(await hook('cody', 'fleet-shop', { 'x-github-event': 'push' })), [202, null]);
-    // No flag for this agent: as without this feature. Its approved team is there all the same.
-    assert.deepEqual(started(await hook('tessa', 'fleet-shop')), [202, null]);
+    // No flag for this agent: it is refused, never started without the team it was asked for.
+    assert.deepEqual((await hook('tessa', 'fleet-shop')).error, 'team_not_allowed');
+    assert.deepEqual(started(await hook('tessa', undefined)), [202, null]);
 
     // The agent serves the team no more.
     assert.equal((await adminChange('cody', (p) => ({ ...p, teams: ['fleet-ops'] }))).status, 200);
     assert.equal((await hook('cody', 'fleet-shop')).status, 403);
     assert.equal((await put(ann, 'fleet-shop')).status, 200);
     assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, 'fleet-shop']);
-    assert.equal((await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval')).status, 200);
-    assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, null]);
-    await approve();
-    assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, null], 'a new approval without the flag');
+
+    // Without the approval, or with one that leaves this out, the teams that are there keep it. New ones do not get it.
+    for (const end of [() => call(ADMIN, 'DELETE', '/addons/fleet/setup-approval'), () => approve()]) {
+      assert.equal((await end()).status, 200);
+      assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, 'fleet-shop']);
+    }
+    assert.equal((await put(ann, 'fleet-new')).status, 201);
+    const teams = () => call(ann, 'GET', '/addons/fleet/teams').then((r) => r.body.teams.map((t: any) => [t.id, t.hookAgents]));
+    assert.deepEqual(await teams(), [['fleet-shop', ['cody']], ['fleet-new', []]]);
+    assert.equal((await hook('cody', 'fleet-new')).status, 403);
+    await restart();
+    assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, 'fleet-shop']);
+    const second = await call(ADMIN, 'PUT', '/addons/desk/setup-approval', { teamPrefix: 'desk-', agents: [{ ...cody, hookTeams: true }] });
+    assert.equal(second.body.error, 'hook_teams_taken', 'it would share the secret');
+
+    // An admin ends it for one team: the agent is taken off, or the team is deleted.
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: ['fleet-new'] }))).status, 200);
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: ['fleet-new', 'fleet-shop'] }))).status, 200);
+    assert.equal((await hook('cody', 'fleet-shop')).status, 403, 'given back by an admin, it is an admin\'s team for this agent');
+    await allow();
+    assert.deepEqual(started(await hook('cody', 'fleet-new')), [202, 'fleet-new']);
+    await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval');
+    assert.equal((await call(ann, 'DELETE', '/addons/fleet/teams/fleet-new')).status, 200);
+    assert.equal((await hook('cody', 'fleet-new')).status, 403);
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: [] }))).status, 200);
+    assert.equal((await hook('cody', 'fleet-new')).status, 403, 'also when the agent serves no team any more');
+    assert.deepEqual(started(await hook('cody', 'their-own-field')), [202, null], 'never a team here: a field of whoever sends it');
   });
 
   it('AS7 RT9 only an admin writes the secret of a webhook that may name teams', async () => {
@@ -748,8 +841,11 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     const name = webhookSecretName('cody', 'HOOK');
     assert.equal(await set(bob, 'cody', name), 403);
     assert.equal(await set(ADMIN, 'cody', name), 201);
+    assert.equal((await put(await signIn('ann'), 'fleet-shop')).status, 201);
     await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval');
-    assert.equal(await set(bob, 'cody', name), 201, 'after the approval is withdrawn');
+    assert.equal(await set(bob, 'cody', name), 403, 'the team that is there keeps its webhook');
+    assert.equal((await call(await signIn('root'), 'DELETE', '/addons/fleet/teams/fleet-shop')).status, 200);
+    assert.equal(await set(bob, 'cody', name), 201, 'then it is his again');
   });
 
   it('AS7 RT9 one add-on alone may name teams on an agent\'s webhook', async () => {
@@ -842,20 +938,21 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
   it('AS7 without an approval, or outside a narrower one, people and repositories can still be taken off', async () => {
     await approve();
     const ann = await signIn('ann');
-    assert.equal((await put(ann, 'fleet-shop', { ...SHOP, repositories: ['acme/shop', 'acme/till'] })).status, 201);
-    for (const end of [() => call(ADMIN, 'DELETE', '/addons/fleet/setup-approval'), () => approve({ teamPrefix: 'other-' })]) {
+    assert.equal((await put(ann, 'fleet-shop', { ...SHOP, members: [...SHOP.members, 'user:root'], repositories: ['acme/shop', 'acme/till'] })).status, 201);
+    // Each takes themselves off, and then it is the next one's to do.
+    for (const [who, end] of [[ann, () => call(ADMIN, 'DELETE', '/addons/fleet/setup-approval')], [await signIn('bob'), () => approve({ teamPrefix: 'other-' })]] as const) {
       assert.equal((await end()).status, 200);
       githubDown = true;
       const before = all();
       for (const more of [{ members: ['user:ann', 'user:eve'] }, { repositories: ['acme/shop', 'acme/desk'] }, { name: 'New name' }, { members: ['user:ann'], repositories: ['acme/desk'] }, { members: 'user:ann' }]) {
-        assert.equal((await put(ann, 'fleet-shop', more)).status, 403, JSON.stringify(more));
+        assert.equal((await put(who, 'fleet-shop', more)).status, 403, JSON.stringify(more));
       }
       assert.equal((await put(await signIn('eve'), 'fleet-shop', { members: [] })).status, 403, 'not her team');
-      assert.equal((await put(ann, 'fleet-new', { name: 'N', members: [] })).status, 403);
+      assert.equal((await put(who, 'fleet-new', { name: 'N', members: [] })).status, 403);
       assert.equal(all(), before);
       const members = state.teams!.get('fleet-shop')!.members.slice(1);
       const repositories = policy('tessa').ciJobs!.slice(1).map((j) => j.repository);
-      const r = await put(ann, 'fleet-shop', { members, repositories });
+      const r = await put(who, 'fleet-shop', { members, repositories });
       assert.deepEqual([r.status, r.body.team?.members, r.body.team?.repositories], [200, members, repositories]);
       assert.deepEqual(policy('tessa').ciJobs!.map((j) => j.repository), repositories);
       assert.deepEqual(policy('thanos').ciJobs!.map((j) => j.repository), repositories);

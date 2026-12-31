@@ -171,7 +171,7 @@ import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from 
 import { handleChannels, type ChannelStore } from './channels.js';
 import { handleGroupRoutes } from './group-routes.js';
 import { handleTeamRoutes } from './team-routes.js';
-import { chooseTeam, recordTeamRefusal, teamChannelOf, teamFromRun } from './teams.js';
+import { chooseTeam, inProjectOf, recordTeamRefusal, teamChannelOf, teamFromRun } from './teams.js';
 import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
 import { applySpeakAs, clientHasSpeakAsGrant, parseSpeakAsFromRequest, type VoiceConversation } from './speak-as-converse.js';
@@ -4032,7 +4032,7 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
   const sideBySide = runsSideBySide(state.policies, a.agentId);
   const live = sideBySide ? (originRun?.lane ? activeRun(state, a.agentId, originRun.lane) : undefined) : activeRun(state, a.agentId);
   if (live && live.teamId === originRun?.teamId) {
-    deliverToMailbox(state, a.agentId, sameRequester(live) ? full : plain, live);
+    deliverToMailbox(state, a.agentId, inProjectOf(originRun, live.teamId, sameRequester(live) ? full : plain), live);
     return 'mailbox';
   }
   // A person's request stays that person's. An origin that cannot be placed starts a run that holds nothing: a
@@ -4049,7 +4049,7 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
         : typeof who === 'object' && who.kind === 'principal'
           ? { ...(originRun?.caller ? { caller: originRun.caller } : {}) }
           : {};
-  const out = await createRun(state, a.agentId, { actor: runActor, trigger: 'approval', input: who === 'unknown' ? plain : full, factoryKind: 'approval', ...(originRun?.teamId ? { teamId: originRun.teamId } : {}), ...(originRun?.lane ? { lane: originRun.lane } : {}), ...forPerson });
+  const out = await createRun(state, a.agentId, { actor: runActor, trigger: 'approval', input: inProjectOf(originRun, originRun?.teamId, who === 'unknown' ? plain : full), factoryKind: 'approval', ...(originRun?.teamId ? { teamId: originRun.teamId } : {}), ...(originRun?.lane ? { lane: originRun.lane } : {}), ...forPerson });
   if (out.status < 300) return 'run';
   state.ledger.append({
     timestamp: new Date().toISOString(),
@@ -5088,7 +5088,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       recordTeamRefusal(state, target, actor, team);
       return json(res, team.status, team.body);
     }
-    const out = await createRun(state, target, { actor, trigger: 'agent', input: body.input, model: body.model as string | undefined, ...(team.teamId ? { teamId: team.teamId } : {}) });
+    const out = await createRun(state, target, { actor, trigger: 'agent', input: inProjectOf(run, team.teamId, body.input, body.project_id), model: body.model as string | undefined, ...(team.teamId ? { teamId: team.teamId } : {}) });
     if (account && out.status < 300) bindRun(state, (out.body as Run).runId, account);
     json(res, out.status, out.body);
     return;
