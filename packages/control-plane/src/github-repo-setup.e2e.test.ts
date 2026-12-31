@@ -62,7 +62,7 @@ class FakeGitHub {
   reset() {
     this.repos.clear();
     this.apps.clear();
-    FLEET.forEach((_, i) => this.apps.set(String(i + 1), { installation: 101 + i, permissions: { administration: 'write', installation_repositories: 'write' } }));
+    FLEET.forEach((_, i) => this.apps.set(String(i + 1), { installation: 101 + i, permissions: { administration: 'write', contents: 'write', installation_repositories: 'write' } }));
     Object.assign(this, { codes: new Map(), tokens: new Map(), revoked: [], calls: [], newRepoInApp: true, on: () => undefined });
   }
 
@@ -312,6 +312,8 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
   it('is ready, or says what is missing', async () => {
     const r = await ready();
     assert.deepEqual([r.status, r.body, r.headers.get('cache-control')], [200, { ready: true }, 'no-store']);
+    gh.apps.get('1')!.permissions = { administration: 'write', installation_repositories: 'write' };
+    assert.deepEqual((await ready()).body, { ready: false, missing: ['permission'] }, 'it reads the commit of a repo whose answer was lost');
     gh.apps.get('1')!.permissions = { administration: 'write' };
     assert.deepEqual((await ready()).body, { ready: false, missing: ['permission'] });
     stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.app2', client_secret: CLIENT_SECRET }));
@@ -536,6 +538,60 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.equal((await finish(gh.approve(s.authorizeUrl), s.state, 'sam')).body.code, 'repo_exists');
   });
 
+  it('takes up nothing made long after the call, empty or not', async () => {
+    for (const authors of [[], [null], ['pat-example']]) {
+      fresh();
+      failing('POST', '/orgs/acme/repos', { status: 502 });
+      assert.equal((await go()).code, 'github_unavailable');
+      gh.on = () => undefined;
+      gh.calls = [];
+      const theirs = gh.add('acme/widget-shop', { authors, created_at: new Date(Date.now() + 40 * 86_400_000).toISOString() });
+      assert.deepEqual([(await go()).code, gh.writes(), theirs.topics], ['repo_exists', [], []]);
+    }
+  });
+
+  it('a create call GitHub turned away made nothing, so nothing is taken up for it', async () => {
+    for (const reply of [{ status: 429 }, { status: 401 }, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }, { status: 403, headers: { 'retry-after': '60' } }]) {
+      fresh();
+      failing('POST', '/orgs/acme/repos', reply);
+      assert.equal((await go()).code, 'github_unavailable');
+      gh.on = () => undefined;
+      gh.add('acme/widget-shop', { authors: [] });
+      assert.equal((await go()).code, 'repo_exists', JSON.stringify(reply));
+    }
+  });
+
+  it('a damaged record stops it before anything is changed; one that cannot be written after the create does not', async () => {
+    const files = join(dir, 'github-repos');
+    for (const bad of ['{"asked":[{"id":1}]}', '{"asked":[null]}', '{"asked":[{"topics":["a"],"attempts":[{}]}]}', '[]', '{']) {
+      fresh();
+      await lose();
+      gh.repos.clear();
+      const [name] = readdirSync(files).filter((f) => f.endsWith('.json'));
+      writeFileSync(join(files, name!), bad);
+      gh.calls = [];
+      const s = (await start()).body;
+      const r = await finish(gh.approve(s.authorizeUrl), s.state);
+      assert.deepEqual([r.status, r.body.error, gh.writes(), gh.tokens.size], [503, 'state_file_damaged', [], 0], bad);
+    }
+    // Its directory cannot be made: nothing is asked of GitHub.
+    fresh();
+    writeFileSync(files, '');
+    gh.calls = [];
+    const s = (await start()).body;
+    const r = await finish(gh.approve(s.authorizeUrl), s.state);
+    assert.deepEqual([r.status, r.body.error, gh.writes()], [503, 'repo_record_not_written', []]);
+    // It breaks after GitHub made the repo: that is done, so it goes on and says so.
+    fresh();
+    gh.on = (c) => {
+      if (c.method === 'POST' && c.path === '/orgs/acme/repos') { rmSync(files, { recursive: true }); writeFileSync(files, ''); }
+      return undefined;
+    };
+    const b = await go();
+    assert.deepEqual([b.createdNow, 'code' in b, results(b), gh.repos.get('acme/widget-shop')!.topics], [true, false, ['already', 'added', 'added'], CREATE.topics]);
+    fresh();
+  });
+
   it('a repo that appeared while the create call failed is not taken for its result', async () => {
     fresh();
     gh.on = (c) => {
@@ -706,7 +762,8 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
   // Last: from here this factory takes no more sign-ins.
   it('a factory that stops ends the tokens in use, records what it cannot end, and takes no more', async () => {
     fresh();
-    const [a, b, c] = [(await start()).body, (await start({ repo: 'acme/second' })).body, (await start({ repo: 'acme/third' })).body];
+    gh.add('acme/fourth');
+    const [a, b, c, d] = [(await start()).body, (await start({ repo: 'acme/second' })).body, (await start({ repo: 'acme/third' })).body, (await start({ repo: 'acme/fourth', ...existing })).body];
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
     let creating = 0;
@@ -717,25 +774,28 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
         if (x.body.name === 'second') stuck = x.auth.slice('Bearer '.length);
         await held;
       }
+      // The fourth is in the middle of its apps.
+      if (x.path.startsWith('/user/installations/102/')) { creating++; await held; }
       // GitHub does not answer for the second one's token.
       if (x.method === 'DELETE' && x.body.access_token === stuck) await held;
       return undefined;
     };
-    const running = [finish(gh.approve(a.authorizeUrl), a.state), finish(gh.approve(b.authorizeUrl), b.state)];
-    while (creating < 2) await pause(10);
-    assert.equal(rows('SIGN_IN_TOKEN_ISSUED').length, 2, 'on record before they were used');
+    const running = [finish(gh.approve(a.authorizeUrl), a.state), finish(gh.approve(b.authorizeUrl), b.state), finish(gh.approve(d.authorizeUrl), d.state)];
+    while (creating < 3) await pause(10);
+    assert.equal(rows('SIGN_IN_TOKEN_ISSUED').length, 3, 'on record before they were used');
     const began = Date.now();
     await endSignIns(state, 400);
     assert.ok(Date.now() - began < 2000);
     assert.deepEqual([gh.tokens.size, gh.tokens.has(stuck)], [1, true]);
     const ids = (action: string) => rows(action).map((e) => e.requestId);
-    assert.deepEqual([ids('SIGN_IN_TOKEN_REVOKED').length, ids('SIGN_IN_TOKEN_NOT_REVOKED').length], [1, 1]);
+    assert.deepEqual([ids('SIGN_IN_TOKEN_REVOKED').length, ids('SIGN_IN_TOKEN_NOT_REVOKED').length], [2, 1]);
     assert.deepEqual([...ids('SIGN_IN_TOKEN_REVOKED'), ...ids('SIGN_IN_TOKEN_NOT_REVOKED')].sort(), ids('SIGN_IN_TOKEN_ISSUED').sort());
     const code = gh.approve(c.authorizeUrl);
     const no = await finish(code, c.state);
     assert.deepEqual([no.status, no.body, gh.codes.has(code)], [503, { error: 'not_ready' }, true]);
     release();
-    await Promise.all(running);
+    const [, , fourth] = await Promise.all(running);
+    assert.deepEqual([fourth!.status, fourth!.body.code, fourth!.body.apps], [200, 'github_unavailable', [{ agentId: 'flo', result: 'already' }]], 'no app was refused');
     assert.equal(rows('SIGN_IN_TOKEN_NOT_REVOKED').length, 1, 'one row for each');
   });
 });

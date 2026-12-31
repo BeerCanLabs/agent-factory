@@ -45,7 +45,8 @@ type Repo = { id: number; created_at?: string; topics?: string[]; permissions?: 
 
 /** Why GitHub's side stopped: a code of the contract, never GitHub's text. */
 class Refusal extends Error {
-  constructor(readonly code: string, readonly ssoUrl?: string) {
+  /** `madeNothing`: GitHub answered that it did not do what was asked. Not known for an outage. */
+  constructor(readonly code: string, readonly ssoUrl?: string, readonly madeNothing = code !== 'github_unavailable') {
     super(code);
   }
 }
@@ -75,7 +76,7 @@ async function github(state: FactoryState, method: string, path: string, authori
 async function asPerson(state: FactoryState, token: string, method: string, path: string, body?: unknown, timeoutMs?: number): Promise<Answer> {
   const r = await github(state, method, path, `Bearer ${token}`, body, timeoutMs);
   const limited = r.status === 429 || (r.status === 403 && (r.headers.has('retry-after') || r.headers.get('x-ratelimit-remaining') === '0'));
-  if (r.status >= 500 || r.status === 401 || limited) throw new Refusal('github_unavailable');
+  if (r.status >= 500 || r.status === 401 || limited) throw new Refusal('github_unavailable', undefined, r.status < 500);
   const sso = r.status === 403 ? /^required; *url=(\S+)/i.exec(r.headers.get('x-github-sso') ?? '') : null;
   if (sso) throw new Refusal('sso_required', sso[1]);
   return r;
@@ -103,7 +104,7 @@ async function missingFor(state: FactoryState, client: OAuthClient | undefined, 
   // The stored client must be the one of the app that serves this organization.
   if (!client || (installation?.client_id && installation.client_id !== client.client_id)) missing.push('client_secret');
   if (!installation || installation.suspended_at) missing.push('org');
-  else if (installation.permissions?.installation_repositories !== 'write' || installation.permissions.administration !== 'write') missing.push('permission');
+  else if (installation.permissions?.installation_repositories !== 'write' || installation.permissions.administration !== 'write' || !/^(read|write)$/.test(installation.permissions.contents ?? '')) missing.push('permission');
   return missing;
 }
 
@@ -125,7 +126,12 @@ async function setUp(w: Work): Promise<void> {
     const repo = await findOrCreate(w);
     out.admin = isAdmin(repo);
     // One after the other: GitHub asks for that on calls that change something.
-    for (const app of ask.apps) out.apps.push({ agentId: app, result: await addApp(state, w.token, app, ask.repo, repo.id) });
+    for (const app of ask.apps) {
+      const result = await addApp(state, w.token, app, ask.repo, repo.id);
+      // This process is stopping and has ended the token: GitHub refused no app.
+      if (result === 'refused' && !takesSignIns(state)) throw new Refusal('github_unavailable');
+      out.apps.push({ agentId: app, result });
+    }
     // After the apps, because the person's token reaches the repo only through this agent's own app.
     const topics = [...new Set([...(repo.topics ?? []), ...(ask.create?.topics ?? [])])];
     if (topics.length > (repo.topics ?? []).length) {
@@ -172,7 +178,7 @@ async function findOrCreate(w: Work): Promise<Repo> {
     out.createdNow = true;
   } catch (err) {
     if (!(err instanceof Refusal)) throw err;
-    if (err.code !== 'github_unavailable') {
+    if (err.madeNothing) {
       record!.refused(attempt);
       throw err;
     }
@@ -189,7 +195,7 @@ async function findOrCreate(w: Work): Promise<Repo> {
 }
 
 /**
- * Whether this unmarked repo is the one a lost answer was about: made after this person's create call, still as GitHub
+ * Whether this unmarked repo is the one a lost answer was about: made within minutes of this person's create call, still as GitHub
  * makes it, with this person as its admin and, where GitHub names one, as the author of its only commit.
  */
 async function wasLost(w: Work, record: RepoRecord, repo: Repo): Promise<boolean> {

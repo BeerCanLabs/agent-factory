@@ -301,7 +301,7 @@ describe('GAP-572 a person\'s token at GitHub does not outlive the control plane
       const path = req.url!.split('?')[0]!;
       const reply = (status: number, b?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(b === undefined ? undefined : JSON.stringify(b));
       if (path === '/login/oauth/access_token') return reply(200, { access_token: 'ghu_of_the_person' });
-      if (path === '/orgs/acme/installation') return reply(200, { id: 1, client_id: 'Iv1.flo', permissions: { administration: 'write', installation_repositories: 'write' } });
+      if (path === '/orgs/acme/installation') return reply(200, { id: 1, client_id: 'Iv1.flo', permissions: { administration: 'write', contents: 'read', installation_repositories: 'write' } });
       if (path === '/app/installations/1/access_tokens') return reply(201, { token: 'ghs_of_the_app', expires_at: new Date(Date.now() + 3_600_000).toISOString() });
       if (path === '/user') return reply(200, { login: 'pat-example' });
       if (path === '/applications/Iv1.flo/token') return revoked.push(JSON.parse(body).access_token), release(), reply(204);
