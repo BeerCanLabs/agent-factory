@@ -133,6 +133,7 @@ import { allowedSubagents, budgetHolder, cancelHelperRun, handleSubagents, ownHe
 import { handleAddons, type AddonRecord } from './addons.js';
 import { handleUndeclaredActions } from './undeclared-actions.js';
 import { actionGrantsForRun, approveNewSystems, declaredActions, hasActionGrants, handleActionGrants, pruneActionGrants } from './action-grants.js';
+import { handleAddonSetup } from './addon-setup.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
@@ -4490,6 +4491,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleAgentMemory(state, req, res, path)) return;
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
+  if (await handleAddonSetup(state, req, res, path)) return;
   if (await handleAddons(state, req, res, path)) return;
   if (await handleAddonAssertion(state, req, res, path)) return;
   if (await handleUndeclaredActions(state, req, res, path)) return;

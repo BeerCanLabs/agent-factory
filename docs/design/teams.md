@@ -7,7 +7,9 @@ and no other; jobs of an agent that serves teams run at the same time.
 
 - An admin keeps the teams (`/api/v1/teams`, privilege `groups.manage`): members (`user:`, `group:`, `service:`,
   `agent:`, `token:`, `addon:`) and chat channels (`discord:<id>`, `buzz:<room>`). An agent's policy lists the teams it
-  serves (`teams`). Adding a team makes no agent.
+  serves (`teams`, at most 500). Adding a team makes no agent.
+- An add-on can add teams itself, for people who are no admins, inside one approval an admin gave
+  ([Add-on services](addon-services.md#how-it-sets-up-products-as7)). The first team an agent serves lets it do jobs at the same time.
 - A wake, a conversation or a schedule names its team in the top-level field `teamId`. It is never read from the message
   or `input`. The control plane checks that the caller may act for the team and that the agent serves it before a run
   exists; otherwise 403.

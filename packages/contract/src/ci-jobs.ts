@@ -15,18 +15,22 @@ export type CiJob = {
 
 const WORKFLOW = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\.ya?ml$/;
 const REF = /^(?![/.-])(?!.*(?:\.\.|\/\/|@\{))[A-Za-z0-9._/@+-]{1,200}(?<![/.])$/;
-const MAX_JOBS = 50;
+/** One entry for each product and workflow: enough for 500 products with two each. A policy that full is about 90 KB. */
+export const MAX_CI_JOBS = 1000;
+
+export const isWorkflowFile = (v: unknown): v is string => typeof v === 'string' && WORKFLOW.test(v);
+export const isCiRepository = (v: unknown): v is string => typeof v === 'string' && REPOSITORY.test(v) && !/\.git$/i.test(v);
 
 /** What is wrong with a `ciJobs` setting, or undefined when it is usable. */
 export function ciJobsIssue(value: unknown): string | undefined {
-  if (!Array.isArray(value) || value.length > MAX_JOBS) return `ciJobs must be a list of at most ${MAX_JOBS} jobs`;
+  if (!Array.isArray(value) || value.length > MAX_CI_JOBS) return `ciJobs must be a list of at most ${MAX_CI_JOBS} jobs`;
   const seen = new Set<string>();
   for (const job of value) {
     if (!job || typeof job !== 'object' || Array.isArray(job)) return 'each CI job must be an object with repository, workflow and ref';
     const j = job as Record<string, unknown>;
     for (const k of Object.keys(j)) if (k !== 'repository' && k !== 'workflow' && k !== 'ref') return `unknown CI job field ${k}`;
-    if (typeof j.repository !== 'string' || !REPOSITORY.test(j.repository) || /\.git$/i.test(j.repository)) return 'a CI job needs a repository, as owner/name';
-    if (typeof j.workflow !== 'string' || !WORKFLOW.test(j.workflow)) return 'a CI job needs a workflow file name, such as test.yml';
+    if (!isCiRepository(j.repository)) return 'a CI job needs a repository, as owner/name';
+    if (!isWorkflowFile(j.workflow)) return 'a CI job needs a workflow file name, such as test.yml';
     if (typeof j.ref !== 'string' || !REF.test(j.ref)) return 'a CI job needs one branch or tag as its ref, such as main';
     const key = `${j.repository.toLowerCase()} ${j.workflow} ${j.ref}`;
     if (seen.has(key)) return 'ciJobs lists a job twice';

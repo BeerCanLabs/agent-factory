@@ -142,6 +142,8 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/wake-key.ts',
       'packages/control-plane/src/turn-limits.ts',
       'packages/control-plane/src/addons.ts',
+      'packages/control-plane/src/addon-setup.ts',
+      'packages/control-plane/src/github-repo-check.ts',
     ],
   },
   auditor: {

@@ -19,7 +19,7 @@ import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 const TEAM_ITEM = /^\/api\/v1\/teams\/([a-z0-9][a-z0-9-]{0,62})$/;
 const STATUS: Record<TeamStoreError['code'], number> = { invalid_team: 400, team_exists: 409, team_id_used: 409, team_not_found: 404, channel_taken: 409 };
 
-function agentsServing(state: FactoryState, teamId: string): string[] {
+export function agentsServing(state: FactoryState, teamId: string): string[] {
   return [...state.agents.keys()].filter((id) => state.policies.has(id) && (state.policies.get(id).teams ?? []).includes(teamId)).sort();
 }
 

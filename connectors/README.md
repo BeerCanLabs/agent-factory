@@ -30,7 +30,7 @@ The `github-actions` package lets an agent start a CI job and read its result, l
 { "routes": ["github"], "ciJobs": [{ "repository": "acme/app", "workflow": "test.yml", "ref": "main" }] }
 ```
 
-The gatekeeper-egress starts no other job, for any agent, and refuses the calls that start one without naming it (repository events and re-runs). `ref` is one branch or tag, never a pattern: the workflow file is taken from there. To test an agent's own branch, give the workflow an input for it, or let the workflow run on pull requests and read that run with `list_ci_jobs`. An output file is at most 8 MB, and of a long log the last 1 MB is read. The package also adds `github-git`, which an agent with a workspace uses (`docs/design/workspaces.md`).
+The gatekeeper-egress starts no other job, for any agent, and refuses the calls that start one without naming it (repository events and re-runs). `ref` is one branch or tag, never a pattern: the workflow file is taken from there. To test an agent's own branch, give the workflow an input for it, or let the workflow run on pull requests and read that run with `list_ci_jobs`. One agent may have at most 1,000 jobs. An add-on can add jobs for its products inside one approval (`docs/design/addon-services.md`). An output file is at most 8 MB, and of a long log the last 1 MB is read. The package also adds `github-git`, which an agent with a workspace uses (`docs/design/workspaces.md`).
 
 Only GitHub Actions is offered. AWS CodeBuild and Google Cloud Build are not: the factory signs AWS calls and mints Google keys for billing only, and both keep logs and output files in storage services of their own.
 

@@ -1,7 +1,7 @@
 # Add-on services
 
-Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS6), Dale's decisions on 2026-12-22 and 2026-12-27. Gaps: GAP-423; GAP-540 for
-AS6. Tasks: TSK-514 to TSK-518; TSK-710 and TSK-711 for AS6.
+Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS7), Dale's decisions on 2026-12-22 and 2026-12-27; the wording of AS7 awaits the
+owner's approval. Gaps: GAP-423; GAP-540 for AS6; GAP-571 for AS7. Tasks: TSK-514 to TSK-518; TSK-710 and TSK-711 for AS6; TSK-746 for AS7.
 
 An add-on service is a web service that a product built for the factory needs, such as the BCL Fleet's Product
 Portal. The factory runs it, so the product brings no hosting or identity provider of its own.
@@ -91,6 +91,89 @@ and unrouted when it cannot), and reads health at `/<name><healthPath>` (`/<name
 - **TSK-517:** GCP. The Cloud Run host and storage.
 - **TSK-518:** the CLI: `factory addon install`, `list` and `remove`.
 - **TSK-524:** the service's own first-party sign-in client (AS5, GAP-429).
+
+## How it sets up products (AS7)
+
+Each product an add-on manages needs a team, a place for that team in some agents' policies, and CI jobs for its
+repositories. Without this, each of those takes an admin. With it, an admin approves once and people signed in through
+the add-on do the rest.
+
+### The approval
+
+`PUT /api/v1/addons/:name/setup-approval`, by an admin (`policy.set`, `groups.manage` and `addons.manage`):
+
+```json
+{
+  "teamPrefix": "fleet-",
+  "maxTeams": 300,
+  "agents": [
+    { "agent": "acme-cody", "serveTeams": true, "workflows": [] },
+    { "agent": "acme-tessa", "serveTeams": true, "workflows": ["fleet-tessa.yml"] },
+    { "agent": "acme-thanos", "serveTeams": false, "workflows": ["fleet-thanos.yml"] }
+  ]
+}
+```
+
+- `serveTeams` lets the add-on add its teams to that agent. An agent that serves a team does its jobs at the same time,
+  so leave it `false` for one whose jobs must not overlap.
+- `workflows` are exact file names. The branch is always the repository's default branch, as GitHub names it.
+- It replaces an earlier approval. A narrower one stops new entries and leaves the old ones.
+- `DELETE` withdraws it: nothing more is added or changed, what was added keeps working, and the add-on may still remove it.
+- An upgrade keeps it. Removing the add-on ends it and leaves the teams and jobs, which an admin then manages.
+- The same from a terminal: `factory addon approve-setup fleet --prefix fleet- --max 300 --serve acme-cody,acme-tessa
+  --jobs acme-tessa=fleet-tessa.yml,acme-thanos=fleet-thanos.yml`, `factory addon setup fleet`, `factory addon withdraw-setup fleet`.
+
+`GET` on the same path (`addons.read`) returns the approval, who gave it and when, how many teams are used, and every
+team. A person signed in through the add-on gets the same answer from `GET /api/v1/addons/:name/teams`, with only the
+teams they may change.
+
+### One product
+
+`PUT /api/v1/addons/:name/teams/:teamId`, with the person's access token from the add-on's own sign-in (AS5, scope `admin`):
+
+```json
+{ "name": "Web shop", "members": ["user:ann", "group:shop"], "repositories": ["acme/shop"] }
+```
+
+In one step it makes the team, sets its members, lists it in the policies of the agents with `serveTeams`, and adds each
+approved workflow for each repository. It answers `201`, or `200` for a team that was there. Sending it again is safe, and
+after a wider approval it adds what is missing. A field left out keeps its value; without `repositories` no CI job
+changes. A repository that is no longer listed loses the add-on's own entries. Nothing else can be sent.
+
+`DELETE` on the same path removes the team and only the entries the add-on added for it. An entry an admin made stays,
+and so does one that another of its products still needs. A team's id is not used again.
+
+| Status | `error` | Meaning |
+|---|---|---|
+| 401 | `unauthorized` | No valid sign-in. An agent's run token is none |
+| 403 | `addon_sign_in_required` | Not a person signed in through this add-on: another add-on, an API key, an admin's own token |
+| 403 | `insufficient_scope` | The sign-in did not ask for the scope `admin` |
+| 403 | `setup_not_approved` | No approval, or it was withdrawn |
+| 403 | `team_outside_approval` | The id does not begin with the approved prefix |
+| 403 | `not_your_team` | The person did not add the team, is not in it and is no admin |
+| 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one |
+| 409 | `team_limit_reached`, `agent_full` | `maxTeams`, or 500 teams or 1,000 CI jobs for one agent |
+| 409 | `team_in_use` | Removal: an admin gave the team to other agents |
+| 409 | `agent_unavailable` | An approved agent is gone, or has no policy of its own |
+| 409 | `setup_approval_changed` | The approval changed meanwhile. Send it again |
+| 422 | `repository_not_reachable` | The agent's GitHub App is not on that repository |
+| 502 | `github_unavailable` | GitHub did not answer. Nothing was changed |
+
+### What the factory checks, and what it leaves to the add-on
+
+The factory checks by itself, on every request: who the person is and that they signed in through this add-on; the
+approval; that each agent's GitHub App is installed on the repository, and its default branch; and that the person added
+the team, is a member of it or is an admin. It decides and writes in one go after GitHub has answered, so requests at the
+same time keep each other's entries, and a policy an admin read before is refused by its `revision`.
+
+It trusts the add-on, and through the approval everyone who can sign in to it, for the rest:
+
+- **Which repository belongs to which product.** The factory cannot know. It makes sure only that the agents can reach it.
+- **Who may add a product.** The token proves the person and the client, not that the add-on's server sent the
+  request. Somebody who can sign in could send it by hand and pass over the add-on's own rules. They can then make a team of
+  their own, up to `maxTeams`, and let the approved agents start the approved workflow files on a repository those agents
+  already reach. They cannot touch a team that is not theirs. Every row in the ledger names them.
+- **Who the members are.** Whoever may change a team decides who may use its memory.
 
 ## How an agent calls it (AS6)
 

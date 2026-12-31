@@ -10,6 +10,7 @@ import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { applyFamilyRevocation, isValidRedirectUri } from './mcp-oauth.js';
 import { removeAddonGrants } from './addon-grants.js';
+import { forgetAddonSetup } from './addon-setup.js';
 
 export type { AddonRecord };
 
@@ -223,8 +224,11 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
       installedAt: current?.installedAt ?? now,
       updatedAt: now,
     };
-    // §6.20 AS6: a product installed for the first time starts with no agent's grant, whoever had this name before.
-    if (!current) await removeAddonGrants(state, name, principal.actor);
+    // §6.20 AS6, AS7: a product installed for the first time starts with no agent's grant and no approval, whoever had this name before.
+    if (!current) {
+      forgetAddonSetup(state, name, principal.actor);
+      await removeAddonGrants(state, name, principal.actor);
+    }
     let createdClient = false;
     try {
       createdClient = await ensureAddonClient(state, name);
@@ -284,6 +288,7 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
     forget(state, name);
     addonsOf(state).delete(name);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: `addon:${name}`, type: 'action', action: 'ADDON_REMOVED', actor: principal.actor, detail: purge ? 'data deleted' : 'data kept' });
+    forgetAddonSetup(state, name, principal.actor);
     await removeAddonGrants(state, name, principal.actor);
     json(res, 200, { name, removed: true, dataDeleted: purge });
     return true;

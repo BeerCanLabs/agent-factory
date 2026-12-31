@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { main, parseSkillAdoptionArgs } from './main.js';
+import { main, parseAddonApproval, parseSkillAdoptionArgs } from './main.js';
 import { FileStore } from './credentials.js';
 
 const MAIN = fileURLToPath(new URL('./main.ts', import.meta.url));
@@ -383,6 +383,37 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
     const noArg = await factory(home, ['skill', 'register']);
     assert.equal(noArg.code, 1);
     assert.match(noArg.err, /usage: factory skill register <dir\|package\.tar\.gz>/);
+  });
+
+  it('AS7 factory addon approves, shows and withdraws what an add-on may set up', async () => {
+    const approval = { teamPrefix: 'fleet-', maxTeams: 300, agents: [{ agent: 'cody', serveTeams: true, workflows: [] }, { agent: 'tessa', serveTeams: true, workflows: ['fleet-tessa.yml'] }, { agent: 'thanos', serveTeams: false, workflows: ['fleet-thanos.yml'] }] };
+    const flags = ['--prefix', 'fleet-', '--max', '300', '--serve', 'cody,tessa', '--jobs', 'tessa=fleet-tessa.yml,thanos=fleet-thanos.yml'];
+    assert.deepEqual(parseAddonApproval(flags), approval);
+    for (const bad of [[], ['--prefix', 'fleet-'], ['--prefix', 'fleet-', '--max', 'many', '--serve', 'cody'], ['--prefix', 'fleet-', '--max', '3'], [...flags, '--ref', 'dev'], ['--prefix', 'a-', '--max', '3', '--jobs', 'tessa'], ['--max', '3', '--max', '4'], ['--prefix', '--max', '3']]) assert.throws(() => parseAddonApproval(bad), JSON.stringify(bad));
+
+    const path = '/api/v1/addons/fleet/setup-approval';
+    let kept: unknown = null;
+    const srv = await fakeServer(['admin'], {
+      onJson: (method, at, body) => {
+        if (at !== path) return undefined;
+        if (method === 'PUT') kept = { ...JSON.parse(body), approvedBy: 'user:root', approvedAt: '2026-12-31T00:00:00Z' };
+        if (method === 'DELETE') kept = null;
+        return { status: 200, body: { approval: kept, teamsUsed: 2, teams: [] } };
+      },
+    });
+    try {
+      const home = await mkdtemp(join(tmpdir(), 'cli-addon-'));
+      const made = await factory(home, ['addon', 'approve-setup', 'fleet', ...flags], env(srv.url));
+      assert.equal(made.code, 0, made.err);
+      assert.deepEqual(JSON.parse(srv.seen.find((s) => s.method === 'PUT')!.body), approval);
+      assert.match(made.out, /up to 300 teams whose ids begin with fleet- \(2 used\)[\s\S]*thanos: starts fleet-thanos\.yml on the default branch\nApproved by user:root/);
+      assert.match((await factory(home, ['addon', 'setup', 'fleet'], env(srv.url))).out, /tessa: serves its teams; starts fleet-tessa\.yml/);
+      assert.match((await factory(home, ['addon', 'withdraw-setup', 'fleet'], env(srv.url))).out, /No approval: fleet can add nothing/);
+      assert.equal((await factory(home, ['addon', 'setup', 'absent'], env(srv.url))).code, 1);
+      assert.match((await factory(home, ['addon', 'approve-setup'], env(srv.url))).err, /usage: factory addon/);
+    } finally {
+      await srv.close();
+    }
   });
 
   it('factory skill adopt and approve send redeploy, defaulting to true (#519)', async () => {

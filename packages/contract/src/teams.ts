@@ -9,6 +9,7 @@ const TEAM_MEMBER = /^(user|service|agent|token|addon|group):[A-Za-z0-9][A-Za-z0
 const TEAM_CHANNEL = /^(discord:\d{1,32}|buzz:[\w.'-]{1,128})$/;
 const MAX_MEMBERS = 500;
 const MAX_CHANNELS = 100;
+export const MAX_AGENT_TEAMS = 500;
 
 export type Team = {
   id: string;
@@ -45,6 +46,6 @@ export function teamFields(input: TeamInput, current?: Pick<Team, 'name' | 'memb
 
 /** The `teams` setting of an agent's policy: the teams it serves. */
 export function agentTeamsIssue(value: unknown): string | undefined {
-  if (!Array.isArray(value) || value.length > 500 || !value.every(isTeamId)) return 'teams must be an array of team ids';
+  if (!Array.isArray(value) || value.length > MAX_AGENT_TEAMS || !value.every(isTeamId)) return 'teams must be an array of team ids';
   return undefined;
 }
