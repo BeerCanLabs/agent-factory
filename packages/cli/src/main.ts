@@ -35,7 +35,7 @@ const USAGE = `factory ${version}
   factory connector show <id>     show one connector package
   factory connector add <id>      add a connector package: approve its systems and register its bundled skill; does not grant agent routes or adopt the skill
   factory addon setup <name>      show what an add-on may set up, and what it added
-  factory addon approve-setup <name> --prefix <team id prefix> [--new-per-day <teams>] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] [--hook-teams <agent,...>]
+  factory addon approve-setup <name> --prefix <team id prefix> [--new-per-day <teams>] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] [--hook-teams <agent,...>] [--workspace <agent,...>]
   factory addon resume-setup <name>   Let it add new teams again after it was paused
                                   (admins) approve once: people signed in through the add-on then add its products themselves,
                                   on these agents and workflow files only; replaces an earlier approval
@@ -117,7 +117,7 @@ export type MainOptions = {
   streams?: MainStreams;
 };
 
-type AddonApproval = { teamPrefix: string; newTeamsPerDay?: number; agents: Array<{ agent: string; serveTeams: boolean; workflows: string[]; hookTeams?: boolean }> };
+type AddonApproval = { teamPrefix: string; newTeamsPerDay?: number; agents: Array<{ agent: string; serveTeams: boolean; workflows: string[]; hookTeams?: boolean; workspace?: boolean }> };
 type AddonSetup = { approval: (AddonApproval & { approvedBy: string; approvedAt: string }) | null; newTeams: { perDay: number | null; addedLast24Hours: number; paused: boolean; pausedSince: string | null }; teamsUsed: number };
 
 /** §6.20 AS7: the approval of `factory addon approve-setup`. The factory checks the values; this only refuses what it cannot read. */
@@ -125,7 +125,7 @@ export function parseAddonApproval(argv: string[]): AddonApproval {
   const given = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i]!, argv[i + 1]];
-    if (!['--prefix', '--new-per-day', '--serve', '--jobs', '--hook-teams'].includes(flag)) throw new Error(`unknown option ${flag}; use --prefix, --new-per-day, --serve, --jobs and --hook-teams`);
+    if (!['--prefix', '--new-per-day', '--serve', '--jobs', '--hook-teams', '--workspace'].includes(flag)) throw new Error(`unknown option ${flag}; use --prefix, --new-per-day, --serve, --jobs, --hook-teams and --workspace`);
     if (value === undefined || value.startsWith('--') || given.has(flag)) throw new Error(`${flag} takes one value, once`);
     given.set(flag, value);
   }
@@ -142,6 +142,7 @@ export function parseAddonApproval(argv: string[]): AddonApproval {
     of(agent).workflows.push(workflow);
   }
   for (const agent of words('--hook-teams')) of(agent).hookTeams = true;
+  for (const agent of words('--workspace')) of(agent).workspace = true;
   if (!agents.size) throw new Error('name at least one agent with --serve or --jobs');
   return { teamPrefix: prefix, ...(perDay === undefined ? {} : { newTeamsPerDay: Number(perDay) }), agents: [...agents.values()] };
 }
@@ -149,7 +150,7 @@ export function parseAddonApproval(argv: string[]): AddonApproval {
 function addonSetupText(name: string, { approval, newTeams, teamsUsed }: AddonSetup): string {
   const paused = newTeams.paused ? `Paused since ${newTeams.pausedSince}: it can add no new team. To switch it back on: factory addon resume-setup ${name}\n` : '';
   if (!approval) return `No approval: ${name} can add nothing. ${teamsUsed} team(s) it added before keep working.\n${paused}`;
-  const lines = approval.agents.map((a) => `  ${a.agent}: ${[a.serveTeams ? 'serves its teams' : '', a.workflows.length ? `starts ${a.workflows.join(', ')} on the default branch` : '', a.hookTeams ? 'its webhook may name one of these teams' : ''].filter(Boolean).join('; ')}`);
+  const lines = approval.agents.map((a) => `  ${a.agent}: ${[a.serveTeams ? 'serves its teams' : '', a.workflows.length ? `starts ${a.workflows.join(', ')} on the default branch` : '', a.hookTeams ? 'its webhook may name one of these teams' : '', a.workspace ? "works on each team's repositories in its workspace" : ''].filter(Boolean).join('; ')}`);
   return `${name} may add teams whose ids begin with ${approval.teamPrefix} (it has ${teamsUsed}), on these agents:\n${lines.join('\n')}\nApproved by ${approval.approvedBy} at ${approval.approvedAt}.\nNew teams in the last 24 hours: ${newTeams.addedLast24Hours}. More than ${newTeams.perDay} pauses it until an admin switches it back on.\n${paused}`;
 }
 
@@ -459,7 +460,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
   }
 
   if (cmd === 'addon') {
-    const usage = 'usage: factory addon setup <name> | factory addon approve-setup <name> --prefix fleet- [--new-per-day 20] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] [--hook-teams <agent,...>] | factory addon resume-setup <name> | factory addon withdraw-setup <name>';
+    const usage = 'usage: factory addon setup <name> | factory addon approve-setup <name> --prefix fleet- [--new-per-day 20] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] [--hook-teams <agent,...>] [--workspace <agent,...>] | factory addon resume-setup <name> | factory addon withdraw-setup <name>';
     const name = argv[2];
     const method = ({ setup: 'GET', 'approve-setup': 'PUT', 'resume-setup': 'POST', 'withdraw-setup': 'DELETE' } as Record<string, string>)[arg ?? ''];
     if (!method || !name || name.startsWith('--')) throw new Error(usage);

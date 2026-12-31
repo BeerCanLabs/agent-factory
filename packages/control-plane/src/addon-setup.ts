@@ -2,7 +2,7 @@
  * §6.20 AS7 (GAP-571): an admin approves once what an add-on may set up, and the add-on then adds each product itself.
  *
  *   GET    /api/v1/addons/:name/setup-approval   What is approved and every team the add-on added (admin)
- *   PUT    /api/v1/addons/:name/setup-approval   Approve (admin): { teamPrefix, newTeamsPerDay?, agents: [{ agent, serveTeams, workflows, hookTeams? }] }
+ *   PUT    /api/v1/addons/:name/setup-approval   Approve (admin): { teamPrefix, newTeamsPerDay?, agents: [{ agent, serveTeams, workflows, hookTeams?, workspace? }] }
  *   DELETE /api/v1/addons/:name/setup-approval   Withdraw (admin). What was added stays
  *   POST   /api/v1/addons/:name/setup-approval/resume   Let it add new teams again after it was paused (admin)
  *   GET    /api/v1/addons/:name/teams            What is approved, and the teams this person may change
@@ -19,7 +19,7 @@
  */
 import type http from 'node:http';
 import { join } from 'node:path';
-import { addonOAuthClientId, addonSetupApproval, agentTeamsIssue, ciJobsIssue, MAX_AGENT_TEAMS, MAX_CI_JOBS, isCiRepository, isTeamId, teamFields, type AddonSetupApproval, type CiJob, type Team } from '@beercanlabs/factory-contract';
+import { addonOAuthClientId, addonSetupApproval, agentTeamsIssue, ciJobsIssue, MAX_AGENT_TEAMS, MAX_CI_JOBS, isCiRepository, isTeamId, teamFields, type AddonSetupApproval, type CiJob, type Team, type WorkspaceSetting } from '@beercanlabs/factory-contract';
 import { authorize } from '@beercanlabs/factory-bouncer';
 import { payloadHash, StateDir } from '@beercanlabs/factory-ledger';
 import { isHouseStaffId, SYSTEM_SERVICE_IDS, TeamStoreError } from '@beercanlabs/factory-registrar';
@@ -33,8 +33,21 @@ import { mayActFor, teamsServedBy, type TeamChoice } from './teams.js';
 import { agentsByTeam, agentsServing } from './team-routes.js';
 
 type AgentJob = CiJob & { agent: string };
+/** A repository approved for an agent's workspace, on jobs for the team. */
+type AgentWorkspace = { agent: string; repository: string };
 /** One team the add-on added. `agents` and `jobs` are only the entries it added itself, so only those are ever removed. */
-type SetupTeam = { id: string; createdBy: string; createdAt: string; repositories: string[]; agents: string[]; jobs: AgentJob[]; /** Being made: its row in the ledger may still be missing. */ creating?: true };
+type SetupTeam = {
+  id: string;
+  createdBy: string;
+  createdAt: string;
+  repositories: string[];
+  agents: string[];
+  jobs: AgentJob[];
+  /** Kept here alone, never in a policy, so no save of a policy can lose it. */
+  workspaces?: AgentWorkspace[];
+  /** Being made: its row in the ledger may still be missing. */
+  creating?: true;
+};
 type SetupRecord = {
   addon: string;
   approval?: AddonSetupApproval & { approvedBy: string; approvedAt: string };
@@ -91,7 +104,7 @@ function storeOf(state: FactoryState): Store {
   return store;
 }
 
-const claimedAgents = (r: SetupRecord): Set<string> => new Set(r.teams.flatMap((t) => [...t.agents, ...t.jobs.map((j) => j.agent)]));
+const claimedAgents = (r: SetupRecord): Set<string> => new Set(r.teams.flatMap((t) => [...t.agents, ...t.jobs.map((j) => j.agent), ...(t.workspaces ?? []).map((w) => w.agent)]));
 
 /** What one agent's policy holds of what an add-on can add: its teams, and its CI jobs by key. */
 const entriesOf = (agent: string, policy: AgentPolicy) => ({ teams: new Set(policy.teams ?? []), jobs: new Set((policy.ciJobs ?? []).map((j) => jobKey({ ...j, agent }))) });
@@ -103,9 +116,11 @@ function withoutClaims(record: SetupRecord, agent: string, there: Entries): Setu
   const teams = record.teams.map((t) => {
     const agents = t.agents.filter((a) => a !== agent || there.teams.has(t.id));
     const jobs = t.jobs.filter((j) => j.agent !== agent || there.jobs.has(jobKey(j)));
-    if (agents.length === t.agents.length && jobs.length === t.jobs.length) return t;
+    // An agent that serves the team no more loses the team's repositories as well.
+    const workspaces = (t.workspaces ?? []).filter((w) => w.agent !== agent || there.teams.has(t.id));
+    if (agents.length === t.agents.length && jobs.length === t.jobs.length && workspaces.length === (t.workspaces ?? []).length) return t;
     changed = true;
-    return { ...t, agents, jobs };
+    return { ...t, agents, jobs, ...(t.workspaces ? { workspaces } : {}) };
   });
   return changed ? { ...record, teams } : record;
 }
@@ -170,6 +185,22 @@ export function hookTeam(state: FactoryState, agentId: string, requested: unknow
   if (!addons.length) return { ok: true };
   if (typeof requested === 'string' && teamsServedBy(state, agentId).includes(requested) && addons.some((a) => recordOf(state, a).teams.some((t) => t.id === requested))) return { ok: true, teamId: requested };
   return { ok: false, status: 403, body: { error: 'team_not_allowed', message: `a call to this webhook may name only a team that ${addons.join(' or ')} made and that ${agentId} serves` } };
+}
+
+/**
+ * RT10: the workspace setting of one run: the agent's own, and on a job for a team an add-on made, that team's repositories
+ * too. It is worked out for each run and written nowhere, so it ends with the team, the repository or the agent's place in it.
+ */
+export function workspaceForRun(state: FactoryState, run: { agentId: string; teamId?: string }): WorkspaceSetting | undefined {
+  const own = state.policies.has(run.agentId) ? state.policies.get(run.agentId).workspace : undefined;
+  if (!own || !run.teamId || !teamsServedBy(state, run.agentId).includes(run.teamId)) return own;
+  const repositories = [...own.repositories];
+  for (const addon of storeOf(state).records.keys()) {
+    for (const w of recordOf(state, addon).teams.find((t) => t.id === run.teamId)?.workspaces ?? []) {
+      if (w.agent === run.agentId && !repositories.some((r) => sameRepo(r, w.repository))) repositories.push(w.repository);
+    }
+  }
+  return { ...own, repositories };
 }
 
 function save(state: FactoryState, record: SetupRecord): void {
@@ -307,15 +338,17 @@ function plan(state: FactoryState, addon: string, who: Person, teamId: string, b
   return { approval, ...(before ? { before } : {}), ...(team ? { team } : {}), fields };
 }
 
-/** Asks GitHub, as each agent that is to start a job, whether its app is on the repository and which branch is the default. */
+/** Asks GitHub, as each agent that is to start a job or copy the code, whether its app is on the repository and which branch is the default. */
 async function defaultBranches(state: FactoryState, approval: AddonSetupApproval, repositories: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const check = repositoryChecker(state);
-  const asked = approval.agents.filter((a) => a.workflows.length).flatMap(({ agent }) => repositories.map((repository) => ({ agent, repository })));
+  const asked = approval.agents.filter((a) => a.workflows.length || a.workspace).flatMap(({ agent, workflows }) => repositories.map((repository) => ({ agent, repository, starts: workflows.length > 0 })));
   // A few at a time: at most 20 repositories, but up to 50 agents.
   for (let i = 0; i < asked.length; i += 10) {
-    await Promise.all(asked.slice(i, i + 10).map(async ({ agent, repository }) => {
+    await Promise.all(asked.slice(i, i + 10).map(async ({ agent, repository, starts }) => {
       const found = await check(agent, repository);
+      // Only a CI job needs a branch it can name.
+      if (!found.ok && !starts && found.error === 'default_branch_not_supported') return;
       if (!found.ok) throw new Refusal(found.status, found.error, found.message, { agent, repository });
       out.set(`${agent} ${repository}`, found.branch);
     }));
@@ -351,6 +384,12 @@ async function putTeam(state: FactoryState, addon: string, who: Person, teamId: 
   const kept = mine.filter((j) => !staleKeys.has(jobKey(j)));
   const claimed = new Set(kept.map(jobKey));
   const next: SetupTeam = { id: teamId, createdBy: before?.createdBy ?? who.actor, createdAt: before?.createdAt ?? now, repositories, agents: [...(before?.agents ?? [])], jobs: [...kept] };
+  // Repositories for a workspace: gone with the repository, new only within the approval.
+  const wasOpen = before?.workspaces ?? [];
+  const open = wasOpen.filter((w) => repositories.some((r) => sameRepo(r, w.repository)));
+  const closed = wasOpen.filter((w) => !open.includes(w));
+  const opened: AgentWorkspace[] = approved.filter((a) => a.workspace).flatMap(({ agent }) => (sent ?? []).map((repository) => ({ agent, repository }))).filter((n) => !open.some((w) => w.agent === n.agent && sameRepo(w.repository, n.repository)));
+  if (open.length || opened.length) next.workspaces = [...open, ...opened];
 
   const policies = new Map<string, AgentPolicy>();
   for (const agent of new Set([...approved.map((a) => a.agent), ...stale.map((j) => j.agent)])) {
@@ -395,7 +434,7 @@ async function putTeam(state: FactoryState, addon: string, who: Person, teamId: 
     if (added.length >= approval.newTeamsPerDay) {
       save(state, { ...saved, newTeams: added, pausedSince: now });
       // The event bus takes this row to the admins, as it does a budget alert (inspector/events.ts).
-      state.ledger.append({ timestamp: now, agentId: `addon:${addon}`, type: 'action', action: 'ADDON_SETUP_PAUSED', actor: who.actor, detail: `${added.length} new teams within 24 hours` });
+      state.ledger.append({ timestamp: now, agentId: `addon:${addon}`, type: 'action', action: 'ADDON_SETUP_PAUSED', actor: who.actor });
       throw paused(addon, approval.newTeamsPerDay, now);
     }
   }
@@ -415,6 +454,8 @@ async function putTeam(state: FactoryState, addon: string, who: Person, teamId: 
   }
   if (team && (renamed || creating)) ledger(state, 'factory', creating ? 'TEAM_CREATED' : 'TEAM_UPDATED', who.actor, team);
   setPolicies(state, policies, who.actor);
+  workspaceRows(state, 'WORKSPACE_REPOSITORY_APPROVED', who.actor, teamId, opened);
+  workspaceRows(state, 'WORKSPACE_REPOSITORY_REMOVED', who.actor, teamId, closed);
   ledger(state, `addon:${addon}`, 'ADDON_TEAM_SET', who.actor, next);
   if (stale.length || creating) saveTeam(state, addon, next);
   await recordChanged(state, [...policies.keys()], who.actor, `add-on ${addon} set up ${teamId}`);
@@ -443,6 +484,7 @@ async function deleteTeam(state: FactoryState, addon: string, who: Person, teamI
   setPolicies(state, policies, who.actor);
   if (state.teams?.delete(teamId)) ledger(state, 'factory', 'TEAM_DELETED', who.actor, { id: teamId });
   save(state, { ...record, teams: record.teams.filter((t) => t.id !== teamId) });
+  workspaceRows(state, 'WORKSPACE_REPOSITORY_REMOVED', who.actor, teamId, team.workspaces ?? []);
   ledger(state, `addon:${addon}`, 'ADDON_TEAM_REMOVED', who.actor, team);
   await recordChanged(state, [...policies.keys()], who.actor, `add-on ${addon} removed ${teamId}`);
   return { deleted: true, id: teamId };
@@ -464,10 +506,15 @@ function ledger(state: FactoryState, agentId: string, action: string, actor: str
   state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action, actor, teamId: team.id, payloadSha256: payloadHash(team) });
 }
 
+/** One row for each agent and repository; `requestId` names the repository. */
+function workspaceRows(state: FactoryState, action: string, actor: string, teamId: string, workspaces: AgentWorkspace[]): void {
+  for (const { agent, repository } of workspaces) state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent, type: 'action', action, actor, teamId, requestId: `repository:${repository}` });
+}
+
 /** One team as it is now: who is in it, which agents serve it, and the CI jobs the add-on added for it. */
 function shown(state: FactoryState, t: SetupTeam, agents: string[]): unknown {
   const team = state.teams?.get(t.id);
-  return { id: t.id, name: team?.name ?? null, members: team?.members ?? [], agents, repositories: t.repositories, ciJobs: t.jobs, createdBy: t.createdBy, createdAt: t.createdAt };
+  return { id: t.id, name: team?.name ?? null, members: team?.members ?? [], agents, repositories: t.repositories, ciJobs: t.jobs, workspaces: t.workspaces ?? [], createdBy: t.createdBy, createdAt: t.createdAt };
 }
 
 const approvalShown = (state: FactoryState, addon: string, see: (t: SetupTeam) => boolean) => {

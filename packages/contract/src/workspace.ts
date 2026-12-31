@@ -3,7 +3,7 @@
  * names the repositories its jobs may copy and the sites its builds may download packages from, and nothing else is reached.
  */
 export type WorkspaceSetting = {
-  /** `owner/name`, as on GitHub. */
+  /** `owner/name`, as on GitHub. Empty: none, until a product's team brings its own (§6.20 AS7). */
   repositories: string[];
   /** Host names packages may be downloaded from, such as `registry.npmjs.org`. */
   packageSites?: string[];
@@ -26,7 +26,7 @@ export function workspaceIssue(value: unknown): string | undefined {
   const w = value as Record<string, unknown>;
   for (const k of Object.keys(w)) if (k !== 'repositories' && k !== 'packageSites') return `unknown workspace field ${k}`;
   const repos = w.repositories;
-  if (!Array.isArray(repos) || repos.length === 0 || repos.length > MAX_REPOSITORIES) return `workspace.repositories must list 1 to ${MAX_REPOSITORIES} repositories`;
+  if (!Array.isArray(repos) || repos.length > MAX_REPOSITORIES) return `workspace.repositories must be a list of at most ${MAX_REPOSITORIES} repositories; an empty list approves none`;
   const badRepo = repos.find((r) => typeof r !== 'string' || !REPOSITORY.test(r) || /\.git$/i.test(r));
   if (badRepo !== undefined) return `workspace.repositories: ${JSON.stringify(String(badRepo).slice(0, 80))} is not valid; use owner/name`;
   if (new Set(repos.map((r) => String(r).toLowerCase())).size !== repos.length) return 'workspace.repositories lists a repository twice';

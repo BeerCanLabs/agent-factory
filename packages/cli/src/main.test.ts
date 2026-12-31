@@ -389,7 +389,7 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
     const approval = { teamPrefix: 'fleet-', newTeamsPerDay: 5, agents: [{ agent: 'cody', serveTeams: true, workflows: [] }, { agent: 'tessa', serveTeams: true, workflows: ['fleet-tessa.yml'] }, { agent: 'thanos', serveTeams: false, workflows: ['fleet-thanos.yml'] }] };
     const flags = ['--prefix', 'fleet-', '--new-per-day', '5', '--serve', 'cody,tessa', '--jobs', 'tessa=fleet-tessa.yml,thanos=fleet-thanos.yml'];
     assert.deepEqual(parseAddonApproval(flags), approval);
-    assert.deepEqual(parseAddonApproval(['--prefix', 'a-', '--serve', 'cody', '--hook-teams', 'cody']), { teamPrefix: 'a-', agents: [{ agent: 'cody', serveTeams: true, workflows: [], hookTeams: true }] });
+    assert.deepEqual(parseAddonApproval(['--prefix', 'a-', '--serve', 'cody', '--hook-teams', 'cody', '--workspace', 'cody']), { teamPrefix: 'a-', agents: [{ agent: 'cody', serveTeams: true, workflows: [], hookTeams: true, workspace: true }] });
     for (const bad of [[], ['--prefix', 'fleet-'], ['--prefix', 'fleet-', '--new-per-day', 'many', '--serve', 'cody'], ['--serve', 'cody'], [...flags, '--ref', 'dev'], [...flags, '--max', '3'], ['--prefix', 'a-', '--jobs', 'tessa'], [...flags, '--new-per-day', '4'], ['--prefix', '--serve', 'cody']]) assert.throws(() => parseAddonApproval(bad), JSON.stringify(bad));
 
     const path = '/api/v1/addons/fleet/setup-approval';

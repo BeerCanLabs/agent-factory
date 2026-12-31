@@ -12,6 +12,7 @@
  */
 import { approveSkillActions } from './action-grants.js';
 import { isHouseStaff } from './house-staff.js';
+import { workspaceForRun } from './addon-setup.js';
 import { PolicyChanges } from './policy-undo.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
@@ -194,6 +195,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
       ...(parallelTools.length ? { parallelTools, actionMethods: rec!.manifest.actions.map((a) => a.method) } : {}),
     };
   });
+  const workspace = workspaceForRun(state, run);
   json(res, 200, {
     soul: current.agent.soul ?? '',
     memory: current.agent.memory ?? {},
@@ -216,7 +218,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     ...(handoffAgents.length ? { handoffAgents } : {}),
     ...(delegatedOps.length ? { delegatedOps } : {}),
     // RT10: what the workspace beside the runtime may copy and download. The gatekeeper-egress checks both again.
-    ...(agent.deployedWorkspace && state.policies.has(run.agentId) && state.policies.get(run.agentId).workspace ? { workspace: state.policies.get(run.agentId).workspace } : {}),
+    ...(agent.deployedWorkspace && workspace ? { workspace } : {}),
     ...(channels.length ? { channels } : {}),
     owners,
     ...(Object.keys(principalAliases).length ? { principalAliases } : {}),

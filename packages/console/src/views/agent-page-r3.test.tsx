@@ -112,11 +112,11 @@ const ada: AgentRecord = {
 };
 
 /** The factory: Ada's policy, owners and budget, saved and read back as it stores them. */
-function factory(start: { routes: string[]; owners?: string[] }) {
+function factory(start: { routes: string[]; owners?: string[]; workspace?: { repositories: string[] } }) {
   let routes = [...start.routes];
   let owners = [...(start.owners ?? ['user:alex@example.com'])];
   return (c: Call): Response | undefined => {
-    if (c.url.split('?')[0].endsWith('/agents/ada/policy') && c.method === 'GET') return json({ routes, budgetUsd: { perDay: 5 } });
+    if (c.url.split('?')[0].endsWith('/agents/ada/policy') && c.method === 'GET') return json({ routes, budgetUsd: { perDay: 5 }, ...(start.workspace ? { workspace: start.workspace } : {}) });
     if (c.url.endsWith('/agents/ada/policy') && c.method === 'PUT') {
       routes = c.body.routes;
       return json(c.body);
@@ -135,6 +135,24 @@ function factory(start: { routes: string[]; owners?: string[] }) {
 }
 
 const modelsBox = () => q('[data-connection="models"] input[type="checkbox"]') as HTMLInputElement;
+
+describe('RT10: the rules say which repositories an agent works on', () => {
+  const said = () => q('[data-workspace-repositories]')?.textContent ?? '';
+  it('says that an agent set up before its first product reaches none', async () => {
+    await mount(<PolicyEditor agent={ada} canEdit canDeploy />, factory({ routes: ['models'], workspace: { repositories: [] } }));
+    await waitFor(() => said() !== '', 'the repositories');
+    assert.match(said(), /reaches no repository until a product is added\./);
+  });
+  it('names the ones an admin gave it, and says nothing without a workspace', async () => {
+    await mount(<PolicyEditor agent={ada} canEdit canDeploy />, factory({ routes: ['models'], workspace: { repositories: ['acme/app', 'acme/tools'] } }));
+    await waitFor(() => said() !== '', 'the repositories');
+    assert.match(said(), /: acme\/app, acme\/tools\.$/);
+    assert.doesNotMatch(said(), /no repository/);
+    await mount(<PolicyEditor agent={ada} canEdit canDeploy />, factory({ routes: ['models'] }));
+    await waitFor(() => modelsBox() !== null, 'the rules');
+    assert.equal(said(), '');
+  });
+});
 
 describe('d3: clicking Allow ticks the box, and a missing AI model connection is called out', () => {
   it('the word Allow is a real label for its box, and clicking it ticks and unticks the box', async () => {

@@ -3,7 +3,7 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -11,7 +11,7 @@ import { SpendTracker } from '@beercanlabs/factory-budget';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { MemoryRunStore, noopRuntime, RunTokens, type DeployProvider, type Runtime } from '@beercanlabs/factory-property-manager';
-import { VersionedConfigStore, type ConfigBackend, type ConfigRecord } from '@beercanlabs/factory-registrar';
+import { TeamStore, VersionedConfigStore, type ConfigBackend, type ConfigRecord } from '@beercanlabs/factory-registrar';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { applyConfig } from './apply.js';
 import { createFactoryServer, type FactoryState } from './app.js';
@@ -126,5 +126,24 @@ describe('RT10 a workspace is given by an admin', { concurrency: false }, () => 
     const kept = await call('PUT', '/registry/agents/coder/budget', { routes: ['models'], budgetUsd: { perDay: 1 } });
     assert.equal(kept.status, 200, JSON.stringify(kept.body));
     assert.deepEqual(state.policies.get('coder').workspace, WORKSPACE);
+  });
+
+  it('a job for a team an add-on made is told that team’s repositories too (AS7)', async () => {
+    const addonsDir = join(dir, 'addons');
+    mkdirSync(join(addonsDir, 'setup'), { recursive: true });
+    writeFileSync(join(addonsDir, 'setup', 'fleet.json'), JSON.stringify({ addon: 'fleet', teams: [{ id: 'fleet-shop', createdBy: 'user:ann', createdAt: '2026-12-31T00:00:00Z', repositories: ['acme/shop'], agents: ['coder'], jobs: [], workspaces: [{ agent: 'coder', repository: 'acme/shop' }] }] }));
+    Object.assign(state, { addonsDir, teams: new TeamStore(join(dir, 'teams')) });
+    state.teams!.create({ id: 'fleet-shop', name: 'Shop' }, 'addon:fleet');
+    state.teams!.create({ id: 'ops', name: 'Ops' });
+    state.policies.set('coder', { routes: ['models'], teams: ['fleet-shop', 'ops'] });
+    const nothing = { ...WORKSPACE, repositories: [] };
+    assert.equal((await call('PUT', '/agents/coder/policy', { routes: ['models'], workspace: nothing, teams: ['fleet-shop', 'ops'] })).status, 200);
+    await settled('workspace:1');
+    const told = async (teamId?: string) => {
+      const run = state.runs.create({ agentId: 'coder', state: 'WORKING', actor: 'user:root', trigger: 'api', ...(teamId ? { teamId } : {}) } as never);
+      return (await call('GET', `/runs/${run.runId}/agent-config`, undefined, `Bearer ${await state.runTokens.mint!(run)}`)).body.workspace;
+    };
+    assert.deepEqual(await told('fleet-shop'), { ...WORKSPACE, repositories: ['acme/shop'] });
+    for (const team of ['ops', undefined]) assert.deepEqual(await told(team), nothing);
   });
 });

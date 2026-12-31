@@ -453,6 +453,7 @@ const AddonSetupApprovalFields = {
     serveTeams: jsonSchema.boolean({ description: 'true: the add-on may add its teams to this agent. An agent that serves teams runs its jobs side by side' }),
     workflows: jsonSchema.array(jsonSchema.string(), { description: "CI workflow files this agent may be allowed to start, on a repository's default branch only" }),
     hookTeams: jsonSchema.boolean({ description: 'true: whoever holds this agent\'s webhook secret may start it for any team the add-on made, with a top-level teamId in a body signed by HMAC. Needs serveTeams. Left out: false' }),
+    workspace: jsonSchema.boolean({ description: "true: a team's repositories are approved for this agent's workspace, on jobs for that team. The agent's own policy has to give it a workspace. Needs serveTeams. Left out: false" }),
   }, { required: ['agent', 'serveTeams', 'workflows'] }), { description: 'The only agents whose policy the add-on may add to' }),
 };
 const AddonSetupApprovalBodySchema: JsonSchemaObject = jsonSchema.object(AddonSetupApprovalFields, { required: ['teamPrefix', 'agents'] });
@@ -463,6 +464,7 @@ const AddonSetupTeamSchema: JsonSchemaObject = jsonSchema.object({
   agents: jsonSchema.array(jsonSchema.string(), { description: 'Agents that serve the team' }),
   repositories: jsonSchema.array(jsonSchema.string(), { description: 'Repositories, as owner/name' }),
   ciJobs: jsonSchema.array(jsonSchema.object({ agent: jsonSchema.string(), repository: jsonSchema.string(), workflow: jsonSchema.string(), ref: jsonSchema.string() }), { description: 'The CI jobs the add-on added for it' }),
+  workspaces: jsonSchema.array(jsonSchema.object({ agent: jsonSchema.string(), repository: jsonSchema.string() }), { description: 'The repositories each agent may copy into its workspace and push branches to, on jobs for this team' }),
   createdBy: jsonSchema.string({ description: 'Who added it' }),
   createdAt: jsonSchema.string({ description: 'When' }),
 });

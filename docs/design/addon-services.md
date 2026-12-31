@@ -107,7 +107,7 @@ the add-on do the rest.
   "teamPrefix": "fleet-",
   "newTeamsPerDay": 20,
   "agents": [
-    { "agent": "acme-cody", "serveTeams": true, "workflows": [] },
+    { "agent": "acme-cody", "serveTeams": true, "workflows": [], "workspace": true },
     { "agent": "acme-tessa", "serveTeams": true, "workflows": ["fleet-tessa.yml"] },
     { "agent": "acme-thanos", "serveTeams": false, "workflows": ["fleet-thanos.yml"] }
   ]
@@ -118,6 +118,7 @@ the add-on do the rest.
   so leave it `false` for one whose jobs must not overlap.
 - `newTeamsPerDay` is a circuit breaker, from 1 to 500, and 20 when it is left out. See [Too many new teams](#too-many-new-teams).
 - `hookTeams` is optional, for one agent, and `false` when it is left out. See [A webhook that names a team](#a-webhook-that-names-a-team).
+- `workspace` is optional, for one agent, and `false` when it is left out. See [A product's repositories in a workspace](#a-products-repositories-in-a-workspace).
 - `workflows` are exact file names. The branch is always the repository's default branch, as GitHub names it.
 - It replaces an earlier approval. A narrower one stops new entries and leaves the old ones.
 - `DELETE` withdraws it: nothing more is added and what was added keeps working. The add-on may still remove a team, or take
@@ -126,7 +127,8 @@ the add-on do the rest.
   installed again cannot take those teams over, and their ids cannot be used again**: each product then needs a new id and
   starts with an empty memory. The answer to `DELETE /api/v1/addons/:name` lists them in `teamsLeft`, with this warning.
 - The same from a terminal: `factory addon approve-setup fleet --prefix fleet- --new-per-day 20 --serve acme-cody,acme-tessa
-  --jobs acme-tessa=fleet-tessa.yml,acme-thanos=fleet-thanos.yml`, `factory addon setup fleet`, `factory addon resume-setup fleet`, `factory addon withdraw-setup fleet`. `--hook-teams <agent,...>` sets `hookTeams`.
+  --jobs acme-tessa=fleet-tessa.yml,acme-thanos=fleet-thanos.yml`, `factory addon setup fleet`, `factory addon resume-setup fleet`, `factory addon withdraw-setup fleet`. `--hook-teams <agent,...>` sets `hookTeams`,
+  `--workspace <agent,...>` sets `workspace`.
 
 `GET` on the same path (`addons.read`) returns the approval, who gave it and when, how many teams are used, and every
 team. A person signed in through the add-on gets the same answer from `GET /api/v1/addons/:name/teams`, with only the
@@ -164,6 +166,27 @@ product when no person asks.
   holds for a call with the plain secret header and for one from GitHub (`X-GitHub-Event`).
 - `hookTeams` needs `serveTeams`.
 
+### A product's repositories in a workspace
+
+An agent with a workspace (RT10) works only on the repositories an admin listed in its policy. With `"workspace": true` on an
+agent in the approval, a team's repositories are approved for that agent's workspace as well, **on jobs for that team alone**.
+
+- An admin gives the agent its workspace once, at setup. The list may be empty: `"workspace": { "repositories": [], "packageSites":
+  ["registry.npmjs.org"] }`. The agent then reaches no repository until a product is added. An agent without a workspace gets none.
+- The factory works the list out for each job, from the job's team. It is written in no policy, so an admin's save or a new
+  version of the policy cannot lose it, and the limit of 50 repositories in a policy does not count it. A job for no team,
+  or for another one, does not have it.
+- The agent's own GitHub App must be on the repository; if not, the request gets `422 repository_not_reachable`. Everything else
+  of RT10 stays: exact names, branches only and never the default one, and the package sites the admin listed.
+- It ends when the repository is taken off the team, the team or the add-on is removed, or an admin takes the team out of the agent's
+  policy. After that last one it comes back only with the next request for that product, while the approval covers it. After a
+  withdrawn approval, products keep what they have and nothing new is added.
+- The ledger has one `WORKSPACE_REPOSITORY_APPROVED` or `WORKSPACE_REPOSITORY_REMOVED` for each agent and repository, with the person,
+  the team, and `repository:<owner/name>` as its `requestId`. A removed add-on or an admin's change of the policy has its own row instead.
+- **Which repository belongs to which product is the add-on's to check.** Someone who may sign in to it could send the request by
+  hand and name any repository the agent's app reaches. So install the app on the products' repositories only.
+- `workspace` needs `serveTeams`.
+
 ### One product
 
 `PUT /api/v1/addons/:name/teams/:teamId`, with the person's access token from the add-on's own sign-in (AS5, scope `admin`):
@@ -172,8 +195,9 @@ product when no person asks.
 { "name": "Web shop", "members": ["user:ann", "group:shop"], "repositories": ["acme/shop"] }
 ```
 
-In one step it makes the team, sets its members, lists it in the policies of the agents with `serveTeams`, and adds each
-approved workflow for each repository. It answers `201`, or `200` for a team that was there. Sending it again is safe, and
+In one step it makes the team, sets its members, lists it in the policies of the agents with `serveTeams`, adds each
+approved workflow for each repository, and approves the repositories for the agents with `workspace`. The answer names the jobs in
+`ciJobs` and the repositories in `workspaces` (`[{ "agent", "repository" }]`). It answers `201`, or `200` for a team that was there. Sending it again is safe, and
 after a wider approval it adds what is missing. A field left out keeps its value; without `repositories` no CI job
 changes. A repository that is no longer listed loses the add-on's own entries. Nothing else can be sent. A request that changes
 nothing writes nothing, in the ledger neither.

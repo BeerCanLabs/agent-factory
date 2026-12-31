@@ -308,6 +308,8 @@ export interface AgentPolicy {
   teams?: string[];
   models?: string[];
   hosts?: string[];
+  /** RT10: the repositories the agent may copy and push branches to in a workspace of its own. May be empty. */
+  workspace?: { repositories: string[]; packageSites?: string[] };
   tools?: Record<string, unknown>;
   budgetUsd?: { perRun?: number; perDay?: number; perMonth?: number };
   tokensPerMinute?: number;

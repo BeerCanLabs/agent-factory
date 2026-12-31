@@ -138,6 +138,30 @@ describe('RT10: a workspace at the gatekeeper-egress', { concurrency: false }, (
     assert.equal((await send('/github/repos/acme/other/pulls', 'POST', '{}')).status, 403);
     assert.equal((await send('/github/repos/acme/app/actions/secrets')).status, 403);
   });
+  it('reaches no repository with an empty list, then only the one a product brings (AS7)', async () => {
+    // Also for an agent that may use git in general.
+    for (const routes of [[], ['github-git']]) {
+      ctx.policy.routes = routes;
+      const tryAll = async (repo: string) => [
+        (await send(`/github-git/${repo}.git/info/refs?service=git-upload-pack`)).status,
+        (await send(`/github-git/${repo}.git/git-upload-pack`, 'POST', '0000')).status,
+        (await send(`/github-git/${repo}.git/info/refs?service=git-receive-pack`)).status,
+        (await send(`/github-git/${repo}.git/git-receive-pack`, 'POST', pushOf(['refs/heads/fix']))).status,
+        (await send(`/github/repos/${repo}/pulls`, 'POST', '{"title":"t","head":"fix","base":"main"}')).status,
+        (await send(`/github/repos/${repo}/contents/README.md`)).status,
+      ];
+      ctx.policy.workspace = { repositories: [] };
+      seen.length = 0;
+      assert.deepEqual(await tryAll('acme/shop'), [403, 403, 403, 403, 403, 403]);
+      assert.equal(seen.length, 0, 'nothing is sent, so no credential is used');
+      ctx.policy.workspace = { repositories: ['acme/shop'] };
+      assert.deepEqual(await tryAll('acme/shop'), [200, 200, 200, 200, 200, 403]);
+      seen.length = 0;
+      assert.deepEqual(await tryAll('acme/desk'), [403, 403, 403, 403, 403, 403]);
+      assert.equal(seen.length, 0);
+      assert.equal((await send('/github-git/acme/shop.git/git-receive-pack', 'POST', pushOf(['refs/heads/main']))).status, 403, 'never the default branch');
+    }
+  });
   it('opens a tunnel to no site that is not approved', async () => {
     assert.equal(await connect('evil.example.com:443'), 403);
     assert.equal(await connect('github.com:443'), 403);

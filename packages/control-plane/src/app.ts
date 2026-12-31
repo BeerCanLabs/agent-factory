@@ -133,7 +133,7 @@ import { allowedSubagents, budgetHolder, cancelHelperRun, handleSubagents, ownHe
 import { handleAddons, type AddonRecord } from './addons.js';
 import { handleUndeclaredActions } from './undeclared-actions.js';
 import { actionGrantsForRun, approveNewSystems, declaredActions, hasActionGrants, handleActionGrants, pruneActionGrants } from './action-grants.js';
-import { claimedEntriesDropped, handleAddonSetup, hookTeam, releaseClaims } from './addon-setup.js';
+import { claimedEntriesDropped, handleAddonSetup, hookTeam, releaseClaims, workspaceForRun } from './addon-setup.js';
 import type { PolicyChanges } from './policy-undo.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
@@ -6996,7 +6996,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
     // §6.20 AS6, E11: the egress is given the add-on and action grants in force, never the raw policy fields.
-    const { addons: _granted, actionGrants: _approved, ...pol } = state.policies.get(run.agentId);
+    const { addons: _granted, actionGrants: _approved, workspace: _own, ...others } = state.policies.get(run.agentId);
+    // RT10: a job for a team may also copy that team's repositories (§6.20 AS7).
+    const workspace = workspaceForRun(state, run);
+    const pol = { ...others, ...(workspace ? { workspace } : {}) };
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
     const skillModels = isBuiltin ? {} : skillModelsForAgent(state, run.agentId);

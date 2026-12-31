@@ -17,6 +17,11 @@ export type AddonSetupAgent = {
    * the team. Only for an agent whose secret the add-on alone holds. Left out: false.
    */
   hookTeams?: true;
+  /**
+   * True: a team's repositories are approved for this agent's workspace (RT10), on jobs for that team. The agent has to have a
+   * workspace of its own; this gives none. Left out: false.
+   */
+  workspace?: true;
 };
 export type AddonSetupApproval = {
   teamPrefix: string;
@@ -44,17 +49,18 @@ export function addonSetupApproval(raw: unknown): { ok: true; value: AddonSetupA
   if (!Array.isArray(r.agents) || !r.agents.length || r.agents.length > MAX_AGENTS) return no(`agents must list 1 to ${MAX_AGENTS} agents`);
   const agents: AddonSetupAgent[] = [];
   for (const a of r.agents as unknown[]) {
-    if (!a || typeof a !== 'object' || Array.isArray(a) || Object.keys(a).some((k) => !['agent', 'serveTeams', 'workflows', 'hookTeams'].includes(k))) return no('each agent must be { agent, serveTeams, workflows }, and hookTeams if wanted');
-    const { agent, serveTeams, workflows, hookTeams } = a as Record<string, unknown>;
+    if (!a || typeof a !== 'object' || Array.isArray(a) || Object.keys(a).some((k) => !['agent', 'serveTeams', 'workflows', 'hookTeams', 'workspace'].includes(k))) return no('each agent must be { agent, serveTeams, workflows }, and hookTeams and workspace if wanted');
+    const { agent, serveTeams, workflows, hookTeams, workspace } = a as Record<string, unknown>;
     if (typeof agent !== 'string' || !AGENT_ID.test(agent)) return no('agent must be the full id of one agent; there is no wildcard');
     if (agents.some((x) => x.agent === agent)) return no(`${agent} is listed twice`);
     if (typeof serveTeams !== 'boolean') return no(`${agent}: serveTeams must be true or false`);
     if (!Array.isArray(workflows) || workflows.length > MAX_WORKFLOWS || !workflows.every(isWorkflowFile)) return no(`${agent}: workflows must list at most ${MAX_WORKFLOWS} workflow file names, such as test.yml`);
     if (new Set(workflows).size !== workflows.length) return no(`${agent}: a workflow is listed twice`);
     if (hookTeams !== undefined && typeof hookTeams !== 'boolean') return no(`${agent}: hookTeams must be true or false, or left out`);
-    if (hookTeams && !serveTeams) return no(`${agent}: hookTeams needs serveTeams`);
+    if (workspace !== undefined && typeof workspace !== 'boolean') return no(`${agent}: workspace must be true or false, or left out`);
+    if ((hookTeams || workspace) && !serveTeams) return no(`${agent}: hookTeams and workspace need serveTeams`);
     if (!serveTeams && !workflows.length) return no(`${agent}: approve serveTeams, a workflow, or both`);
-    agents.push({ agent, serveTeams, workflows: [...(workflows as string[])], ...(hookTeams ? { hookTeams: true as const } : {}) });
+    agents.push({ agent, serveTeams, workflows: [...(workflows as string[])], ...(hookTeams ? { hookTeams: true as const } : {}), ...(workspace ? { workspace: true as const } : {}) });
   }
   return { ok: true, value: { teamPrefix: r.teamPrefix, newTeamsPerDay: perDay as number, agents } };
 }

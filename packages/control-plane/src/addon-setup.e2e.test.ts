@@ -24,6 +24,7 @@ import { McpOAuthStore } from './mcp-oauth.js';
 import { chooseTeam, teamFromRun } from './teams.js';
 
 const ADMIN = 'admin-addon-setup';
+const EGRESS = 'egress-addon-setup'; // secret-scan:allow (test fixture)
 const ISS = 'https://factory.example';
 const API = canonicalAccessResource(ISS, 'api');
 const IMAGE = `ghcr.io/example/portal@sha256:${'a'.repeat(64)}`;
@@ -129,7 +130,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     state = {
       agents: new Map(['cody', 'tessa', 'thanos', 'other', 'bare'].map((id) => [id, { id, name: id, state: 'IDLE', requires: [], owners: [] } as never])),
       registryDir: join(dir, 'registry'), addonsDir: join(dir, 'addons'), ledger, principals, grants,
-      auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),
+      auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }, { name: 'egress', token: EGRESS, roles: ['gatekeeper-egress'] }]),
       version: 'test', providers: [envProvider(secrets)], runtime: noopRuntime(), runs: new MemoryRunStore(),
       runTokens: new RunTokens('addon-setup-run-token-key-0123456789'),
       approvals: new ApprovalStore(), policies: new PolicyStore(join(dir, 'policies')), spend: new SpendTracker(), secretValues: new Set(), idleMs: 0, idleTimers: new Map(),
@@ -164,6 +165,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.deepEqual({ ...made.body.team, createdAt: undefined }, {
       id: 'fleet-shop', name: 'Shop', members: ['user:ann', 'user:bob'], agents: ['cody', 'tessa'], repositories: ['acme/shop'], createdBy: 'user:ann', createdAt: undefined,
       ciJobs: [{ agent: 'tessa', repository: 'acme/shop', workflow: 'fleet-tessa.yml', ref: 'main' }, { agent: 'thanos', repository: 'acme/shop', workflow: 'fleet-thanos.yml', ref: 'main' }],
+      workspaces: [],
     });
     assert.deepEqual(policy('cody'), { ...POLICY, teams: ['fleet-shop'] });
     assert.deepEqual(policy('tessa'), { ...POLICY, teams: ['fleet-shop'], ciJobs: [{ repository: 'acme/shop', workflow: 'fleet-tessa.yml', ref: 'main' }] });
@@ -884,6 +886,98 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     for (let i = 0; i < 2; i++) assert.equal((await put(ann, 'fleet-shop')).status, 200);
     assert.deepEqual([actions('TEAM_CREATED').length, actions('TEAM_UPDATED').length, actions('ADDON_TEAM_SET').length], [1, 0, 1]);
     assert.deepEqual(policy('cody').teams, ['fleet-shop']);
+  });
+
+  it('AS7 RT10 a team\'s repositories are open to the approved agent\'s workspace, on jobs for that team alone', async () => {
+    assert.equal((await call(ADMIN, 'POST', '/keymaster/agents/cody/github-app/installations', { orgs: ['acme'] })).status, 200);
+    // Set up before there is any product: a workspace that reaches nothing.
+    const own = { repositories: [], packageSites: ['registry.npmjs.org'] };
+    state.workspaceImage = 'workspace:1';
+    for (const id of ['cody', 'tessa']) {
+      Object.assign(state.agents.get(id)!, { createdFrom: 'configuration' });
+      state.policies.set(id, { ...POLICY, workspace: own });
+    }
+    const [cody, ...others] = APPROVAL.agents;
+    const allow = () => approve({ agents: [{ ...cody, workspace: true }, ...others] });
+    const ann = await signIn('ann');
+
+    /** What the gatekeeper-egress is told a run may copy. */
+    const open = async (agentId: string, teamId?: string): Promise<string[]> => {
+      const run = state.runs.create({ agentId, state: 'WORKING', actor: 'user:ann', trigger: 'api', ...(teamId ? { teamId } : {}) } as never);
+      const { workspace } = (await call(EGRESS, 'GET', `/gatekeeper-egress/runs/${run.runId}`)).body.policy;
+      assert.deepEqual(workspace.packageSites, own.packageSites);
+      return workspace.repositories;
+    };
+    // Without it in the approval, as before.
+    await approve();
+    assert.deepEqual((await put(ann, 'fleet-shop')).body.team.workspaces, []);
+    assert.deepEqual(await open('cody', 'fleet-shop'), []);
+
+    assert.deepEqual((await allow()).body.approval.agents[0], { ...cody, workspace: true });
+    const policies = JSON.stringify(['cody', 'tessa'].map(policy));
+    const made = await put(ann, 'fleet-shop');
+    assert.deepEqual(made.body.team.workspaces, [{ agent: 'cody', repository: 'acme/shop' }], JSON.stringify(made.body));
+    assert.equal(JSON.stringify(['cody', 'tessa'].map(policy)), policies, 'no policy holds it');
+    assert.equal((await put(ann, 'fleet-desk', { ...SHOP, repositories: ['acme/desk'] })).status, 201);
+
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/shop']);
+    assert.deepEqual(await open('cody', 'fleet-desk'), ['acme/desk'], 'not the other product\'s');
+    assert.deepEqual(await open('cody'), [], 'a job for no team');
+    assert.deepEqual(await open('tessa', 'fleet-shop'), [], 'an agent the approval does not name for it');
+    state.teams!.create({ id: 'fleet-ops', name: 'ops' });
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: [...p.teams, 'fleet-ops'], workspace: { ...own, repositories: ['acme/tools'] } }))).status, 200, 'an admin\'s save beside it');
+    assert.deepEqual(await open('cody', 'fleet-ops'), ['acme/tools'], 'an admin\'s team');
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools', 'acme/shop']);
+    const rows = () => ledger.query().filter((e) => e.action?.startsWith('WORKSPACE_REPOSITORY_')).map((e) => [e.action!.slice(21), e.agentId, e.teamId, e.requestId, e.actor]).sort();
+    assert.deepEqual(rows(), [['APPROVED', 'cody', 'fleet-desk', 'repository:acme/desk', 'user:ann'], ['APPROVED', 'cody', 'fleet-shop', 'repository:acme/shop', 'user:ann']]);
+    await put(ann, 'fleet-shop');
+    assert.equal(rows().length, 2, 'the same again gives nothing new');
+
+    // The agent's own app has to be on the repository, also where it starts no CI job.
+    const unreachable = await put(ann, 'fleet-shop', { repositories: ['acme/shop', 'acme/absent'] });
+    assert.deepEqual([unreachable.status, unreachable.body.error], [422, 'repository_not_reachable']);
+    await restart();
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools', 'acme/shop']);
+
+    // Withdrawn, or no longer for this agent: what is there stays, nothing is added.
+    await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval');
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools', 'acme/shop']);
+    await approve();
+    assert.deepEqual((await put(ann, 'fleet-shop', { repositories: ['acme/shop', 'acme/till'] })).body.team.workspaces, [{ agent: 'cody', repository: 'acme/shop' }]);
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools', 'acme/shop']);
+
+    // It ends with the repository, with the agent's place in the team and with the team.
+    await allow();
+    assert.equal((await put(ann, 'fleet-shop', { repositories: ['acme/till'] })).status, 200);
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools', 'acme/till']);
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: ['fleet-desk'] }))).status, 200);
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools']);
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: ['fleet-desk', 'fleet-shop'] }))).status, 200);
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools'], 'what an admin ended does not come back with the team');
+    assert.equal((await call(ann, 'DELETE', '/addons/fleet/teams/fleet-desk')).status, 200);
+    assert.deepEqual(await open('cody', 'fleet-desk'), ['acme/tools']);
+    assert.deepEqual(rows().filter(([a]) => a === 'REMOVED').map((r) => r[3]), ['repository:acme/desk', 'repository:acme/shop']);
+
+    // An agent with no workspace of its own gets none.
+    assert.equal((await put(ann, 'fleet-shop', { repositories: ['acme/till'] })).status, 200);
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/tools', 'acme/till'], 'the next request for the product gives it back');
+    const { workspace: _w, ...none } = policy('cody');
+    state.policies.set('cody', none);
+    const run = state.runs.create({ agentId: 'cody', state: 'WORKING', actor: 'user:ann', trigger: 'api', teamId: 'fleet-shop' } as never);
+    assert.equal((await call(EGRESS, 'GET', `/gatekeeper-egress/runs/${run.runId}`)).body.policy.workspace, undefined);
+
+    // Without the add-on its team stays, and brings no repository any more.
+    state.policies.set('cody', { ...none, workspace: own });
+    assert.deepEqual(await open('cody', 'fleet-shop'), ['acme/till']);
+    assert.equal((await call(ADMIN, 'DELETE', '/addons/fleet')).status, 200);
+    assert.deepEqual(await open('cody', 'fleet-shop'), []);
+  });
+
+  it('AS7 RT10 a repository whose default branch no CI job can name can still be worked on', async () => {
+    assert.equal((await call(ADMIN, 'POST', '/keymaster/agents/cody/github-app/installations', { orgs: ['acme'] })).status, 200);
+    await approve({ agents: [{ ...APPROVAL.agents[0], workspace: true }] });
+    repos['acme/shop'] = 'release#1';
+    assert.deepEqual((await put(await signIn('ann'), 'fleet-shop')).body.team?.workspaces, [{ agent: 'cody', repository: 'acme/shop' }]);
   });
 
   it('AS7 the seven operations are in the OpenAPI description', async () => {
