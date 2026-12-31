@@ -66,12 +66,9 @@ export function signedInThrough(state: FactoryState, req: http.IncomingMessage, 
   return clientId === addonOAuthClientId(name) && addonsOf(state).has(name) && state.mcpOAuthStore?.getClient(clientId)?.firstParty === true;
 }
 
-/** Whether the address is a page of this add-on on the factory's public address, with no query or fragment. */
-export function isAddonPage(state: FactoryState, name: string, uri: unknown): uri is string {
-  const callback = addonCallback(state, name);
-  if (!callback || typeof uri !== 'string' || !URL.canParse(uri)) return false;
-  const u = new URL(uri);
-  return u.href === uri && !u.search && !u.hash && !/[?#%]/.test(uri) && uri.startsWith(callback.slice(0, -'auth/callback'.length));
+/** The address of a page of this add-on on the factory's public address. */
+export function addonPage(state: FactoryState, name: string, page: string): string | undefined {
+  return addonCallback(state, name)?.replace(/auth\/callback$/, page);
 }
 
 /**

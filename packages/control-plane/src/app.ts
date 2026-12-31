@@ -261,6 +261,8 @@ export type FactoryState = {
   addons?: Map<string, AddonRecord>;
   /** §6.20: where add-on records are kept (`FACTORY_ADDONS_DIR`, default `<data>/addons`). Unset: in memory only. */
   addonsDir?: string;
+  /** GAP-572: what was asked for each repo a person had the factory create. */
+  githubReposDir?: string;
   addonHost?: AddonHost;
   /** Tests: the fetch the add-on health probe uses. */
   addonFetch?: typeof fetch;

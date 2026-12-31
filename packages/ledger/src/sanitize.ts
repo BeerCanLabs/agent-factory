@@ -131,6 +131,9 @@ export type LedgerEvent = {
   pathShape?: string;
   /** §6.20 AS6: the id of the assertion the call carried. */
   assertionId?: string;
+  /** GAP-572: the repo (`owner/name`) a person's sign-in set up, and what happened with each agent's GitHub App (`<agent>:<result>`). */
+  repo?: string;
+  apps?: string[];
 };
 
 export type CarriedTotals = {
@@ -230,6 +233,8 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'scopes',
   'credential',
   'assertionId',
+  'repo',
+  'apps',
 ]);
 
 const PAYLOAD_KEYS = ['payload', 'body', 'content', 'prompt', 'params', 'messages', 'text', 'input', 'output'];
@@ -452,6 +457,11 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.commit === 'string' && /^[0-9a-f]{40}$/.test(raw.commit)) event.commit = raw.commit;
   if (typeof raw.status === 'number' && Number.isInteger(raw.status) && raw.status >= 100 && raw.status < 600) event.status = raw.status;
   if (typeof raw.assertionId === 'string' && /^[0-9a-f-]{36}$/.test(raw.assertionId)) event.assertionId = raw.assertionId;
+  if (typeof raw.repo === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(raw.repo)) event.repo = raw.repo;
+  if (Array.isArray(raw.apps)) {
+    const apps = raw.apps.filter((a): a is string => typeof a === 'string' && /^[a-z0-9-]{1,64}(?::[a-z-]{1,20})?$/.test(a)).slice(0, 20);
+    if (apps.length) event.apps = apps;
+  }
   if (typeof raw.provider === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.provider)) event.provider = raw.provider;
   if (typeof raw.connection === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.connection)) event.connection = raw.connection;
   if (Array.isArray(raw.scopes)) {

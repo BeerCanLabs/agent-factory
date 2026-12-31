@@ -16,7 +16,7 @@ import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-pro
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { signConsentState } from './connections.js';
+import { endSignIns, signConsentState } from './connections.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { SessionStore } from './login.js';
 import { McpOAuthStore } from './mcp-oauth.js';
@@ -38,7 +38,7 @@ const SYSTEM = {
 const { privateKey: PEM, publicKey: PUB } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const CREATE = { visibility: 'private', description: 'A widget shop', template: null as string | null, topics: ['fleet-created', 'fleet-made-m1'] };
 
-type FakeRepo = { id: number; full_name: string; private: boolean; topics: string[]; admins: string[]; apps: Set<number> };
+type FakeRepo = { id: number; full_name: string; private: boolean; topics: string[]; admins: string[]; apps: Set<number>; created_at: string; authors: Array<string | null>; hiddenFrom?: string[] };
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 type Call = { method: string; path: string; auth: string; body: any };
 
@@ -67,7 +67,7 @@ class FakeGitHub {
   }
 
   add(full_name: string, over: Partial<FakeRepo> = {}): FakeRepo {
-    const r: FakeRepo = { id: this.nextId++, full_name, private: true, topics: [], admins: ['pat-example'], apps: new Set([101]), ...over };
+    const r: FakeRepo = { id: this.nextId++, full_name, private: true, topics: [], admins: ['pat-example'], apps: new Set([101]), created_at: `${new Date().toISOString().slice(0, 19)}Z`, authors: ['pat-example'], ...over };
     this.repos.set(full_name.toLowerCase(), r);
     return r;
   }
@@ -81,7 +81,7 @@ class FakeGitHub {
   }
 
   private show(r: FakeRepo, login?: string) {
-    return { id: r.id, full_name: r.full_name, private: r.private, topics: r.topics, ...(login ? { permissions: { admin: r.admins.includes(login), pull: true } } : {}) };
+    return { id: r.id, full_name: r.full_name, private: r.private, topics: r.topics, created_at: r.created_at, ...(login ? { permissions: { admin: r.admins.includes(login), pull: true } } : {}) };
   }
 
   private answer(c: Call): Reply {
@@ -115,10 +115,13 @@ class FakeGitHub {
       const app = this.apps.get(iss);
       if (!app) return no;
       const shown = { id: app.installation, client_id: iss === '1' ? 'Iv1.flo' : `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected' };
+      if (c.method === 'POST' && path === '/app/installations/101/access_tokens') return { status: 201, body: { token: 'ghs_flo', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
       if (path === '/orgs/acme/installation') return { status: 200, body: shown };
       if (repoPath?.[2] === '/installation') return repo?.apps.has(app.installation) ? { status: 200, body: shown } : no;
       return no;
     }
+    // The setup agent's own app reads what it is on, and has no say in who is an admin.
+    if (bearer === 'ghs_flo') return repo?.apps.has(101) ? { status: 200, body: this.show(repo) } : no;
     const login = this.tokens.get(bearer);
     if (!login) return { status: 401, body: { message: 'Bad credentials' } };
     if (path === '/user') return { status: 200, body: { login } };
@@ -133,12 +136,14 @@ class FakeGitHub {
     if (c.method === 'POST' && (path === '/orgs/acme/repos' || repoPath?.[2] === '/generate')) {
       const name = `acme/${c.body.name}`;
       if (this.repos.has(name.toLowerCase())) return { status: 422, body: { message: 'Repository creation failed.', errors: [{ message: 'name already exists on this account' }] } };
-      const r = this.add(name, { private: c.body.private, admins: [login], apps: new Set(this.newRepoInApp ? [101] : []) });
+      const r = this.add(name, { private: c.body.private, admins: [login], authors: [login], apps: new Set(this.newRepoInApp ? [101] : []) });
       return { status: 201, body: this.show(r, login) };
     }
     // A user token reaches only what the app is on.
     if (!repo || !repo.apps.has(101)) return no;
     if (c.method === 'PUT' && repoPath?.[2] === '/topics') return repo.admins.includes(login) ? ((repo.topics = c.body.names), { status: 200, body: { names: repo.topics } }) : { status: 403 };
+    if (repo.private && repo.hiddenFrom?.includes(login)) return no;
+    if (repoPath?.[2] === '/commits') return repo.authors.length ? { status: 200, body: repo.authors.slice(0, 2).map((a) => ({ author: a && { login: a } })) } : { status: 409, body: { message: 'Git Repository is empty.' } };
     return repoPath && !repoPath[2] ? { status: 200, body: this.show(repo, login) } : no;
   }
 
@@ -192,6 +197,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const providers = [{ name: 'mem', get: async (n: string) => stored.get(n), put: async (n: string, v: string) => void stored.set(n, v), delete: async (n: string) => void stored.delete(n) }];
     state = {
       registryDir: join(dir, 'registry'),
+      githubReposDir: join(dir, 'github-repos'),
       agents: new Map([...FLEET, 'donna'].map((id) => [id, { id, name: id, state: 'IDLE', roles: [], requires: [] } as never])),
       ledger,
       auth: bearerAuth([{ name: 'admin', token: 'admin-token', roles: ['admin'] }]),
@@ -244,6 +250,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
 
   beforeEach(() => {
     gh.reset();
+    rmSync(join(dir, 'github-repos'), { recursive: true, force: true });
     stored.clear();
     state.secretCache?.clear();
     from = state.ledger.query({}).length;
@@ -296,6 +303,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     return r.body;
   }
   const existing = { create: undefined };
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const results = (b: any) => b.apps.map((a: any) => a.result);
   /** This test's ledger rows of one action. */
   const rows = (action: string) => state.ledger.query({}).slice(from).filter((e) => e.action === action);
@@ -367,7 +375,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.deepEqual([...u.searchParams.keys()].sort(), ['client_id', 'code_challenge', 'code_challenge_method', 'redirect_uri', 'state']);
     assert.deepEqual([u.searchParams.get('client_id'), u.searchParams.get('redirect_uri'), u.searchParams.get('state')], ['Iv1.flo', CALLBACK, r.body.state]);
     for (const over of [
-      { redirectUri: `${FACTORY}/other/x` }, { redirectUri: 'https://evil.example/fleet/x' }, { redirectUri: `${CALLBACK}?x=1` }, { redirectUri: `${FACTORY}/fleet/../other/x` }, { redirectUri: `${FACTORY}/fleet/%2e%2e/other` }, { redirectUri: undefined },
+      { redirectUri: `${FACTORY}/other/x` }, { redirectUri: `${FACTORY}/fleet/ui/other` }, { redirectUri: 'https://evil.example/fleet/x' }, { redirectUri: `${CALLBACK}?x=1` }, { redirectUri: `${FACTORY}/fleet/../other/x` }, { redirectUri: `${FACTORY}/fleet/%2e%2e/other` }, { redirectUri: undefined },
       { apps: ['flo', 'nobody'] }, { apps: ['flo', 'donna'] }, { apps: [] }, { apps: ['flo', 'flo'] }, { apps: 'flo' }, { apps: [['flo']] },
       { repo: 'acme' }, { repo: 'acme/a/b' }, { repo: 'acme/..' }, { repo: 'acme/x?y' },
       { create: null }, { create: { ...CREATE, visibility: 'secret' } }, { create: { ...CREATE, topics: [] } }, { create: { ...CREATE, topics: ['A b'] } },
@@ -386,13 +394,18 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     });
     const repo = gh.repos.get('acme/widget-shop')!;
     assert.deepEqual([repo.topics, [...repo.apps].sort()], [CREATE.topics, [101, 102, 103]]);
-    const changes = gh.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`);
+    const changes = gh.calls.filter((c) => c.method !== 'GET' && !c.path.startsWith('/app/')).map((c) => `${c.method} ${c.path}`);
     assert.deepEqual(changes, [
       'POST /login/oauth/access_token', 'POST /orgs/acme/repos', `PUT /user/installations/102/repositories/${repo.id}`, `PUT /user/installations/103/repositories/${repo.id}`,
       'PUT /repos/acme/widget-shop/topics', 'DELETE /applications/Iv1.flo/token',
     ]);
     assert.deepEqual(gh.calls.find((c) => c.path === '/orgs/acme/repos')!.body, { name: 'widget-shop', description: 'A widget shop', private: true, visibility: 'private', auto_init: true });
-    assert.deepEqual(rows('GITHUB_REPO_CREATED').map((e) => [e.agentId, e.actor]), [['flo', 'user:pat']]);
+    assert.deepEqual(rows('GITHUB_REPO_CREATED').map((e) => [e.agentId, e.actor, e.repo, e.apps]), [['flo', 'user:pat', 'acme/widget-shop', FLEET]]);
+    assert.deepEqual(rows('GITHUB_REPO_SETUP_FINISHED').map((e) => [e.repo, e.apps]), [['acme/widget-shop', ['flo:already', 'archie:added', 'cody:added']]]);
+    const token = ['SIGN_IN_TOKEN_ISSUED', 'SIGN_IN_TOKEN_REVOKED', 'SIGN_IN_TOKEN_NOT_REVOKED'].map(rows);
+    assert.deepEqual(token.map((t) => t.length), [1, 1, 0]);
+    assert.equal(token[0]![0]!.requestId, token[1]![0]!.requestId);
+    assert.ok(token[0]![0]!.seq < rows('GITHUB_REPO_CREATED')[0]!.seq, 'recorded before it is used');
   });
 
   it('from a template, and with an app that does not get new repos by itself', async () => {
@@ -442,8 +455,14 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.deepEqual([sso.code, sso.ssoUrl], ['sso_required', 'https://github.com/orgs/acme/sso?authorization_request=abc']);
     failing('GET', '/user', { status: 500 });
     assert.equal((await go()).code, 'github_unavailable');
-    failing('POST', '/login/oauth/access_token', { status: 500 });
-    assert.equal((await go()).code, 'github_unavailable');
+    for (const status of [500, 429]) {
+      failing('POST', '/login/oauth/access_token', { status });
+      assert.equal((await go()).code, 'github_unavailable');
+    }
+    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.flo', client_secret: 'cs-of-last-year' }));
+    gh.on = () => undefined;
+    assert.equal((await go()).code, 'client_secret_refused');
+    assert.ok(logged.some((l) => l.includes('GitHub refused the client id or secret')));
     assert.equal(gh.repos.size, 0);
   });
 
@@ -453,13 +472,104 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.deepEqual(results(await go()), ['already', 'not-installed', 'refused']);
     gh.on = (c) => (c.path.startsWith('/user/installations/103/') ? 'drop' : undefined);
     const again = await go();
+    gh.on = (c) => (c.path.startsWith('/user/installations/103/') ? { status: 304 } : undefined);
+    assert.deepEqual(results(await go()), ['already', 'not-installed', 'already']);
     assert.deepEqual([again.madeEarlier, results(again), 'code' in again], [true, ['already', 'not-installed', 'refused'], false]);
+  });
+
+  /** Nothing is known of an earlier test's repos. */
+  const fresh = () => { gh.repos.clear(); rmSync(join(dir, 'github-repos'), { recursive: true, force: true }); };
+
+  /** GitHub does what the call asks, its answer is lost, and the repo does not show at once. */
+  async function lose(over: Record<string, unknown> = {}, login?: string) {
+    let made = false;
+    gh.on = (c) => {
+      if (c.method === 'POST' && /\/(orgs\/acme\/repos|repos\/acme\/tpl\/generate)$/.test(c.path)) return (made = true), 'drop';
+      return made && c.path === '/repos/acme/widget-shop' ? { status: 404 } : undefined;
+    };
+    const b = await go(over, login);
+    gh.on = () => undefined;
+    return b;
+  }
+
+  it('a create call whose answer was lost: the same person takes the repo up later', async () => {
+    for (const [over, authors] of [[{}, ['pat-example']], [{}, [null]], [{ create: { ...CREATE, template: 'acme/tpl' } }, []]] as const) {
+      fresh();
+      const lost = await lose(over);
+      assert.deepEqual([lost.code, lost.createdNow], ['github_unavailable', false]);
+      gh.repos.get('acme/widget-shop')!.authors = [...authors];
+      const b = await go(over);
+      assert.deepEqual(['code' in b, b.createdNow, b.madeEarlier, results(b)], [false, false, true, ['already', 'added', 'added']]);
+      assert.deepEqual(gh.repos.get('acme/widget-shop')!.topics, CREATE.topics);
+    }
+    assert.equal(rows('GITHUB_REPO_TAKEN_UP').length, 3);
+  });
+
+  it('it takes up nothing else: older, of another person, changed, marked, or asked for twice', async () => {
+    const shop = () => gh.repos.get('acme/widget-shop')!;
+    const cases: Array<[string, () => unknown, string?]> = [
+      ['made before the call', () => (shop().created_at = '2026-01-01T00:00:00Z')],
+      ['made by someone else', () => (shop().authors = ['sam-example'])],
+      ['has more commits', () => (shop().authors = ['pat-example', 'pat-example'])],
+      ['has another mark', () => (shop().topics = ['fleet-made-m2'])],
+      ['not its admin', () => (shop().admins = [])],
+      ['another GitHub account of the person', () => (shop().admins = ['pat-example', 'pat-too'], shop().authors = [null]), 'pat-too'],
+    ];
+    for (const [what, change, login] of cases) {
+      fresh();
+      await lose();
+      change();
+      gh.calls = [];
+      const b = await go({}, login);
+      assert.deepEqual([b.code, b.createdNow, gh.writes()], ['repo_exists', false, []], what);
+    }
+    // Two products asked for this name and neither got an answer: it could be either's.
+    fresh();
+    await lose();
+    gh.repos.clear();
+    await lose({ create: { ...CREATE, topics: ['fleet-made-m2'] } });
+    assert.equal((await go()).code, 'repo_exists');
+    // Another person of the factory with the same GitHub account.
+    fresh();
+    await lose();
+    const s = (await start({}, 'sam')).body;
+    assert.equal((await finish(gh.approve(s.authorizeUrl), s.state, 'sam')).body.code, 'repo_exists');
+  });
+
+  it('a repo that appeared while the create call failed is not taken for its result', async () => {
+    fresh();
+    gh.on = (c) => {
+      if (c.method !== 'POST' || c.path !== '/orgs/acme/repos') return undefined;
+      gh.add('acme/widget-shop', { authors: ['sam-example'], admins: ['sam-example', 'pat-example'] });
+      return { status: 502 };
+    };
+    const b = await go();
+    assert.deepEqual([b.code, b.createdNow, gh.repos.get('acme/widget-shop')!.topics, b.apps], ['github_unavailable', false, [], []]);
+    // GitHub's clear no leaves nothing to take up later.
+    fresh();
+    failing('POST', '/orgs/acme/repos', { status: 403 });
+    assert.equal((await go()).code, 'may_not_create');
+    gh.on = () => undefined;
+    gh.add('acme/widget-shop');
+    assert.equal((await go()).code, 'repo_exists');
+  });
+
+  it('a private repo the person may not see is not "missing" when the agent\'s app sees it', async () => {
+    const repo = gh.add('acme/widget-shop', { admins: [], hiddenFrom: ['pat-example'] });
+    const b = await go(existing);
+    assert.deepEqual([b.code, b.login], ['not_repo_admin', 'pat-example']);
+    assert.equal((await go()).code, 'repo_exists');
+    repo.topics = CREATE.topics;
+    assert.equal((await go()).code, 'not_repo_admin');
+    failing('POST', '/access_tokens', { status: 500 });
+    assert.equal((await go()).code, 'github_unavailable', 'not known, so not said to be missing');
+    assert.deepEqual(gh.writes(), []);
   });
 
   it('goes on after a half-done try: not marked yet, or GitHub\'s answer to the create call was lost', async () => {
     failing('PUT', '/topics', { status: 500 });
     const part = await go();
-    assert.deepEqual([part.code, part.createdNow, part.admin], ['repo_not_marked', true, true]);
+    assert.deepEqual([part.code, part.createdNow, part.admin, results(part)], ['repo_not_marked', true, true, ['already', 'added', 'added']]);
     gh.on = () => undefined;
     const b = await go();
     assert.deepEqual([b.createdNow, b.madeEarlier, results(b)], [false, true, ['already', 'already', 'already']]);
@@ -473,7 +583,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     gh.add('acme/widget-shop');
     assert.equal((await go()).code, 'repo_exists');
 
-    gh.repos.clear();
+    fresh();
     failing('POST', '/orgs/acme/repos', 'drop');
     const lost = await go();
     assert.deepEqual([lost.createdNow, 'code' in lost, gh.repos.get('acme/widget-shop')!.topics], [true, false, CREATE.topics]);
@@ -558,6 +668,17 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.equal((await finish(gh.approve((await start()).body.authorizeUrl), two.state)).body.code, 'code_refused', 'PKCE');
   });
 
+  it('an answer that says nothing about the token does not count as ended', async () => {
+    let n = 0;
+    gh.on = (c) => (c.method === 'DELETE' && n++ === 0 ? { status: 422 } : undefined);
+    await go();
+    assert.deepEqual([n, rows('SIGN_IN_TOKEN_REVOKED').length], [2, 1], 'the token still worked, so it was ended again');
+    // It is gone already: GitHub does not take it any more.
+    gh.on = (c) => (c.method === 'DELETE' ? (gh.tokens.delete(c.body.access_token), { status: 422 }) : undefined);
+    await go();
+    assert.deepEqual([rows('SIGN_IN_TOKEN_REVOKED').length, rows('SIGN_IN_TOKEN_NOT_REVOKED').length], [2, 0]);
+  });
+
   it('a token GitHub did not end is recorded, and stays redacted', async () => {
     failing('DELETE', '/token', { status: 500 });
     const s = (await start()).body;
@@ -580,5 +701,41 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const all = [...files(dir).map((f) => readFileSync(f, 'utf8')), ...logged, ...answers, ...stored.values()].join('\n');
     for (const v of gh.secrets) assert.equal(all.includes(v), false);
     assert.equal([...logged, ...answers].join('\n').includes(CLIENT_SECRET), false);
+  });
+
+  // Last: from here this factory takes no more sign-ins.
+  it('a factory that stops ends the tokens in use, records what it cannot end, and takes no more', async () => {
+    fresh();
+    const [a, b, c] = [(await start()).body, (await start({ repo: 'acme/second' })).body, (await start({ repo: 'acme/third' })).body];
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let creating = 0;
+    let stuck = '';
+    gh.on = async (x) => {
+      if (x.path === '/orgs/acme/repos') {
+        creating++;
+        if (x.body.name === 'second') stuck = x.auth.slice('Bearer '.length);
+        await held;
+      }
+      // GitHub does not answer for the second one's token.
+      if (x.method === 'DELETE' && x.body.access_token === stuck) await held;
+      return undefined;
+    };
+    const running = [finish(gh.approve(a.authorizeUrl), a.state), finish(gh.approve(b.authorizeUrl), b.state)];
+    while (creating < 2) await pause(10);
+    assert.equal(rows('SIGN_IN_TOKEN_ISSUED').length, 2, 'on record before they were used');
+    const began = Date.now();
+    await endSignIns(state, 400);
+    assert.ok(Date.now() - began < 2000);
+    assert.deepEqual([gh.tokens.size, gh.tokens.has(stuck)], [1, true]);
+    const ids = (action: string) => rows(action).map((e) => e.requestId);
+    assert.deepEqual([ids('SIGN_IN_TOKEN_REVOKED').length, ids('SIGN_IN_TOKEN_NOT_REVOKED').length], [1, 1]);
+    assert.deepEqual([...ids('SIGN_IN_TOKEN_REVOKED'), ...ids('SIGN_IN_TOKEN_NOT_REVOKED')].sort(), ids('SIGN_IN_TOKEN_ISSUED').sort());
+    const code = gh.approve(c.authorizeUrl);
+    const no = await finish(code, c.state);
+    assert.deepEqual([no.status, no.body, gh.codes.has(code)], [503, { error: 'not_ready' }, true]);
+    release();
+    await Promise.all(running);
+    assert.equal(rows('SIGN_IN_TOKEN_NOT_REVOKED').length, 1, 'one row for each');
   });
 });

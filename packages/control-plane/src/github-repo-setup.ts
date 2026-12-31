@@ -13,17 +13,21 @@
 import http from 'node:http';
 import type { Principal } from '@beercanlabs/factory-auth';
 import type { OAuthClient, UserOAuthProvider } from '@beercanlabs/factory-keymaster';
-import { payloadHash } from '@beercanlabs/factory-ledger';
 import { identify, json, readJson, requirePrivilege, type FactoryState } from './app.js';
-import { isAddonPage, signedInThrough } from './addons.js';
+import { addonPage, signedInThrough } from './addons.js';
 import { readSecretCached } from './app-setup-providers.js';
-import { getConnections, readSignIn, startSignIn, withSignIn } from './connections.js';
-import { GITHUB_CALL_TIMEOUT_MS, appJwt, chosenOrgs, thrownCause } from './github-app-install.js';
+import { getConnections, readSignIn, startSignIn, takesSignIns, withSignIn } from './connections.js';
+import { GITHUB_CALL_TIMEOUT_MS, appJwt, chosenOrgs, mintInstallationToken, thrownCause } from './github-app-install.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { OWNER, ownerApp } from './github-app-owners.js';
+import { RepoRecord } from './github-repo-record.js';
 
 /** The approved system that describes this sign-in. */
 export const GITHUB_SIGN_IN = 'github-sign-in';
+/** The one page of the add-on GitHub sends the person back to. */
+const RETURN_PAGE = 'ui/setup/github-repo/callback';
+/** The token endpoint's words for a client id or secret it does not know. */
+const CLIENT_REFUSED = new Set(['incorrect_client_credentials', 'invalid_client', 'unauthorized_client', 'http_401', 'http_404']);
 /** GitHub takes longer to create a repo than to answer anything else. */
 const CREATE_TIMEOUT_MS = 20_000;
 /** Repos a finish is working on now. One process writes for the factory at a time (LG1), so memory is enough. */
@@ -37,7 +41,7 @@ type Create = { visibility: 'private' | 'internal' | 'public'; description: stri
 type Ask = { repo: string; create?: Create; apps: string[] };
 type AppResult = { agentId: string; result: 'added' | 'already' | 'not-installed' | 'refused' };
 type Outcome = { repo: string; login?: string; createdNow: boolean; madeEarlier: boolean; admin: boolean; apps: AppResult[]; code?: string; ssoUrl?: string };
-type Repo = { id: number; topics?: string[]; permissions?: { admin?: boolean } };
+type Repo = { id: number; created_at?: string; topics?: string[]; permissions?: { admin?: boolean } };
 
 /** Why GitHub's side stopped: a code of the contract, never GitHub's text. */
 class Refusal extends Error {
@@ -105,67 +109,120 @@ async function missingFor(state: FactoryState, client: OAuthClient | undefined, 
 
 // ---- the work, as the person --------------------------------------------------------------------
 
-/** How a repo this step created is known again when its topics could not be set: a hash in the ledger, no more. */
-const createdHash = (id: number, create: Create) => payloadHash({ repo: id, topics: [...create.topics].sort() });
 const isAdmin = (r: Repo) => r.permissions?.admin === true;
 
-async function setUp(state: FactoryState, token: string, ask: Ask, agentId: string, actor: string): Promise<Outcome> {
-  const out: Outcome = { repo: ask.repo, createdNow: false, madeEarlier: false, admin: false, apps: [] };
-  const call = (method: string, path: string, body?: unknown, timeoutMs?: number) => asPerson(state, token, method, path, body, timeoutMs);
-  const { create } = ask;
+/** One request being carried out. `out` is what is answered, also when it stops half way. */
+type Work = { state: FactoryState; token: string; ask: Ask; agentId: string; actor: string; out: Outcome };
+const as = (w: Work, method: string, path: string, body?: unknown, timeoutMs?: number) => asPerson(w.state, w.token, method, path, body, timeoutMs);
+const row = (w: Omit<Work, 'token' | 'out'>, action: string, more: object = {}) =>
+  void w.state.ledger.append({ timestamp: new Date().toISOString(), agentId: w.agentId, type: 'action', action, actor: w.actor, provider: GITHUB_SIGN_IN, repo: w.ask.repo, apps: w.ask.apps, ...more });
+
+async function setUp(w: Work): Promise<void> {
+  const { state, ask, out } = w;
   try {
-    const login = (await call('GET', '/user')).body?.login;
+    const login = (await as(w, 'GET', '/user')).body?.login;
     if (typeof login === 'string') out.login = login;
-
-    const seen = await call('GET', `/repos/${ask.repo}`);
-    let repo: Repo | undefined = seen.status === 200 ? seen.body : undefined;
-    if (!repo && !create) throw new Refusal('repo_missing');
-    if (repo && create) {
-      const ours = create.topics.every((t) => repo!.topics?.includes(t)) || createdBefore(state, createdHash(repo.id, create));
-      if (!ours) throw new Refusal('repo_exists');
-      out.madeEarlier = true;
-    }
-    if (repo && !isAdmin(repo)) throw new Refusal('not_repo_admin');
-    if (!repo) {
-      repo = await createRepo(call, ask.repo, create!).catch(async (err) => {
-        // GitHub may have created it and its answer was lost. It was not there a moment ago, so then it is this one.
-        const now = err instanceof Refusal && err.code === 'github_unavailable' ? await call('GET', `/repos/${ask.repo}`).catch(() => undefined) : undefined;
-        if (now?.status === 200 && isAdmin(now.body)) return now.body as Repo;
-        throw err;
-      });
-      out.createdNow = true;
-      state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_REPO_CREATED', actor, payloadSha256: createdHash(repo.id, create!) });
-    }
+    const repo = await findOrCreate(w);
     out.admin = isAdmin(repo);
-
     // One after the other: GitHub asks for that on calls that change something.
-    const apps: AppResult[] = [];
-    for (const app of ask.apps) apps.push({ agentId: app, result: await addApp(state, token, app, ask.repo, repo.id) });
+    for (const app of ask.apps) out.apps.push({ agentId: app, result: await addApp(state, w.token, app, ask.repo, repo.id) });
     // After the apps, because the person's token reaches the repo only through this agent's own app.
-    const topics = [...new Set([...(repo.topics ?? []), ...(create?.topics ?? [])])];
-    if (create && topics.length > (repo.topics ?? []).length) {
-      const set = await call('PUT', `/repos/${ask.repo}/topics`, { names: topics }).catch(() => undefined);
+    const topics = [...new Set([...(repo.topics ?? []), ...(ask.create?.topics ?? [])])];
+    if (topics.length > (repo.topics ?? []).length) {
+      const set = await as(w, 'PUT', `/repos/${ask.repo}/topics`, { names: topics }).catch(() => undefined);
       if (set?.status !== 200) throw new Refusal('repo_not_marked');
     }
-    return { ...out, apps };
   } catch (err) {
     if (!(err instanceof Refusal)) throw err;
-    return { ...out, code: err.code, ...(err.ssoUrl ? { ssoUrl: err.ssoUrl } : {}) };
+    out.code = err.code;
+    if (err.ssoUrl) out.ssoUrl = err.ssoUrl;
   }
 }
 
-function createdBefore(state: FactoryState, hash: string): boolean {
-  for (const row of state.ledger.replay({ actions: ['GITHUB_REPO_CREATED'] })) if (row.payloadSha256 === hash) return true;
-  return false;
+async function findOrCreate(w: Work): Promise<Repo> {
+  const { state, ask, actor, out } = w;
+  const { create } = ask;
+  const record = create && new RepoRecord(state, ask.repo, create.topics);
+  const ours = (r: Repo) => Boolean(create?.topics.every((t) => r.topics?.includes(t)) || record?.is(r.id));
+
+  const seen = await as(w, 'GET', `/repos/${ask.repo}`);
+  if (seen.status === 200) {
+    const repo = seen.body as Repo;
+    if (create) {
+      if (!ours(repo)) {
+        if (!(await wasLost(w, record!, repo))) throw new Refusal('repo_exists');
+        record!.created(repo.id);
+        row(w, 'GITHUB_REPO_TAKEN_UP');
+      }
+      out.madeEarlier = true;
+    }
+    if (!isAdmin(repo)) throw new Refusal('not_repo_admin');
+    return repo;
+  }
+  // GitHub says "not found" for a private repo the person may not see. The agent's app may see it.
+  const hidden = await asAgent(w);
+  if (hidden) throw new Refusal(!create || ours(hidden) ? 'not_repo_admin' : 'repo_exists');
+  if (!create) throw new Refusal('repo_missing');
+
+  const attempt = { actor, login: out.login ?? '', at: Date.parse(seen.headers.get('date') ?? '') || Date.now() };
+  record!.asking(attempt);
+  let repo: Repo;
+  try {
+    repo = await createRepo(w, create);
+    out.createdNow = true;
+  } catch (err) {
+    if (!(err instanceof Refusal)) throw err;
+    if (err.code !== 'github_unavailable') {
+      record!.refused(attempt);
+      throw err;
+    }
+    // GitHub may have created it all the same. If it does not show yet, a later try by this person finds it.
+    const now = await as(w, 'GET', `/repos/${ask.repo}`).catch(() => undefined);
+    if (now?.status !== 200 || !(await wasLost(w, record!, now.body).catch(() => false))) throw err;
+    repo = now.body;
+    out.createdNow = Date.parse(repo.created_at!) >= attempt.at;
+    out.madeEarlier = !out.createdNow;
+  }
+  record!.created(repo.id);
+  row(w, out.createdNow ? 'GITHUB_REPO_CREATED' : 'GITHUB_REPO_TAKEN_UP');
+  return repo;
 }
 
-async function createRepo(call: (method: string, path: string, body?: unknown, timeoutMs?: number) => Promise<Answer>, full: string, c: Create): Promise<Repo> {
-  const [org, name] = full.split('/') as [string, string];
+/**
+ * Whether this unmarked repo is the one a lost answer was about: made after this person's create call, still as GitHub
+ * makes it, with this person as its admin and, where GitHub names one, as the author of its only commit.
+ */
+async function wasLost(w: Work, record: RepoRecord, repo: Repo): Promise<boolean> {
+  const { login } = w.out;
+  if (!login || !isAdmin(repo) || repo.topics?.length !== 0 || !record.mayBeLost(repo.id, Date.parse(repo.created_at ?? ''), w.actor, login)) return false;
+  const commits = await as(w, 'GET', `/repos/${w.ask.repo}/commits?per_page=2`);
+  if (commits.status === 409) return true; // It has none yet.
+  if (commits.status !== 200 || !Array.isArray(commits.body) || commits.body.length > 1) return false;
+  const author = commits.body[0]?.author?.login;
+  return !author || author === login;
+}
+
+/** The repo as the agent's own app sees it. Undefined when the app is not on it. */
+async function asAgent(w: Work): Promise<Repo | undefined> {
+  const minted = await mintInstallationToken(w.state, w.agentId, w.ask.repo.split('/')[0]!);
+  if (!minted.ok) {
+    if (minted.status >= 500) throw new Refusal('github_unavailable');
+    return undefined;
+  }
+  const r = await github(w.state, 'GET', `/repos/${w.ask.repo}`, `Bearer ${minted.token}`);
+  if (r.status === 200) return r.body;
+  if (r.status !== 404 && r.status !== 301) throw new Refusal('github_unavailable');
+  return undefined;
+}
+
+async function createRepo(w: Work, c: Create): Promise<Repo> {
+  const [org, name] = w.ask.repo.split('/') as [string, string];
   const same = { name, description: c.description, private: c.visibility !== 'public' };
   const r = c.template
-    ? await call('POST', `/repos/${c.template}/generate`, { ...same, owner: org }, CREATE_TIMEOUT_MS)
-    : await call('POST', `/orgs/${org}/repos`, { ...same, visibility: c.visibility, auto_init: true }, CREATE_TIMEOUT_MS);
+    ? await as(w, 'POST', `/repos/${c.template}/generate`, { ...same, owner: org }, CREATE_TIMEOUT_MS)
+    : await as(w, 'POST', `/orgs/${org}/repos`, { ...same, visibility: c.visibility, auto_init: true }, CREATE_TIMEOUT_MS);
   if (r.status === 201 && typeof r.body?.id === 'number') return r.body;
+  if (r.status < 400) throw new Refusal('github_unavailable');
   if (r.status === 422 && /already exists/i.test(JSON.stringify(r.body ?? ''))) throw new Refusal('repo_exists');
   throw new Refusal(c.template && r.status !== 403 ? 'template_failed' : 'may_not_create');
 }
@@ -178,6 +235,7 @@ async function addApp(state: FactoryState, token: string, agentId: string, repo:
     if ((await github(state, 'GET', `/repos/${repo}/installation`, app.auth)).status === 200) return 'already';
     const r = await asPerson(state, token, 'PUT', `/user/installations/${app.installation.id}/repositories/${repoId}`);
     if (r.status === 204) return 'added';
+    if (r.status === 304) return 'already';
     console.warn(`[github-repo-setup] GitHub answered ${r.status} when the GitHub App of ${agentId} was added to a repo`);
   } catch (err) {
     console.warn(`[github-repo-setup] the GitHub App of ${agentId} was not added to a repo (${err instanceof Refusal ? err.code : thrownCause(err)})`);
@@ -185,10 +243,12 @@ async function addApp(state: FactoryState, token: string, agentId: string, repo:
   return 'refused';
 }
 
-/** Ends the person's token. 404 and 422: GitHub knows no such token any more. */
+/** Ends the person's token. Any answer but 204 counts only when GitHub no longer takes the token. */
 async function revoke(state: FactoryState, client: OAuthClient, token: string): Promise<boolean> {
   const basic = `Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString('base64')}`;
-  const end = () => github(state, 'DELETE', `/applications/${encodeURIComponent(client.client_id)}/token`, basic, { access_token: token }).then((r) => [204, 404, 422].includes(r.status), () => false);
+  const status = (...call: [string, string, string, unknown?]) => github(state, ...call).then((r) => r.status, () => 0);
+  const end = async () =>
+    (await status('DELETE', `/applications/${encodeURIComponent(client.client_id)}/token`, basic, { access_token: token })) === 204 || (await status('GET', '/user', `Bearer ${token}`)) === 401;
   return (await end()) || end();
 }
 
@@ -205,7 +265,6 @@ function parseAsk(state: FactoryState, agents: string[], b: Record<string, unkno
   if (visibility !== 'private' && visibility !== 'internal' && visibility !== 'public') return 'create.visibility is private, internal or public';
   if (typeof description !== 'string' || description.length > 350) return 'create.description is at most 350 characters';
   if (template !== null && (typeof template !== 'string' || !REPO.test(template))) return 'create.template is <owner>/<name>, or null';
-  if (template !== null && visibility === 'internal') return 'GitHub creates a repo from a template only as private or public';
   if (!Array.isArray(topics) || !topics.length || topics.length > 20 || !topics.every((t) => typeof t === 'string' && TOPIC.test(t))) return 'create.topics is 1 to 20 topics that tell this repo from any other';
   return { repo: b.repo, apps, create: { visibility, description: description.replace(/[\u0000-\u001f\u007f]+/g, ' '), template, topics: [...new Set(topics as string[])] } };
 }
@@ -249,11 +308,12 @@ export async function handleGitHubRepoSetup(state: FactoryState, req: http.Incom
     const body = await readJson(req).catch((): Record<string, unknown> => ({}));
     const ask = parseAsk(state, def.forAddon.agents, body);
     if (typeof ask === 'string') return no(400, 'bad_input', { message: ask });
-    if (!isAddonPage(state, def.forAddon.name, body.redirectUri)) return no(400, 'bad_input', { message: 'redirectUri is a page of this add-on' });
+    if (ask.create?.template && ask.create.visibility === 'internal') return no(400, 'bad_input', { reason: 'template_internal', message: 'GitHub makes a repo from a template only as private or public' });
+    if (typeof body.redirectUri !== 'string' || body.redirectUri !== addonPage(state, def.forAddon.name, RETURN_PAGE)) return no(400, 'bad_input', { message: `redirectUri is ${RETURN_PAGE} of this add-on` });
     const missing = await missingFor(state, client, agentId, ask.repo.split('/')[0]!);
     const started = client && !missing.length ? startSignIn(state, def, client, { agentId, actor: principal.actor }, { redirectUri: body.redirectUri, request: ask }) : undefined;
     if (!started) return no(503, 'not_ready', { missing });
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_REPO_SETUP_STARTED', actor: principal.actor, provider: GITHUB_SIGN_IN });
+    row({ state, ask, agentId, actor: principal.actor }, 'GITHUB_REPO_SETUP_STARTED');
     return json(res, 200, started), true;
   } catch (err) {
     if (err instanceof Refusal) return no(503, err.code);
@@ -277,14 +337,21 @@ async function finish(state: FactoryState, req: http.IncomingMessage, res: http.
   const ask = signIn.signIn.request as Ask;
   // An admin may have changed the add-on's agents since the start.
   if (![agentId, ...ask.apps].every((a) => def.forAddon.agents.includes(a))) return forbidden();
+  if (!takesSignIns(state)) return no(503, 'not_ready');
   const repo = ask.repo.toLowerCase();
   if (working.has(repo)) return no(409, 'busy');
   working.add(repo);
-  const done = await withSignIn(state, signIn, body.code, (token) => setUp(state, token, ask, agentId, actor), (client, token) => revoke(state, client, token)).finally(() => working.delete(repo));
-  if (!done.ok && done.error === 'state_used') return no(400, 'state_invalid');
-  const unanswered = !done.ok && (done.error === 'token_endpoint_unreachable' || /^http_5/.test(done.error));
-  const out: Outcome = done.ok ? done.value : { repo: ask.repo, createdNow: false, madeEarlier: false, admin: false, apps: [], code: unanswered ? 'github_unavailable' : 'code_refused' };
-  state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: out.code ? 'GITHUB_REPO_SETUP_REFUSED' : 'GITHUB_REPO_SETUP_FINISHED', actor, provider: GITHUB_SIGN_IN, ...(out.code ? { reason: out.code } : {}) });
+  const out: Outcome = { repo: ask.repo, createdNow: false, madeEarlier: false, admin: false, apps: [] };
+  const work = { state, ask, agentId, actor };
+  const done = await withSignIn(state, signIn, body.code, (token) => setUp({ ...work, token, out }), (client, token) => revoke(state, client, token)).finally(() => working.delete(repo));
+  if (!done.ok) {
+    if (done.error === 'state_used') return no(400, 'state_invalid');
+    if (CLIENT_REFUSED.has(done.error)) {
+      out.code = 'client_secret_refused';
+      console.error(`[github-repo-setup] GitHub refused the client id or secret stored for ${GITHUB_SIGN_IN}: an admin stores the current ones of the app of ${agentId}`);
+    } else out.code = done.error === 'stopping' || done.error === 'token_endpoint_unreachable' || /^http_(5|429)/.test(done.error) ? 'github_unavailable' : 'code_refused';
+  }
+  row(work, out.code ? 'GITHUB_REPO_SETUP_REFUSED' : 'GITHUB_REPO_SETUP_FINISHED', { ...(out.code ? { reason: out.code } : {}), ...(out.apps.length ? { apps: out.apps.map((a) => `${a.agentId}:${a.result}`) } : {}) });
   json(res, 200, out);
   return true;
 }

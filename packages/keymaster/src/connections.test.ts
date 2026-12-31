@@ -239,6 +239,9 @@ describe('Keymaster connections (§6.11)', () => {
     assert.equal(secretValues.has('one-request-access'), true);
     km.forget('one-request-access');
     assert.equal(secretValues.has('one-request-access'), false);
+    const refused = fakeTokenEndpoint(() => ({ status: 200, body: { error: 'incorrect_client_credentials' } }));
+    const other = new ConnectionKeymaster({ providers: [mem.provider], fetch: refused.fn, getProvider: () => def });
+    assert.deepEqual(await other.exchangeCode('person-sign-in', { code: 'c', redirectUri: 'x' }), { ok: false, error: 'incorrect_client_credentials' }, 'GitHub refuses with status 200');
   });
 
   it('K4 LinkedIn: a grant without a refresh token is the access token, says when it ends, and ends then', async () => {

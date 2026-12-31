@@ -471,7 +471,8 @@ export class ConnectionKeymaster {
     // A provider without refresh tokens grants the access token alone, and a sign-in for one request needs no other.
     // Every other provider must send one.
     const accessOnly = def.refresh === false || Boolean(def.forAddon);
-    if (accessOnly ? !accessToken : !refreshToken) return { ok: false, error: accessOnly ? 'no_access_token' : 'no_refresh_token' };
+    // GitHub answers a refusal with status 200 and an error in the body.
+    if (accessOnly ? !accessToken : !refreshToken) return { ok: false, error: typeof body.error === 'string' ? body.error : accessOnly ? 'no_access_token' : 'no_refresh_token' };
     this.remember(refreshToken, accessToken);
     const expiresAt = accessToken ? new Date(this.now() + (typeof body.expires_in === 'number' ? body.expires_in : 3600) * 1000).toISOString() : undefined;
     // Google separates granted scopes with spaces, LinkedIn with commas.

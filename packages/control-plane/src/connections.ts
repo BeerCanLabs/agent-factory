@@ -185,6 +185,21 @@ export function readSignIn(state: FactoryState, provider: string, signed: unknow
   return parsed?.signIn && parsed.provider === provider ? (parsed as SignIn) : undefined;
 }
 
+/** One sign-in that is being used. `end` revokes the token and records it, once. */
+type InUse = { signIn: SignIn; over: Promise<void>; end?: () => Promise<void>; recorded?: boolean };
+const inUse = new WeakMap<FactoryState, Set<InUse>>();
+const stopping = new WeakSet<FactoryState>();
+
+/** False once this process is ending or handing over (LG1). */
+export const takesSignIns = (state: FactoryState): boolean => !stopping.has(state);
+
+/** The rows of one sign-in carry its id: SIGN_IN_TOKEN_ISSUED is closed by _REVOKED or _NOT_REVOKED. */
+function tokenRow(state: FactoryState, it: InUse, what: 'ISSUED' | 'REVOKED' | 'NOT_REVOKED'): void {
+  const { agentId, actor, provider, nonce } = it.signIn;
+  if (what !== 'ISSUED') it.recorded = true;
+  state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: `SIGN_IN_TOKEN_${what}`, actor, provider, requestId: nonce });
+}
+
 /**
  * Exchanges the code, once, and lends the token to `use`. Whatever happens there, `revoke` ends the token at the
  * provider and the factory forgets it. A token that could not be ended stays in the redaction set until a restart.
@@ -197,17 +212,55 @@ export async function withSignIn<T>(
   revoke: (client: OAuthClient, token: string) => Promise<boolean>,
 ): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
   const key = stateKey(state);
+  if (stopping.has(state)) return { ok: false, error: 'stopping' };
   if (!key || !redeem(signIn.nonce, signIn.exp)) return { ok: false, error: 'state_used' };
-  const km = getConnections(state);
-  const out = await km.exchangeCode(signIn.provider, { code, redirectUri: signIn.signIn.redirectUri, codeVerifier: verifierOf(key, signIn.nonce) });
-  if (!out.ok) return out;
-  const token = out.accessToken!;
+  let over!: () => void;
+  const it: InUse = { signIn, over: new Promise((r) => (over = r)) };
+  const all = inUse.get(state) ?? new Set<InUse>();
+  inUse.set(state, all.add(it));
   try {
-    return { ok: true, value: await use(token) };
+    const km = getConnections(state);
+    const out = await km.exchangeCode(signIn.provider, { code, redirectUri: signIn.signIn.redirectUri, codeVerifier: verifierOf(key, signIn.nonce) });
+    if (!out.ok) return out;
+    const token = out.accessToken!;
+    let ended: Promise<void> | undefined;
+    it.end = () =>
+      (ended ??= (async () => {
+        const client = await km.oauthClient(out.clientRef).catch(() => undefined);
+        const gone = Boolean(client && (await revoke(client, token).catch(() => false)));
+        if (gone) km.forget(token, out.refreshToken);
+        if (!it.recorded) tokenRow(state, it, gone ? 'REVOKED' : 'NOT_REVOKED');
+      })());
+    try {
+      tokenRow(state, it, 'ISSUED');
+      return stopping.has(state) ? { ok: false, error: 'stopping' } : { ok: true, value: await use(token) };
+    } finally {
+      await it.end();
+    }
   } finally {
-    const client = await km.oauthClient(out.clientRef).catch(() => undefined);
-    if (client && (await revoke(client, token).catch(() => false))) km.forget(token, out.refreshToken);
-    else state.ledger.append({ timestamp: new Date().toISOString(), agentId: signIn.agentId, type: 'action', action: 'SIGN_IN_TOKEN_NOT_REVOKED', actor: signIn.actor, provider: signIn.provider });
+    all.delete(it);
+    over();
+  }
+}
+
+/**
+ * Before this process ends or stops being the writer: takes no more sign-ins, ends the tokens in use, and records each one
+ * it could not end within `ms`. Work that is cut short this way can be done again.
+ */
+export async function endSignIns(state: FactoryState, ms: number): Promise<void> {
+  stopping.add(state);
+  const open = [...(inUse.get(state) ?? [])];
+  let timer: NodeJS.Timeout | undefined;
+  // One whose code is still being exchanged ends itself as soon as it has a token.
+  await Promise.race([Promise.allSettled(open.map((it) => (it.end ? it.end() : it.over))), new Promise((r) => (timer = setTimeout(r, ms)))]);
+  clearTimeout(timer);
+  for (const it of open) {
+    if (it.recorded || !inUse.get(state)!.has(it)) continue;
+    try {
+      tokenRow(state, it, 'NOT_REVOKED');
+    } catch (err) {
+      console.error(`[connections] a sign-in token at ${it.signIn.provider} was not revoked, and that could not be recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 }
 

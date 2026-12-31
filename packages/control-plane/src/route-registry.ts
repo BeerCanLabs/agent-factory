@@ -1233,7 +1233,7 @@ const GitHubRepoSetupStartBodySchema: JsonSchemaObject = jsonSchema.object({
     topics: jsonSchema.array(jsonSchema.string(), { description: '1 to 20 topics. A repo that is there already and has them all counts as made by an earlier try' }),
   }, { required: ['visibility', 'topics'], description: 'The repo to create. Left out when the repo is there already' }),
   apps: jsonSchema.array(jsonSchema.string(), { description: 'The agents whose GitHub Apps are added: only agents the system github-sign-in lists for the add-on' }),
-  redirectUri: jsonSchema.string({ description: 'The page of the add-on GitHub sends the person back to' }),
+  redirectUri: jsonSchema.string({ description: 'The page of the add-on GitHub sends the person back to: /<add-on>/ui/setup/github-repo/callback' }),
 }, { required: ['repo', 'apps', 'redirectUri'] });
 
 const GitHubRepoSetupStartResponseSchema: JsonSchemaObject = jsonSchema.object({

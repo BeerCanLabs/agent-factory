@@ -1,10 +1,10 @@
 // DESIGN_AUTHORITY.md §6.10 LG1: a control-plane update where the platform starts the new instance before it stops the
 // old one. Two processes at a time, a shared state directory that is also a bucket (as a mount is), and a ledger each.
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,11 +13,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
-import { ApprovalStore } from '@beercanlabs/factory-bouncer';
+import { ApiKeyStore, ApprovalStore, docBackendFromUri, GrantStore, PrincipalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { fenceStateFiles, FileLedger } from '@beercanlabs/factory-ledger';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { createFactoryServer, type FactoryState } from './app.js';
+import { githubAppSecretNames } from './github-app-names.js';
+import { McpOAuthStore } from './mcp-oauth.js';
 
 const ENTRY = fileURLToPath(new URL('./index.ts', import.meta.url));
 const AGENTS = fileURLToPath(new URL('../test-fixtures/agents', import.meta.url));
@@ -91,7 +93,7 @@ type Instance = { child: ChildProcess; port: number; token: string; dir: string;
 type Answer = { status: number; body: any };
 
 /** A factory whose instances are started one after another, and a client that goes to the newest one that serves. */
-async function factory(ttlMs = TTL_MS) {
+async function factory(ttlMs = TTL_MS, more: { env?: NodeJS.ProcessEnv; preload?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'handover-'));
   const data = join(root, 'data');
   mkdirSync(data);
@@ -103,7 +105,7 @@ async function factory(ttlMs = TTL_MS) {
     mkdirSync(dir);
     const [port, token] = [await freePort(), randomUUID()];
     const uri = (name: string) => `gcs://state/auth/${name}`;
-    const child = spawn(process.execPath, ['--import', 'tsx', ENTRY], {
+    const child = spawn(process.execPath, ['--import', 'tsx', ...(more.preload ? ['--import', more.preload] : []), ENTRY], {
       cwd: join(ENTRY, '..', '..'),
       env: {
         PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', PORT: String(port), FACTORY_TOKEN: TOKEN, FACTORY_SPAWN_WORKERS: '0', AGENTS_ROOT: AGENTS,
@@ -111,7 +113,7 @@ async function factory(ttlMs = TTL_MS) {
         GCS_API_ENDPOINT: store.url, GOOGLE_OAUTH_ACCESS_TOKEN: token, K_REVISION: release, FACTORY_LEDGER_LEASE_TTL_MS: String(ttlMs), FACTORY_LEDGER_CHECKPOINT_SECONDS: '10',
         FACTORY_LEDGER_WORM_URI: 'gcs://worm/ledger', FACTORY_LEDGER_LEASE_URI: 'gcs://state/lease/ledger.json', FACTORY_DATA_STORE_URI: 'gcs://state', FACTORY_RUNS_STORE_URI: 'gcs://state/runs',
         FACTORY_CONFIG_STORE_URI: 'gcs://config/configs', FACTORY_PRINCIPALS_STORE_URI: uri('principals'), FACTORY_GRANTS_STORE_URI: uri('grants'), FACTORY_KEYS_STORE_URI: uri('keys'),
-        FACTORY_SESSIONS_STORE_URI: uri('sessions'), FACTORY_REVOCATION_STORE_URI: uri('revocations'), FACTORY_MCP_OAUTH_STORE_URI: uri('mcp-oauth'),
+        FACTORY_SESSIONS_STORE_URI: uri('sessions'), FACTORY_REVOCATION_STORE_URI: uri('revocations'), FACTORY_MCP_OAUTH_STORE_URI: uri('mcp-oauth'), ...more.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -283,6 +285,94 @@ describe('LG1 the next control plane loads while the old one serves', () => {
       await f.close();
     }
   });
+});
+
+describe('GAP-572 a person\'s token at GitHub does not outlive the control plane that uses it', () => {
+  /** GitHub, as far as this goes: it answers the create call only once the token was revoked. */
+  async function github() {
+    const revoked: string[] = [];
+    let creating = 0;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks).toString();
+      const path = req.url!.split('?')[0]!;
+      const reply = (status: number, b?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(b === undefined ? undefined : JSON.stringify(b));
+      if (path === '/login/oauth/access_token') return reply(200, { access_token: 'ghu_of_the_person' });
+      if (path === '/orgs/acme/installation') return reply(200, { id: 1, client_id: 'Iv1.flo', permissions: { administration: 'write', installation_repositories: 'write' } });
+      if (path === '/app/installations/1/access_tokens') return reply(201, { token: 'ghs_of_the_app', expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+      if (path === '/user') return reply(200, { login: 'pat-example' });
+      if (path === '/applications/Iv1.flo/token') return revoked.push(JSON.parse(body).access_token), release(), reply(204);
+      if (path === '/orgs/acme/repos') return creating++, await held, reply(502);
+      reply(404, { message: 'Not Found' });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    return { url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`, revoked, creating: () => creating, close: () => (server.closeAllConnections(), server.close()) };
+  }
+
+  for (const how of ['is replaced', 'is stopped'] as const) {
+    it(`when it ${how}`, { timeout: 150_000 }, async () => {
+      const gh = await github();
+      const names = githubAppSecretNames('echo-agent');
+      const pem = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
+      const f = await factory(TTL_MS, {
+        preload: `data:text/javascript,${encodeURIComponent(`const real = fetch; globalThis.fetch = (u, i) => real(String(u).replace(/^https:\\/\\/(api\\.)?github\\.com/, '${gh.url}'), i);`)}`,
+        env: {
+          FACTORY_PRINCIPALS_STORE_URI: '', FACTORY_GRANTS_STORE_URI: '', FACTORY_KEYS_STORE_URI: '', FACTORY_MCP_OAUTH_STORE_URI: '', FACTORY_CONSOLE_BASE_URL: 'https://factory.example', FACTORY_PUBLIC_BASE_URL: 'https://factory.example',
+          FACTORY_CALLBACK_SIGNING_KEY: randomUUID() + randomUUID(), [names.id]: '1', [names.privateKey]: pem, 'shared/github-sign-in/oauth-client': JSON.stringify({ client_id: 'Iv1.flo', client_secret: randomUUID() }),
+          FACTORY_SYSTEMS_IMPORT: JSON.stringify([{
+            id: 'github-sign-in', name: 'GitHub sign-in of a person', kind: 'http', upstream: 'https://github.com',
+            oauth: { kind: 'oauth-user', authUrl: 'https://github.com/login/oauth/authorize', tokenUrl: 'https://github.com/login/oauth/access_token', forAddon: { name: 'fleet', agents: ['echo-agent'] } },
+          }]),
+        },
+      });
+      try {
+        const auth = <T>(name: string) => docBackendFromUri<T>(undefined, join(f.data, 'auth', name));
+        const principals = await PrincipalStore.open(auth('principals'));
+        await principals.create({ id: 'user:pat', displayName: 'Pat', emails: ['pat@example.com'], by: 'user:admin' });
+        await (await GrantStore.open(auth('grants'), { principals })).grant({ subject: 'user:pat', scope: { kind: 'fleet' }, role: 'operator', by: 'user:admin', granterIsAdmin: true });
+        await (await McpOAuthStore.open(auth('mcp-oauth'))).upsertAdminClient({ clientId: 'addon-fleet', clientName: 'Fleet', redirectUris: ['https://factory.example/fleet/auth/callback'], firstParty: true });
+        const { plaintext } = await (await ApiKeyStore.open(auth('keys'))).create({ owner: 'user:pat', deviceFamily: 'portal', by: 'user:admin', oauthClientId: 'addon-fleet' });
+        for (const [dir, file, content] of [
+          ['registry/github-apps', 'echo-agent', { orgs: ['acme'] }],
+          ['addons', 'fleet', { name: 'fleet', path: '/fleet', image: `registry.example/fleet@sha256:${'0'.repeat(64)}`, port: 8080, healthPath: '/healthz', settings: {}, egress: { routes: [] } }],
+        ] as const) {
+          mkdirSync(join(f.data, dir), { recursive: true });
+          writeFileSync(join(f.data, dir, `${file}.json`), JSON.stringify(content));
+        }
+        const a = await f.start();
+        await until(a.up, a.log);
+        const post = async (path: string, body: unknown) => {
+          const res = await fetch(`http://127.0.0.1:${a.port}/api/v1/keymaster/${path}`, { method: 'POST', headers: { authorization: `Bearer ${plaintext}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+          return { status: res.status, body: (await res.json()) as any };
+        };
+        const begun = await post('agents/echo-agent/github-app/repo-setup/start', {
+          repo: 'acme/widget-shop', create: { visibility: 'private', topics: ['made-m1'] }, apps: ['echo-agent'], redirectUri: 'https://factory.example/fleet/ui/setup/github-repo/callback',
+        });
+        assert.equal(begun.status, 200, JSON.stringify(begun.body));
+        void post('github-app/repo-setup/finish', { code: 'code1', state: begun.body.state }).catch(() => undefined);
+        await until(() => gh.creating() === 1, a.log);
+        assert.deepEqual(gh.revoked, []);
+        if (how === 'is replaced') {
+          const b = await f.start();
+          await until(b.up, b.log);
+        } else {
+          a.child.kill('SIGTERM');
+          await a.exited;
+        }
+        assert.deepEqual(gh.revoked, ['ghu_of_the_person'], a.log());
+        const rows = readFileSync(join(a.dir, 'ledger.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => String(r.action).startsWith('SIGN_IN_TOKEN_'));
+        assert.deepEqual(rows.map((r) => r.action), ['SIGN_IN_TOKEN_ISSUED', 'SIGN_IN_TOKEN_REVOKED']);
+        const [kept] = readdirSync(join(f.data, 'github-repos')).filter((n) => n.endsWith('.json'));
+        assert.equal(JSON.parse(readFileSync(join(f.data, 'github-repos', kept!), 'utf8')).asked[0].attempts[0].login, 'pat-example', 'the next try knows of the create call');
+      } finally {
+        await f.close();
+        gh.close();
+      }
+    });
+  }
 });
 
 describe('LG1 a control plane that is no longer the writer', () => {
