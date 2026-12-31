@@ -211,6 +211,33 @@ describe('AI model providers and catalog capabilities', { concurrency: false }, 
     assert.equal(state.policies.get('ada').currentModel, 'gemini-3.1-pro-preview');
   });
 
+  it('AS7 a removal that fails takes back its own policy changes and nothing another made meanwhile', async () => {
+    const [before, bo] = [state.policies.get('ada'), state.policies.get('bo')];
+    const retire = state.modelStore!.retire;
+    const edit = { remove: ['gemini-3.1-pro-preview'], replacements: { ada: 'claude-haiku-5-5' }, newDefault: 'claude-haiku-5-5' };
+    try {
+      for (const [method, path] of [['POST', '/api/v1/models/providers/vendor:gemini/models'], ['DELETE', '/api/v1/models/providers/vendor:gemini']]) {
+        state.policies.set('ada', before);
+        state.policies.set('bo', bo);
+        let models: string[] | undefined;
+        state.modelStore!.retire = () => {
+          models = state.policies.get('ada').models;
+          for (const id of ['ada', 'bo']) state.policies.set(id, { ...state.policies.get(id), teams: ['fleet-shop'], ciJobs: [{ repository: 'acme/shop', workflow: 'test.yml', ref: 'main' }] });
+          throw new Error('disk full');
+        };
+        assert.equal((await call(port, path, method, ADMIN, edit)).status, 400);
+        assert.deepEqual(models, ['claude-haiku-5-5'], 'it had changed ada');
+        const added = { teams: ['fleet-shop'], ciJobs: [{ repository: 'acme/shop', workflow: 'test.yml', ref: 'main' }] };
+        assert.deepEqual(state.policies.get('ada'), { ...before, ...added }, method);
+        assert.deepEqual(state.policies.get('bo'), { ...bo, ...added }, method);
+      }
+    } finally {
+      state.modelStore!.retire = retire;
+      state.policies.set('ada', before);
+      state.policies.set('bo', bo);
+    }
+  });
+
   it('completes removal and says so when the stored key cannot be deleted', async () => {
     state.modelStore!.admit({ name: 'gemini-flash', provider: 'gemini', id: 'gemini-3.8-flash', vendorId: 'gemini', secret: 'GEMINI_API_KEY', price: { inputPerMTok: 0.75, outputPerMTok: 3.75 } });
     secrets.set('GEMINI_API_KEY', 'gemini-secret-value');

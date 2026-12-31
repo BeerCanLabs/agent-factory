@@ -18,6 +18,11 @@ export type Team = {
   members: string[];
   /** `discord:<channel id>` or `buzz:<room id>`: a message there is for this team. A channel belongs to one team. */
   channels: string[];
+  /**
+   * `addon:<name>` when an add-on added the team (AS7). People who are no admins chose its members, so the factory never
+   * picks it for a job by itself. It stays when the add-on is removed.
+   */
+  addedBy?: string;
   createdAt: string;
   updatedAt: string;
 };

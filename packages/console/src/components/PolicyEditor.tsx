@@ -135,9 +135,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
     try {
       // Every field but the connections (models, the budget, env) stays as stored. GAP-443: read again first, so a budget
       // the budget editor saved since this tab opened is kept, never put back to what it was.
-      const current = await factoryApi.getPolicy(agent.id).catch(() => policy);
-      const next = policyForSave(current, routes, hosts, null);
-      const updated = await factoryApi.setPolicy(agent.id, next);
+      const updated = await factoryApi.changePolicy(agent.id, (current) => policyForSave(current, routes, hosts, null));
       setPolicy(updated);
       setRoutes(updated.routes ?? []);
       setHosts(updated.hosts ?? []);

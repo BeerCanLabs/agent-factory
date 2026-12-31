@@ -133,7 +133,8 @@ import { allowedSubagents, budgetHolder, cancelHelperRun, handleSubagents, ownHe
 import { handleAddons, type AddonRecord } from './addons.js';
 import { handleUndeclaredActions } from './undeclared-actions.js';
 import { actionGrantsForRun, approveNewSystems, declaredActions, hasActionGrants, handleActionGrants, pruneActionGrants } from './action-grants.js';
-import { handleAddonSetup } from './addon-setup.js';
+import { claimedEntriesDropped, handleAddonSetup, releaseClaims } from './addon-setup.js';
+import type { PolicyChanges } from './policy-undo.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
@@ -3493,7 +3494,7 @@ export async function retireCatalogModel(
   state: FactoryState,
   modelName: string,
   actor: string,
-  opts?: { onBehalfOf?: string },
+  opts?: { onBehalfOf?: string; changes?: PolicyChanges },
 ): Promise<{ retired: false; affectedAgents: []; policiesUpdated: 0 } | { retired: true; affectedAgents: string[]; policiesUpdated: number }> {
   const existing = state.modelStore?.getOffered(modelName);
   if (!state.modelStore?.retire(modelName)) {
@@ -3511,7 +3512,7 @@ export async function retireCatalogModel(
     if (!usesModel) continue;
     affectedAgents.push(agentId);
     const updated = applyModelsRemoval(policy, [modelName]);
-    state.policies.set(agentId, updated);
+    (opts?.changes ?? state.policies).set(agentId, updated);
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId,
@@ -6920,6 +6921,18 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         return;
       }
     }
+    // §6.20 AS7: what an add-on added since the caller read the policy is never lost by accident. A caller that sends the
+    // current revision has seen the entries, and may take them away.
+    const dropped = claimedEntriesDropped(state, agentId, state.policies.get(agentId), checked.policy);
+    if (expectedRevision === undefined && dropped.teams.length + dropped.ciJobs.length > 0) {
+      const names = [...dropped.teams.map((t) => `team ${t}`), ...dropped.ciJobs.map((j) => `CI job ${j.repository} ${j.workflow} on ${j.ref}`)];
+      json(res, 409, {
+        error: 'addon_entries_dropped',
+        message: `This policy leaves out what an add-on set up for ${agentId}: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}. Nothing was changed. Read the policy with GET /api/v1/agents/${agentId}/policy?include=revision, make your change to it and send it with its revision. To take these away on purpose, leave them out then.`,
+        ...dropped,
+      });
+      return;
+    }
     // §6.20 AS6: a new add-on grant names an installed add-on and an action the agent declares (E8).
     const addonProblem = addonGrantProblem(state, agentId, checked.policy);
     if (addonProblem) {
@@ -6948,7 +6961,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     const hadWorkspace = Boolean(state.policies.has(agentId) && state.policies.get(agentId).workspace);
     const nextPolicy = approveNewSystems(state, agentId, checked.policy, principal.actor);
+    const policyBefore = state.policies.get(agentId);
     state.policies.set(agentId, nextPolicy);
+    releaseClaims(state, agentId, policyBefore, nextPolicy);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
     if (hadWorkspace !== Boolean(checked.policy.workspace)) triggerApply(state, agentId, principal.actor, hadWorkspace ? 'workspace removed' : 'workspace given');

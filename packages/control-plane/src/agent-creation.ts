@@ -12,6 +12,7 @@
  */
 import { approveSkillActions } from './action-grants.js';
 import { isHouseStaff } from './house-staff.js';
+import { PolicyChanges } from './policy-undo.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { SEMVER, addonRoute, SKILL_ID, effectiveSkillDataClass, parallelToolsOf, type AgentKind } from '@beercanlabs/factory-contract';
@@ -1517,7 +1518,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
   const prevSkillIds = agent.skillIds ? [...agent.skillIds] : undefined;
   const prevSkillRoutes = agent.skillRoutes ? structuredClone(agent.skillRoutes) : undefined;
   const prevAdmission = agent.admission ? structuredClone(agent.admission) : undefined;
-  const prevPolicy = state.policies.get(agentId) ? structuredClone(state.policies.get(agentId)!) : undefined;
+  const policyChanges = new PolicyChanges(state);
 
   const restoreAgent = () => {
     delete (agent as any).pendingConfig;
@@ -1535,7 +1536,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     if (prevSkillRoutes === undefined) delete agent.skillRoutes; else agent.skillRoutes = prevSkillRoutes;
     delete (agent as any).pendingConfig;
     if (prevAdmission === undefined) delete agent.admission; else agent.admission = prevAdmission;
-    if (prevPolicy) state.policies.set(agentId, prevPolicy);
+    policyChanges.undo();
     registryOf(state).save(agent);
   };
 
@@ -1543,7 +1544,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     const uncoveredSet = new Set(uncovered);
     const existingPolicy = state.policies.get(agentId);
     if (existingPolicy) {
-      state.policies.set(agentId, {
+      policyChanges.set(agentId, {
         ...existingPolicy,
         routes: existingPolicy.routes.filter((r) => !uncoveredSet.has(r)),
         ...(existingPolicy.actionGrants ? { actionGrants: Object.fromEntries(Object.entries(existingPolicy.actionGrants).filter(([system]) => !uncoveredSet.has(system))) } : {}),

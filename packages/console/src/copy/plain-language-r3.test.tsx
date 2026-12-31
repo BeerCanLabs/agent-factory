@@ -95,7 +95,7 @@ type Call = { method: string; url: string; body?: any };
 let routes: string[] = [];
 let sent = false;
 const factory = (c: Call): Response => {
-  if (c.url.endsWith('/agents/ada/policy') && c.method === 'GET') return json({ routes, budgetUsd: { perDay: 5 } });
+  if (c.url.split('?')[0].endsWith('/agents/ada/policy') && c.method === 'GET') return json({ routes, budgetUsd: { perDay: 5 } });
   if (c.url.endsWith('/agents/ada/policy') && c.method === 'PUT') {
     routes = c.body.routes;
     return json(c.body);

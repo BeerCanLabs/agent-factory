@@ -35,7 +35,7 @@ const USAGE = `factory ${version}
   factory connector show <id>     show one connector package
   factory connector add <id>      add a connector package: approve its systems and register its bundled skill; does not grant agent routes or adopt the skill
   factory addon setup <name>      show what an add-on may set up, and what it added
-  factory addon approve-setup <name> --prefix <team id prefix> --max <teams> [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...]
+  factory addon approve-setup <name> --prefix <team id prefix> --max <teams> [--max-per-person <teams>] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...]
                                   (admins) approve once: people signed in through the add-on then add its products themselves,
                                   on these agents and workflow files only; replaces an earlier approval
   factory addon withdraw-setup <name>  (admins) stop new additions; what was added keeps working
@@ -116,7 +116,7 @@ export type MainOptions = {
   streams?: MainStreams;
 };
 
-type AddonApproval = { teamPrefix: string; maxTeams: number; agents: Array<{ agent: string; serveTeams: boolean; workflows: string[] }> };
+type AddonApproval = { teamPrefix: string; maxTeams: number; maxTeamsPerPerson?: number; agents: Array<{ agent: string; serveTeams: boolean; workflows: string[] }> };
 type AddonSetup = { approval: (AddonApproval & { approvedBy: string; approvedAt: string }) | null; teamsUsed: number };
 
 /** §6.20 AS7: the approval of `factory addon approve-setup`. The factory checks the values; this only refuses what it cannot read. */
@@ -124,12 +124,14 @@ export function parseAddonApproval(argv: string[]): AddonApproval {
   const given = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i]!, argv[i + 1]];
-    if (!['--prefix', '--max', '--serve', '--jobs'].includes(flag)) throw new Error(`unknown option ${flag}; use --prefix, --max, --serve and --jobs`);
+    if (!['--prefix', '--max', '--max-per-person', '--serve', '--jobs'].includes(flag)) throw new Error(`unknown option ${flag}; use --prefix, --max, --max-per-person, --serve and --jobs`);
     if (value === undefined || value.startsWith('--') || given.has(flag)) throw new Error(`${flag} takes one value, once`);
     given.set(flag, value);
   }
   const [prefix, max] = [given.get('--prefix'), given.get('--max')];
   if (!prefix || !max || !/^\d+$/.test(max)) throw new Error('--prefix <text> and --max <number> are needed');
+  const perPerson = given.get('--max-per-person');
+  if (perPerson !== undefined && !/^\d+$/.test(perPerson)) throw new Error('--max-per-person takes a number');
   const agents = new Map<string, { agent: string; serveTeams: boolean; workflows: string[] }>();
   const of = (agent: string) => agents.get(agent) ?? agents.set(agent, { agent, serveTeams: false, workflows: [] }).get(agent)!;
   const words = (flag: string) => (given.get(flag) ?? '').split(',').map((w) => w.trim()).filter(Boolean);
@@ -140,13 +142,13 @@ export function parseAddonApproval(argv: string[]): AddonApproval {
     of(agent).workflows.push(workflow);
   }
   if (!agents.size) throw new Error('name at least one agent with --serve or --jobs');
-  return { teamPrefix: prefix, maxTeams: Number(max), agents: [...agents.values()] };
+  return { teamPrefix: prefix, maxTeams: Number(max), ...(perPerson === undefined ? {} : { maxTeamsPerPerson: Number(perPerson) }), agents: [...agents.values()] };
 }
 
 function addonSetupText(name: string, { approval, teamsUsed }: AddonSetup): string {
   if (!approval) return `No approval: ${name} can add nothing. ${teamsUsed} team(s) it added before keep working.\n`;
   const lines = approval.agents.map((a) => `  ${a.agent}: ${[a.serveTeams ? 'serves its teams' : '', a.workflows.length ? `starts ${a.workflows.join(', ')} on the default branch` : ''].filter(Boolean).join('; ')}`);
-  return `${name} may add up to ${approval.maxTeams} teams whose ids begin with ${approval.teamPrefix} (${teamsUsed} used), on these agents:\n${lines.join('\n')}\nApproved by ${approval.approvedBy} at ${approval.approvedAt}.\n`;
+  return `${name} may add up to ${approval.maxTeams} teams whose ids begin with ${approval.teamPrefix} (${teamsUsed} used)${approval.maxTeamsPerPerson ? `, at most ${approval.maxTeamsPerPerson} for each person who is no admin` : ''}, on these agents:\n${lines.join('\n')}\nApproved by ${approval.approvedBy} at ${approval.approvedAt}.\n`;
 }
 
 /**
@@ -455,7 +457,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
   }
 
   if (cmd === 'addon') {
-    const usage = 'usage: factory addon setup <name> | factory addon approve-setup <name> --prefix fleet- --max 300 [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] | factory addon withdraw-setup <name>';
+    const usage = 'usage: factory addon setup <name> | factory addon approve-setup <name> --prefix fleet- --max 300 [--max-per-person 5] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] | factory addon withdraw-setup <name>';
     const name = argv[2];
     const method = ({ setup: 'GET', 'approve-setup': 'PUT', 'withdraw-setup': 'DELETE' } as Record<string, string>)[arg ?? ''];
     if (!method || !name || name.startsWith('--')) throw new Error(usage);

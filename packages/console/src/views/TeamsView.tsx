@@ -129,11 +129,10 @@ export const TeamsView: React.FC = () => {
         agents={agents}
         onSave={({ id, ...fields }) => void act('save the team', () => (id ? factoryApi.updateTeam(id, fields) : factoryApi.createTeam({ id: teamIdFrom(fields.name), ...fields })))}
         onDelete={(t) => void act('delete the team', () => factoryApi.deleteTeam(t.id))}
-        onServe={(agentId, teamId, serves) => void act('change who works for the team', async () => {
-          const policy = await factoryApi.getPolicy(agentId);
+        onServe={(agentId, teamId, serves) => void act('change who works for the team', () => factoryApi.changePolicy(agentId, (policy) => {
           const others = (policy.teams ?? []).filter((x) => x !== teamId);
-          await factoryApi.setPolicy(agentId, { ...policy, teams: serves ? [...others, teamId] : others });
-        })}
+          return { ...policy, teams: serves ? [...others, teamId] : others };
+        }))}
       />
     </div>
   );

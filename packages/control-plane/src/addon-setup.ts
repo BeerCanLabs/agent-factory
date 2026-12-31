@@ -2,7 +2,7 @@
  * §6.20 AS7 (GAP-571): an admin approves once what an add-on may set up, and the add-on then adds each product itself.
  *
  *   GET    /api/v1/addons/:name/setup-approval   What is approved and every team the add-on added (admin)
- *   PUT    /api/v1/addons/:name/setup-approval   Approve (admin): { teamPrefix, maxTeams, agents: [{ agent, serveTeams, workflows }] }
+ *   PUT    /api/v1/addons/:name/setup-approval   Approve (admin): { teamPrefix, maxTeams, maxTeamsPerPerson?, agents: [{ agent, serveTeams, workflows }] }
  *   DELETE /api/v1/addons/:name/setup-approval   Withdraw (admin). What was added stays
  *   GET    /api/v1/addons/:name/teams            What is approved, and the teams this person may change
  *   PUT    /api/v1/addons/:name/teams/:teamId    Add or change one team: { name, members, repositories }
@@ -27,9 +27,9 @@ import { authorizationGrantsFor, identify, json, readJson, requirePrivilege, typ
 import { addonsOf } from './addons.js';
 import { authMethodOf, requestAccessJwt } from './auth-method.js';
 import { recordConfig } from './config-store.js';
-import { defaultBranchForAgent } from './github-repo-check.js';
+import { repositoryChecker } from './github-repo-check.js';
 import { mayActFor } from './teams.js';
-import { agentsServing } from './team-routes.js';
+import { agentsByTeam, agentsServing } from './team-routes.js';
 
 type AgentJob = CiJob & { agent: string };
 /** One team the add-on added. `agents` and `jobs` are only the entries it added itself, so only those are ever removed. */
@@ -40,6 +40,13 @@ const APPROVAL_PATH = /^\/api\/v1\/addons\/([a-z0-9-]{1,64})\/setup-approval$/;
 const TEAMS_PATH = /^\/api\/v1\/addons\/([a-z0-9-]{1,64})\/teams$/;
 const TEAM_PATH = /^\/api\/v1\/addons\/([a-z0-9-]{1,64})\/teams\/([a-z0-9-]{1,64})$/;
 const MAX_REPOSITORIES = 20;
+/**
+ * A policy is not filled beyond this. A request body may have 256 KB, so an admin can still send the whole policy back,
+ * with a revision, some spacing and entries of their own. 500 products with two CI jobs each are about 90 KB.
+ */
+const MAX_POLICY_BYTES = 200 * 1024;
+/** Whom an add-on may put in a team: people. A service, an agent or a token is an admin's to add. */
+const PEOPLE = /^(user|group):/;
 
 type Store = { records: Map<string, SetupRecord>; files?: StateDir<SetupRecord> };
 const stores = new WeakMap<FactoryState, Store>();
@@ -63,8 +70,68 @@ function storeOf(state: FactoryState): Store {
       })
     : undefined;
   const store: Store = { records: files?.load() ?? new Map(), ...(files ? { files } : {}) };
+  for (const [addon, record] of store.records) {
+    let r = record;
+    // A crash may lie between a policy and the record, so an entry that is not in the policy is nobody's. Sent again, it is added and recorded again.
+    for (const agent of claimedAgents(r)) if (state.policies.has(agent) && !state.policies.isDamaged(agent)) r = withoutClaims(r, agent, entriesOf(agent, state.policies.get(agent)));
+    store.records.set(addon, r);
+  }
   stores.set(state, store);
   return store;
+}
+
+const claimedAgents = (r: SetupRecord): Set<string> => new Set(r.teams.flatMap((t) => [...t.agents, ...t.jobs.map((j) => j.agent)]));
+
+/** What one agent's policy holds of what an add-on can add: its teams, and its CI jobs by key. */
+const entriesOf = (agent: string, policy: AgentPolicy) => ({ teams: new Set(policy.teams ?? []), jobs: new Set((policy.ciJobs ?? []).map((j) => jobKey({ ...j, agent }))) });
+type Entries = ReturnType<typeof entriesOf>;
+
+/** The record without the claims on this agent's policy that `there` does not hold; the same object when nothing goes. */
+function withoutClaims(record: SetupRecord, agent: string, there: Entries): SetupRecord {
+  let changed = false;
+  const teams = record.teams.map((t) => {
+    const agents = t.agents.filter((a) => a !== agent || there.teams.has(t.id));
+    const jobs = t.jobs.filter((j) => j.agent !== agent || there.jobs.has(jobKey(j)));
+    if (agents.length === t.agents.length && jobs.length === t.jobs.length) return t;
+    changed = true;
+    return { ...t, agents, jobs };
+  });
+  return changed ? { ...record, teams } : record;
+}
+
+/** The entries an add-on added to this policy that are in it now and would not be in `after`. */
+export function claimedEntriesDropped(state: FactoryState, agent: string, now: AgentPolicy, after: AgentPolicy): { teams: string[]; ciJobs: CiJob[] } {
+  const [here, next] = [entriesOf(agent, now), entriesOf(agent, after)];
+  const teams = new Set<string>();
+  const jobs = new Map<string, CiJob>();
+  for (const r of storeOf(state).records.values()) {
+    for (const t of r.teams) {
+      if (t.agents.includes(agent) && here.teams.has(t.id) && !next.teams.has(t.id)) teams.add(t.id);
+      for (const { agent: of, ...job } of t.jobs) {
+        const key = jobKey({ ...job, agent: of });
+        if (of === agent && here.jobs.has(key) && !next.jobs.has(key)) jobs.set(key, job);
+      }
+    }
+  }
+  return { teams: [...teams], ciJobs: [...jobs.values()] };
+}
+
+/** An admin saved this policy. What it took away is the add-on's no more: the same entry, made later, is the admin's own. */
+export function releaseClaims(state: FactoryState, agent: string, before: AgentPolicy, after: AgentPolicy): void {
+  const { records, files } = storeOf(state);
+  const [was, is] = [entriesOf(agent, before), entriesOf(agent, after)];
+  const there: Entries = { teams: new Set([...is.teams].filter((t) => was.teams.has(t))), jobs: new Set([...is.jobs].filter((k) => was.jobs.has(k))) };
+  for (const [addon, record] of records) {
+    const next = withoutClaims(record, agent, there);
+    if (next === record) continue;
+    records.set(addon, next);
+    try {
+      files?.write(addon, next);
+    } catch (err) {
+      // The policy is saved and stays so. The next change of this record writes it, and a start compares it with the policy.
+      console.error(`[addon-setup] ${addon}: the record of what it added could not be saved: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 const recordOf = (state: FactoryState, addon: string): SetupRecord => storeOf(state).records.get(addon) ?? { addon, teams: [] };
@@ -80,14 +147,19 @@ const saveTeam = (state: FactoryState, addon: string, team: SetupTeam): void => 
   save(state, { ...record, teams: [...record.teams.filter((t) => t.id !== team.id), team] });
 };
 
-/** AS7: the approval belongs to the installed product. Without it, another one under the same name could manage these teams. */
-export function forgetAddonSetup(state: FactoryState, addon: string, actor: string): void {
+/**
+ * AS7: the approval belongs to the installed product. Without this, another one under the same name could manage these teams.
+ * Returns the teams it had added, which stay.
+ */
+export function forgetAddonSetup(state: FactoryState, addon: string, actor: string): string[] {
   const { records, files } = storeOf(state);
-  if (!records.has(addon) && !files?.isDamaged(addon)) return;
+  if (!records.has(addon) && !files?.isDamaged(addon)) return [];
+  const left = (records.get(addon)?.teams ?? []).map((t) => t.id).filter((id) => state.teams?.has(id));
   const approved = records.get(addon)?.approval;
   files?.remove(addon);
   records.delete(addon);
   if (approved) state.ledger.append({ timestamp: new Date().toISOString(), agentId: `addon:${addon}`, type: 'action', action: 'ADDON_SETUP_WITHDRAWN', actor });
+  return left;
 }
 
 class Refusal extends Error {
@@ -96,7 +168,7 @@ class Refusal extends Error {
   }
 }
 
-type Person = { actor: string; admin: boolean };
+type Person = { actor: string; admin: boolean; /** The sign-in was narrowed to a few rights. */ narrowed: boolean };
 
 /** The person signed in through this add-on, or undefined when the caller is anybody else. */
 async function personOf(state: FactoryState, req: http.IncomingMessage, addon: string): Promise<{ who?: Person; caller?: string }> {
@@ -110,9 +182,7 @@ async function personOf(state: FactoryState, req: http.IncomingMessage, addon: s
   const grants = authorizationGrantsFor(state, principal);
   if (!grants.ok) throw new Refusal(grants.status, grants.error, 'the grants could not be read');
   const admin = authorize({ principal, privilege: 'groups.manage', ...(grants.grants ? { resource: { grants: grants.grants } } : {}) }).allowed;
-  // A token narrowed to a few rights was not given for this.
-  if (principal.keyScopes) throw new Refusal(403, 'insufficient_scope', 'sign in to the add-on with the scope "admin"; it adds no rights to the person');
-  return { who: { actor: principal.actor, admin }, caller: principal.actor };
+  return { who: { actor: principal.actor, admin, narrowed: principal.keyScopes !== undefined }, caller: principal.actor };
 }
 
 const mayManage = (state: FactoryState, who: Person, team: SetupTeam): boolean => who.admin || team.createdBy === who.actor || mayActFor(state, who.actor, team.id);
@@ -139,7 +209,30 @@ function repositoriesOf(raw: unknown): string[] | undefined {
   return [...(raw as string[])];
 }
 
-type Plan = { approval: AddonSetupApproval; before?: SetupTeam; fields: Pick<Team, 'name' | 'members'> };
+/** `approval` is missing when it does not cover the team any more, and the request only takes something away. */
+type Plan = { approval?: AddonSetupApproval; before?: SetupTeam; team?: Team; fields: Pick<Team, 'name' | 'members'> };
+
+/** True when the request leaves out members or repositories and brings nothing new. */
+function onlyRemoves(team: Team, before: SetupTeam, body: Record<string, unknown>): boolean {
+  const { name, members, repositories } = body;
+  if (name !== undefined && name !== team.name) return false;
+  if (members !== undefined && !(Array.isArray(members) && members.every((m) => team.members.includes(m)))) return false;
+  return repositories === undefined || (Array.isArray(repositories) && repositories.every((r) => before.repositories.some((had) => sameRepo(had, String(r)))));
+}
+
+/** The checked name and members. A member an admin added may be sent back; a new one is a person or a group. */
+function fieldsOf(body: Record<string, unknown>, team: Team | undefined): Pick<Team, 'name' | 'members'> {
+  let fields: Pick<Team, 'name' | 'members'>;
+  try {
+    const { name, members } = body;
+    fields = teamFields({ name, members }, team);
+  } catch (err) {
+    throw new Refusal(400, 'invalid_team', err instanceof Error ? err.message : String(err));
+  }
+  const other = fields.members.find((m) => !PEOPLE.test(m) && !team?.members.includes(m));
+  if (other) throw new Refusal(400, 'invalid_team', `members: an add-on adds people and groups only, as user:<id> or group:<id>; an admin adds ${other}`);
+  return fields;
+}
 
 /** Everything that decides whether this person may make this change now. Nothing here waits. */
 function plan(state: FactoryState, addon: string, who: Person, teamId: string, body: Record<string, unknown>): Plan {
@@ -148,34 +241,38 @@ function plan(state: FactoryState, addon: string, who: Person, teamId: string, b
   if (!teams) throw new Refusal(503, 'teams_unavailable', 'this factory keeps no teams');
   storeOf(state).files?.assertWritable(addon);
   const { approval, teams: added } = recordOf(state, addon);
-  if (!approval) throw new Refusal(403, 'setup_not_approved', `no admin has approved ${addon} to set up products, or the approval was withdrawn`);
-  if (!isTeamId(teamId) || !teamId.startsWith(approval.teamPrefix) || teamId === approval.teamPrefix) throw new Refusal(403, 'team_outside_approval', `the approval is for team ids that begin with ${approval.teamPrefix}`);
   const before = added.find((t) => t.id === teamId);
-  if (before && !mayManage(state, who, before)) throw new Refusal(403, 'not_your_team', 'only the person who added this team, its members and an admin may change it');
-  if (before && !teams.has(teamId)) throw new Refusal(409, 'team_id_used', `an admin deleted ${teamId}; its id is not used again`);
-  if (!before && teams.has(teamId)) throw new Refusal(409, 'team_exists', `${teamId} is a team this add-on did not add`);
-  if (!before && added.length >= approval.maxTeams) throw new Refusal(409, 'team_limit_reached', `the approval is for at most ${approval.maxTeams} teams; an admin can raise it`);
-  let fields: Pick<Team, 'name' | 'members'>;
-  try {
-    const { name, members } = body;
-    fields = teamFields({ name, members }, before ? teams.get(teamId) : undefined);
-  } catch (err) {
-    throw new Refusal(400, 'invalid_team', err instanceof Error ? err.message : String(err));
+  const team = teams.get(teamId);
+  const covered = approval !== undefined && isTeamId(teamId) && teamId.startsWith(approval.teamPrefix) && teamId !== approval.teamPrefix;
+  if (!covered) {
+    // Taking people or repositories off is never held up: it only makes less possible.
+    if (before && team && mayManage(state, who, before) && onlyRemoves(team, before, body)) return { before, team, fields: fieldsOf(body, team) };
+    if (!approval) throw new Refusal(403, 'setup_not_approved', `no admin has approved ${addon} to set up products, or the approval was withdrawn. Members and repositories can still be taken off a team it added`);
+    throw new Refusal(403, 'team_outside_approval', `the approval is for team ids that begin with ${approval.teamPrefix}`);
   }
+  if (before && !mayManage(state, who, before)) throw new Refusal(403, 'not_your_team', 'only the person who added this team, its members and an admin may change it');
+  // Recorded, but never a team: the factory stopped in between. Then this request makes it.
+  if (before && !team && teams.isUsed(teamId)) throw new Refusal(409, 'team_id_used', `the team ${teamId} was deleted, or its record cannot be read; its id is not used again. DELETE /api/v1/addons/${addon}/teams/${teamId} frees its place; then add the product with another id`);
+  if (!before && team) throw new Refusal(409, 'team_exists', `${teamId} is a team this add-on did not add`);
+  if (!before && added.length >= approval.maxTeams) throw new Refusal(409, 'team_limit_reached', `the approval is for at most ${approval.maxTeams} teams; an admin can raise it`);
+  const perPerson = approval.maxTeamsPerPerson;
+  if (!before && !who.admin && perPerson !== undefined && added.filter((t) => t.createdBy === who.actor).length >= perPerson) throw new Refusal(409, 'person_team_limit_reached', `one person may have added at most ${perPerson} teams at one time; remove one you added, or ask an admin`);
+  const fields = fieldsOf(body, team);
   for (const { agent } of approval.agents) {
     if (!state.agents.has(agent) || !state.policies.has(agent) || state.policies.isDamaged(agent)) throw new Refusal(409, 'agent_unavailable', `${agent} is in the approval but is not on the factory, or has no policy of its own; an admin has to change one or the other`, { agent });
   }
-  return { approval, ...(before ? { before } : {}), fields };
+  return { approval, ...(before ? { before } : {}), ...(team ? { team } : {}), fields };
 }
 
 /** Asks GitHub, as each agent that is to start a job, whether its app is on the repository and which branch is the default. */
 async function defaultBranches(state: FactoryState, approval: AddonSetupApproval, repositories: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
+  const check = repositoryChecker(state);
   const asked = approval.agents.filter((a) => a.workflows.length).flatMap(({ agent }) => repositories.map((repository) => ({ agent, repository })));
   // A few at a time: at most 20 repositories, but up to 50 agents.
   for (let i = 0; i < asked.length; i += 10) {
     await Promise.all(asked.slice(i, i + 10).map(async ({ agent, repository }) => {
-      const found = await defaultBranchForAgent(state, agent, repository);
+      const found = await check(agent, repository);
       if (!found.ok) throw new Refusal(found.status, found.error, found.message, { agent, repository });
       out.set(`${agent} ${repository}`, found.branch);
     }));
@@ -186,14 +283,16 @@ async function defaultBranches(state: FactoryState, approval: AddonSetupApproval
 async function putTeam(state: FactoryState, addon: string, who: Person, teamId: string, body: Record<string, unknown>): Promise<{ created: boolean; answer: unknown }> {
   for (const k of Object.keys(body)) if (!['name', 'members', 'repositories'].includes(k)) throw new Refusal(400, 'unknown_field', `an add-on may send name, members and repositories; not ${k.slice(0, 40)}`);
   const sent = repositoriesOf(body.repositories);
-  const branches = await defaultBranches(state, plan(state, addon, who, teamId, body).approval, sent ?? []);
+  const first = plan(state, addon, who, teamId, body).approval;
+  const branches = first ? await defaultBranches(state, first, sent ?? []) : new Map<string, string>();
 
   // Asking GitHub took time: decide again on what is true now. From here to the last write nothing waits.
-  const { approval, before, fields } = plan(state, addon, who, teamId, body);
+  const { approval, before, team: had, fields } = plan(state, addon, who, teamId, body);
   const now = new Date().toISOString();
   const repositories = sent ?? before?.repositories ?? [];
+  const approved = approval?.agents ?? [];
   const wanted: AgentJob[] = [];
-  for (const { agent, workflows } of approval.agents) {
+  for (const { agent, workflows } of approved) {
     for (const repository of sent ?? []) {
       const ref = branches.get(`${agent} ${repository}`);
       if (workflows.length && !ref) throw new Refusal(409, 'setup_approval_changed', 'the approval changed while this was running; send it again');
@@ -211,11 +310,11 @@ async function putTeam(state: FactoryState, addon: string, who: Person, teamId: 
   const next: SetupTeam = { id: teamId, createdBy: before?.createdBy ?? who.actor, createdAt: before?.createdAt ?? now, repositories, agents: [...(before?.agents ?? [])], jobs: [...kept] };
 
   const policies = new Map<string, AgentPolicy>();
-  for (const agent of new Set([...approval.agents.map((a) => a.agent), ...stale.map((j) => j.agent)])) {
+  for (const agent of new Set([...approved.map((a) => a.agent), ...stale.map((j) => j.agent)])) {
     if (!state.policies.has(agent)) continue;
     const policy = state.policies.get(agent);
-    const had = policy.ciJobs ?? [];
-    let jobs = had.filter((j) => { const key = jobKey({ ...j, agent }); return !staleKeys.has(key) || others.has(key); });
+    const listed = policy.ciJobs ?? [];
+    let jobs = listed.filter((j) => { const key = jobKey({ ...j, agent }); return !staleKeys.has(key) || others.has(key); });
     const have = new Set(jobs.map((j) => jobKey({ ...j, agent })));
     for (const job of wanted.filter((w) => w.agent === agent)) {
       const key = jobKey(job);
@@ -226,34 +325,44 @@ async function putTeam(state: FactoryState, addon: string, who: Person, teamId: 
       if (own && !claimed.has(key)) next.jobs.push(job);
     }
     let served = policy.teams ?? [];
-    if (approval.agents.some((a) => a.agent === agent && a.serveTeams) && !served.includes(teamId)) {
+    if (approved.some((a) => a.agent === agent && a.serveTeams) && !served.includes(teamId)) {
       served = [...served, teamId];
       if (!next.agents.includes(agent)) next.agents.push(agent);
     }
     const full = ciJobsIssue(jobs) ?? agentTeamsIssue(served);
     if (full) throw new Refusal(409, 'agent_full', `${agent}: ${full}`, { agent });
-    if (served.length !== (policy.teams ?? []).length || jobs.length !== had.length || jobs.some((j, i) => j !== had[i])) {
-      policies.set(agent, { ...withJobs(policy, jobs), ...(served.length ? { teams: served } : {}) });
+    if (served.length !== (policy.teams ?? []).length || jobs.length !== listed.length || jobs.some((j, i) => j !== listed[i])) {
+      const filled = { ...withJobs(policy, jobs), ...(served.length ? { teams: served } : {}) };
+      const bytes = (p: AgentPolicy) => Buffer.byteLength(JSON.stringify(p));
+      if (bytes(filled) > MAX_POLICY_BYTES && bytes(filled) > bytes(policy)) throw new Refusal(409, 'agent_full', `${agent}: its policy would be longer than ${MAX_POLICY_BYTES / 1024} KB, and an admin could not save it any more`, { agent });
+      policies.set(agent, filled);
     }
   }
 
+  const renamed = !had || had.name !== fields.name || had.members.join('\n') !== fields.members.join('\n');
+  const recorded = !before || JSON.stringify(before) !== JSON.stringify(next);
+  // Sent again and nothing is different: nothing to write, and nothing to put in the ledger.
+  if (!renamed && !recorded && !policies.size) return { created: false, answer: shown(state, next, agentsServing(state, teamId)) };
+
   // The record goes first and names every entry that is about to exist, so after a crash the same request finishes it.
   const saved = recordOf(state, addon);
-  saveTeam(state, addon, stale.length ? { ...next, jobs: [...next.jobs, ...stale] } : next);
-  let team: Team;
-  try {
-    team = before ? state.teams!.update(teamId, fields) : state.teams!.create({ id: teamId, ...fields });
-  } catch (err) {
-    save(state, saved);
-    if (err instanceof TeamStoreError) throw new Refusal(409, err.code, err.message);
-    throw err;
+  if (recorded) saveTeam(state, addon, stale.length ? { ...next, jobs: [...next.jobs, ...stale] } : next);
+  if (renamed) {
+    let team: Team;
+    try {
+      team = had ? state.teams!.update(teamId, fields) : state.teams!.create({ id: teamId, ...fields }, `addon:${addon}`);
+    } catch (err) {
+      if (recorded) save(state, saved);
+      if (err instanceof TeamStoreError) throw new Refusal(409, err.code, err.message);
+      throw err;
+    }
+    ledger(state, 'factory', had ? 'TEAM_UPDATED' : 'TEAM_CREATED', who.actor, team);
   }
-  ledger(state, 'factory', before ? 'TEAM_UPDATED' : 'TEAM_CREATED', who.actor, team);
   setPolicies(state, policies, who.actor);
   if (stale.length) saveTeam(state, addon, next);
   ledger(state, `addon:${addon}`, 'ADDON_TEAM_SET', who.actor, next);
   await recordChanged(state, [...policies.keys()], who.actor, `add-on ${addon} set up ${teamId}`);
-  return { created: !before, answer: shown(state, next) };
+  return { created: !had, answer: shown(state, next, agentsServing(state, teamId)) };
 }
 
 async function deleteTeam(state: FactoryState, addon: string, who: Person, teamId: string): Promise<unknown> {
@@ -300,14 +409,15 @@ function ledger(state: FactoryState, agentId: string, action: string, actor: str
 }
 
 /** One team as it is now: who is in it, which agents serve it, and the CI jobs the add-on added for it. */
-function shown(state: FactoryState, t: SetupTeam): unknown {
+function shown(state: FactoryState, t: SetupTeam, agents: string[]): unknown {
   const team = state.teams?.get(t.id);
-  return { id: t.id, name: team?.name ?? null, members: team?.members ?? [], agents: agentsServing(state, t.id), repositories: t.repositories, ciJobs: t.jobs, createdBy: t.createdBy, createdAt: t.createdAt };
+  return { id: t.id, name: team?.name ?? null, members: team?.members ?? [], agents, repositories: t.repositories, ciJobs: t.jobs, createdBy: t.createdBy, createdAt: t.createdAt };
 }
 
 const approvalShown = (state: FactoryState, addon: string, see: (t: SetupTeam) => boolean) => {
   const { approval, teams } = recordOf(state, addon);
-  return { addon, approval: approval ?? null, teamsUsed: teams.length, teams: teams.filter(see).map((t) => shown(state, t)) };
+  const serving = agentsByTeam(state);
+  return { addon, approval: approval ?? null, teamsUsed: teams.length, teams: teams.filter(see).map((t) => shown(state, t, serving.get(t.id) ?? [])) };
 };
 
 /** Why an admin's approval cannot name this agent, or undefined. */
@@ -366,6 +476,8 @@ async function asPerson(state: FactoryState, req: http.IncomingMessage, res: htt
   if (!caller) return json(res, 401, { error: 'unauthorized' });
   try {
     if (!who) throw new Refusal(403, 'addon_sign_in_required', `only a person signed in through ${addon} may do this. An admin uses /api/v1/teams and the agent's policy`);
+    // A token narrowed to a few rights was not given for this.
+    if (who.narrowed) throw new Refusal(403, 'insufficient_scope', 'sign in to the add-on with the scope "admin"; it adds no rights to the person');
     await work(who);
   } catch (err) {
     if (err instanceof Refusal && err.status === 403) state.ledger.append({ timestamp: new Date().toISOString(), agentId: `addon:${addon}`, type: 'action', action: 'ADDON_SETUP_REFUSED', actor: caller, reason: err.code });

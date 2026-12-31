@@ -448,6 +448,7 @@ const AddonInstallBodySchema: JsonSchemaObject = jsonSchema.object({
 const AddonSetupApprovalFields = {
   teamPrefix: jsonSchema.string({ description: 'What every team id begins with; ends in a hyphen, such as fleet-' }),
   maxTeams: jsonSchema.integer({ description: 'The most teams the add-on may have at one time', minimum: 1, maximum: 500 }),
+  maxTeamsPerPerson: jsonSchema.integer({ description: 'The most teams one person may have added at one time; an admin is not held to it. Left out: only maxTeams counts', minimum: 1, maximum: 500 }),
   agents: jsonSchema.array(jsonSchema.object({
     agent: jsonSchema.string({ description: "The agent's full id" }),
     serveTeams: jsonSchema.boolean({ description: 'true: the add-on may add its teams to this agent. An agent that serves teams runs its jobs side by side' }),
@@ -473,7 +474,7 @@ const AddonSetupResponseSchema: JsonSchemaObject = jsonSchema.object({
 });
 const AddonSetupTeamBodySchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'Team name; needed for a new team' }),
-  members: jsonSchema.array(jsonSchema.string(), { description: 'user:<id>, group:<id>, service:<id>, agent:<id>, token:<id> or addon:<name>. Replaces the list; left out, it is kept' }),
+  members: jsonSchema.array(jsonSchema.string(), { description: 'user:<id> or group:<id>. Any other kind of member is an admin\'s to add, and may only be sent back. Replaces the list; left out, it is kept' }),
   repositories: jsonSchema.array(jsonSchema.string(), { description: "Every repository of the product, as owner/name, at most 20. Adds the approved CI jobs for each, and takes away the add-on's own for one that is no longer listed. Left out, no CI job changes" }),
 });
 const AddonListResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -862,7 +863,7 @@ const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['id'] });
 
 /** RT9: beside `input`, never inside it. */
-const TEAM_ID_FIELD = jsonSchema.string({ description: 'The team this is for. The agent must serve it and the caller must be allowed to act for it; left out, the factory uses the caller\'s team when exactly one fits' });
+const TEAM_ID_FIELD = jsonSchema.string({ description: 'The team this is for. The agent must serve it and the caller must be allowed to act for it; left out, the factory uses the caller\'s team when exactly one fits. A team an add-on added (addedBy) is never used unless it is named' });
 
 const TeamBodyFields = {
   name: jsonSchema.string({ description: 'Team name (1-100 characters)' }),
@@ -871,7 +872,7 @@ const TeamBodyFields = {
 };
 const TeamCreateBodySchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id (1-63 lowercase letters, digits, hyphens). It names the team\'s memory and is never used again' }), ...TeamBodyFields }, { required: ['id', 'name'] });
 const TeamUpdateBodySchema: JsonSchemaObject = jsonSchema.object(TeamBodyFields);
-const TeamRecordSchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id' }), ...TeamBodyFields, agents: jsonSchema.array(jsonSchema.string(), { description: 'Agents that serve the team' }) });
+const TeamRecordSchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id' }), ...TeamBodyFields, agents: jsonSchema.array(jsonSchema.string(), { description: 'Agents that serve the team' }), addedBy: jsonSchema.string({ description: 'addon:<name> when an add-on added the team (§6.20 AS7). A job is for it only when it is named' }) });
 const TeamResponseSchema: JsonSchemaObject = jsonSchema.object({ team: TeamRecordSchema });
 const TeamsResponseSchema: JsonSchemaObject = jsonSchema.object({ teams: jsonSchema.array(TeamRecordSchema, { description: 'Teams, by id' }),
   capacity: jsonSchema.object({
@@ -3845,6 +3846,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "PUT",
     pattern: "/api/v1/agents/:id/policy",
     summary: "Update agent egress policy",
+    description: "Replaces the whole policy. Send the revision that GET with include=revision returned. Without it, a policy that leaves out teams or CI jobs an add-on set up is refused with 409 addon_entries_dropped, which names them (§6.20 AS7).",
     staff: "gatekeeper",
     mcpExposure: "tool-confirm",
     toolset: "agents",
@@ -7341,6 +7343,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "DELETE",
     pattern: "/api/v1/addons/:name",
     summary: "Remove an add-on service",
+    description: "Teams the add-on set up stay. The answer lists them in teamsLeft with a warning: an add-on installed again cannot take them over or use their ids again (§6.20 AS7).",
     staff: "property-manager",
     mcpExposure: "internal",
     privilege: "addons.manage",
@@ -7376,7 +7379,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "DELETE",
     pattern: "/api/v1/addons/:name/setup-approval",
     summary: "Withdraw an add-on's setup approval",
-    description: "The add-on can add and change nothing more. The teams and CI jobs it added keep working, and it may still remove them.",
+    description: "The add-on can add nothing more. The teams and CI jobs it added keep working. It may still remove them, and take members and repositories off a team.",
     staff: "property-manager",
     mcpExposure: "internal",
     privilege: ["policy.set","groups.manage","addons.manage"],
@@ -7400,7 +7403,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "PUT",
     pattern: "/api/v1/addons/:name/teams/:teamId",
     summary: "Add or change a team an add-on sets up",
-    description: "In one step: the team and its members, its place in the approved agents' policies, and the approved CI jobs on the default branch of its repositories (§6.20 AS7). Takes only an access token a person got by signing in to this add-on, with the scope admin. Sending it again is safe.",
+    description: "In one step: the team and its members, its place in the approved agents' policies, and the approved CI jobs on the default branch of its repositories (§6.20 AS7). Takes only an access token a person got by signing in to this add-on, with the scope admin. Sending it again is safe. A job is for this team only when its teamId or a chat channel an admin gave the team names it. After a withdrawal, only members and repositories can be taken off.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "addon-setup-team",

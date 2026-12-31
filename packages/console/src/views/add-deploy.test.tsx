@@ -184,7 +184,7 @@ const systems: SystemSummary[] = [
 
 function rulesAnswer(policy: Record<string, unknown>, deploy?: () => Response) {
   return (c: Call): Response | undefined => {
-    if (c.url.endsWith('/agents/ada/policy') && c.method === 'GET') return json(policy);
+    if (c.url.split('?')[0].endsWith('/agents/ada/policy') && c.method === 'GET') return json(policy);
     if (c.url.endsWith('/agents/ada/policy') && c.method === 'PUT') return json(c.body);
     if (c.url.endsWith('/agents/ada/models')) return json({ models: [], approvedModels: [], usesDefault: true, defaultModel: 'test-small' });
     if (c.url.endsWith('/api/v1/models')) return json(catalog);

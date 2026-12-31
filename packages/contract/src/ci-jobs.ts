@@ -18,6 +18,7 @@ const REF = /^(?![/.-])(?!.*(?:\.\.|\/\/|@\{))[A-Za-z0-9._/@+-]{1,200}(?<![/.])$
 /** One entry for each product and workflow: enough for 500 products with two each. A policy that full is about 90 KB. */
 export const MAX_CI_JOBS = 1000;
 
+export const isCiRef = (v: string): boolean => REF.test(v);
 export const isWorkflowFile = (v: unknown): v is string => typeof v === 'string' && WORKFLOW.test(v);
 export const isCiRepository = (v: unknown): v is string => typeof v === 'string' && REPOSITORY.test(v) && !/\.git$/i.test(v);
 
@@ -31,7 +32,7 @@ export function ciJobsIssue(value: unknown): string | undefined {
     for (const k of Object.keys(j)) if (k !== 'repository' && k !== 'workflow' && k !== 'ref') return `unknown CI job field ${k}`;
     if (!isCiRepository(j.repository)) return 'a CI job needs a repository, as owner/name';
     if (!isWorkflowFile(j.workflow)) return 'a CI job needs a workflow file name, such as test.yml';
-    if (typeof j.ref !== 'string' || !REF.test(j.ref)) return 'a CI job needs one branch or tag as its ref, such as main';
+    if (typeof j.ref !== 'string' || !isCiRef(j.ref)) return 'a CI job needs one branch or tag as its ref, such as main';
     const key = `${j.repository.toLowerCase()} ${j.workflow} ${j.ref}`;
     if (seen.has(key)) return 'ciJobs lists a job twice';
     seen.add(key);

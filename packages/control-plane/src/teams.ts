@@ -5,6 +5,8 @@
  * - A team named in the request (`teamId`, beside `input`) is used only if the agent serves it and the caller may act for it.
  * - A chat channel an admin gave to a team means that team, under the same check.
  * - Otherwise the caller's team, when exactly one of the agent's teams is theirs. With several the caller must say which.
+ *   A team an add-on added (AS7) does not count here: anyone who signs in to the add-on may name its members, and nobody's
+ *   work moves to another memory because someone else put them in a team.
  * - A person acts for the teams that list them or one of their groups. A service or an agent only for a team that lists it by name.
  */
 import { normalizeActorToPrincipal } from '@beercanlabs/factory-bouncer';
@@ -65,7 +67,7 @@ export function chooseTeam(state: FactoryState, q: TeamQuestion): TeamChoice {
     if (!served.includes(mapped)) return refuse(403, 'agent_does_not_serve_team', `${q.agentId} does not work for this channel's team`);
     return { ok: true, teamId: mapped };
   }
-  const mine = served.filter(may);
+  const mine = served.filter((id) => !state.teams?.get(id)?.addedBy && may(id));
   if (mine.length > 1) {
     return refuse(409, 'team_required', 'you belong to more than one team this agent works for; say which one this is for', {
       teams: mine.map((id) => ({ id, name: state.teams?.get(id)?.name ?? id })),

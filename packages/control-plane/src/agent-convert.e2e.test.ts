@@ -383,6 +383,8 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     // Configure state.smokeHandler to fail smoke during conversion
     state.smokeHandler = async ({ agent }) => {
       if (agent.id === 'repo-stay') {
+        // AS7: while the conversion waits, an add-on adds its team and an admin changes the limit.
+        state.policies.set('repo-stay', { ...state.policies.get('repo-stay'), teams: ['fleet-shop'], tokensPerMinute: 7 });
         return { ok: false, error: 'simulated activation smoke failure for repo-stay' };
       }
       return { ok: true };
@@ -398,6 +400,7 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
       });
 
       assert.equal(res.status, 502);
+      assert.deepEqual(state.policies.get('repo-stay'), { routes: ['knowledge'], models: ['gemini-2.0-flash'], teams: ['fleet-shop'], tokensPerMinute: 7 }, 'only its own change is taken back');
 
       // Verify AGENT_SMOKE_FAILED was recorded
       const smokeFailed = ledger.query().find((e) => e.agentId === 'repo-stay' && e.action === 'AGENT_SMOKE_FAILED');

@@ -469,8 +469,22 @@ export const factoryApi = {
     return request<AgentPolicy>(`/agents/${encodeURIComponent(id)}/policy`);
   },
 
-  async setPolicy(id: string, policy: AgentPolicy): Promise<AgentPolicy> {
-    return request<AgentPolicy>(`/agents/${encodeURIComponent(id)}/policy`, { method: 'PUT', body: JSON.stringify(policy) });
+  /**
+   * Changes a policy as it is now: read with its revision, changed, and sent back with that revision, so nothing another
+   * person or an add-on (AS7) saved in between is lost. When something was, it is read and changed once more.
+   */
+  async changePolicy(id: string, change: (policy: AgentPolicy) => AgentPolicy): Promise<AgentPolicy> {
+    const path = `/agents/${encodeURIComponent(id)}/policy`;
+    type Read = AgentPolicy & { revision?: string };
+    for (let again = false; ; again = true) {
+      const { revision, ...policy } = await request<Read>(`${path}?include=revision`);
+      try {
+        const { revision: _saved, ...saved } = await request<Read>(path, { method: 'PUT', body: JSON.stringify({ ...change(policy), revision }) });
+        return saved;
+      } catch (err) {
+        if (again || !(err instanceof ApiError && err.body?.error === 'policy_revision_conflict')) throw err;
+      }
+    }
   },
 
   // The agent's owners, held on its configuration record (TSK-103). Anyone may read; an admin sets them (a new version).

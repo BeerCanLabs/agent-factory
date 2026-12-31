@@ -13,7 +13,13 @@ export type AddonSetupAgent = {
   /** The CI workflow files this agent may be allowed to start, always on a repository's default branch. */
   workflows: string[];
 };
-export type AddonSetupApproval = { teamPrefix: string; maxTeams: number; agents: AddonSetupAgent[] };
+export type AddonSetupApproval = {
+  teamPrefix: string;
+  maxTeams: number;
+  /** The most teams one person who is no admin may have added at one time. Left out: only maxTeams counts. */
+  maxTeamsPerPerson?: number;
+  agents: AddonSetupAgent[];
+};
 
 /** Ends in `-`, so a prefix never runs into the name of another team. */
 const TEAM_PREFIX = /^[a-z0-9][a-z0-9-]{0,30}-$/;
@@ -24,11 +30,13 @@ const MAX_WORKFLOWS = 20;
 /** The checked approval, or a sentence that says what is wrong with it. */
 export function addonSetupApproval(raw: unknown): { ok: true; value: AddonSetupApproval } | { ok: false; message: string } {
   const no = (message: string) => ({ ok: false as const, message });
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return no('the approval must be an object with teamPrefix, maxTeams and agents');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return no('the approval must be an object with teamPrefix, maxTeams and agents, and maxTeamsPerPerson if wanted');
   const r = raw as Record<string, unknown>;
-  for (const k of Object.keys(r)) if (!['teamPrefix', 'maxTeams', 'agents'].includes(k)) return no(`unknown field ${k.slice(0, 40)}`);
+  for (const k of Object.keys(r)) if (!['teamPrefix', 'maxTeams', 'maxTeamsPerPerson', 'agents'].includes(k)) return no(`unknown field ${k.slice(0, 40)}`);
   if (typeof r.teamPrefix !== 'string' || !TEAM_PREFIX.test(r.teamPrefix)) return no('teamPrefix must be 2 to 32 lowercase letters, digits and hyphens, and end in a hyphen, such as fleet-');
   if (!Number.isInteger(r.maxTeams) || (r.maxTeams as number) < 1 || (r.maxTeams as number) > MAX_AGENT_TEAMS) return no(`maxTeams must be a whole number from 1 to ${MAX_AGENT_TEAMS}`);
+  const perPerson = r.maxTeamsPerPerson;
+  if (perPerson !== undefined && !(Number.isInteger(perPerson) && (perPerson as number) >= 1 && (perPerson as number) <= MAX_AGENT_TEAMS)) return no(`maxTeamsPerPerson must be a whole number from 1 to ${MAX_AGENT_TEAMS}, or left out`);
   if (!Array.isArray(r.agents) || !r.agents.length || r.agents.length > MAX_AGENTS) return no(`agents must list 1 to ${MAX_AGENTS} agents`);
   const agents: AddonSetupAgent[] = [];
   for (const a of r.agents as unknown[]) {
@@ -42,5 +50,5 @@ export function addonSetupApproval(raw: unknown): { ok: true; value: AddonSetupA
     if (!serveTeams && !workflows.length) return no(`${agent}: approve serveTeams, a workflow, or both`);
     agents.push({ agent, serveTeams, workflows: [...(workflows as string[])] });
   }
-  return { ok: true, value: { teamPrefix: r.teamPrefix, maxTeams: r.maxTeams as number, agents } };
+  return { ok: true, value: { teamPrefix: r.teamPrefix, maxTeams: r.maxTeams as number, ...(perPerson === undefined ? {} : { maxTeamsPerPerson: perPerson as number }), agents } };
 }

@@ -116,7 +116,7 @@ function factory(start: { routes: string[]; owners?: string[] }) {
   let routes = [...start.routes];
   let owners = [...(start.owners ?? ['user:alex@example.com'])];
   return (c: Call): Response | undefined => {
-    if (c.url.endsWith('/agents/ada/policy') && c.method === 'GET') return json({ routes, budgetUsd: { perDay: 5 } });
+    if (c.url.split('?')[0].endsWith('/agents/ada/policy') && c.method === 'GET') return json({ routes, budgetUsd: { perDay: 5 } });
     if (c.url.endsWith('/agents/ada/policy') && c.method === 'PUT') {
       routes = c.body.routes;
       return json(c.body);

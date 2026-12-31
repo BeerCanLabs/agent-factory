@@ -42,6 +42,7 @@ const CODES: Record<string, Plain> = {
   not_deployed: { sentence: "This agent isn't set up to run yet.", nextStep: 'Deploy it first.' },
   conflict: { sentence: 'Someone else changed this at the same time.', nextStep: 'Refresh and try again.' },
   version_mismatch: { sentence: 'Someone else changed this at the same time.', nextStep: 'Refresh and try again.' },
+  policy_revision_conflict: { sentence: 'Someone else changed this at the same time.', nextStep: 'Refresh and try again.' },
   // GAP-435 rehearsal (d17): the factory answers 409 when something has to happen first, not for a concurrent edit.
   policy_required: { sentence: 'This agent needs a rule that allows at least one connection before it can be deployed.', nextStep: 'Open its Rules tab, allow a connection, then deploy again.' },
   // GAP-457 (#1417): in plain words; the Owners tab offers Change owner, so this is a backstop, never the first word.

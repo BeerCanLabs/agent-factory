@@ -106,6 +106,7 @@ the add-on do the rest.
 {
   "teamPrefix": "fleet-",
   "maxTeams": 300,
+  "maxTeamsPerPerson": 5,
   "agents": [
     { "agent": "acme-cody", "serveTeams": true, "workflows": [] },
     { "agent": "acme-tessa", "serveTeams": true, "workflows": ["fleet-tessa.yml"] },
@@ -116,11 +117,16 @@ the add-on do the rest.
 
 - `serveTeams` lets the add-on add its teams to that agent. An agent that serves a team does its jobs at the same time,
   so leave it `false` for one whose jobs must not overlap.
+- `maxTeamsPerPerson` is optional: the most teams one person may have added at one time, so that one person cannot use up
+  `maxTeams`. An admin is not held to it.
 - `workflows` are exact file names. The branch is always the repository's default branch, as GitHub names it.
 - It replaces an earlier approval. A narrower one stops new entries and leaves the old ones.
-- `DELETE` withdraws it: nothing more is added or changed, what was added keeps working, and the add-on may still remove it.
-- An upgrade keeps it. Removing the add-on ends it and leaves the teams and jobs, which an admin then manages.
-- The same from a terminal: `factory addon approve-setup fleet --prefix fleet- --max 300 --serve acme-cody,acme-tessa
+- `DELETE` withdraws it: nothing more is added and what was added keeps working. The add-on may still remove a team, or take
+  members and repositories off one. The same holds for a team whose id a newer approval no longer covers.
+- An upgrade keeps it. Removing the add-on ends it and leaves the teams and jobs, which an admin then manages. **An add-on
+  installed again cannot take those teams over, and their ids cannot be used again**: each product then needs a new id and
+  starts with an empty memory. The answer to `DELETE /api/v1/addons/:name` lists them in `teamsLeft`, with this warning.
+- The same from a terminal: `factory addon approve-setup fleet --prefix fleet- --max 300 --max-per-person 5 --serve acme-cody,acme-tessa
   --jobs acme-tessa=fleet-tessa.yml,acme-thanos=fleet-thanos.yml`, `factory addon setup fleet`, `factory addon withdraw-setup fleet`.
 
 `GET` on the same path (`addons.read`) returns the approval, who gave it and when, how many teams are used, and every
@@ -138,10 +144,28 @@ teams they may change.
 In one step it makes the team, sets its members, lists it in the policies of the agents with `serveTeams`, and adds each
 approved workflow for each repository. It answers `201`, or `200` for a team that was there. Sending it again is safe, and
 after a wider approval it adds what is missing. A field left out keeps its value; without `repositories` no CI job
-changes. A repository that is no longer listed loses the add-on's own entries. Nothing else can be sent.
+changes. A repository that is no longer listed loses the add-on's own entries. Nothing else can be sent. A request that changes
+nothing writes nothing, in the ledger neither.
+
+- **Members** are people and groups (`user:`, `group:`). A service, an agent, a token or an add-on is an admin's to add; one
+  that is already in the team may be sent back.
+- **A job is for such a team only when it is named**: by `teamId` on the wake, conversation or schedule, by a chat channel an
+  admin gave the team, or by the run that starts it. The factory never picks it because the person is in it, and it does not
+  count towards `team_required`. So nobody's work moves to another memory because someone put them in a team. The add-on
+  has to send `teamId` with every job for a product. This stays so after the add-on is removed.
+- After a stop in the middle, the same request finishes what was begun.
 
 `DELETE` on the same path removes the team and only the entries the add-on added for it. An entry an admin made stays,
 and so does one that another of its products still needs. A team's id is not used again.
+
+### When an admin saves the same policy
+
+- `PUT /api/v1/agents/:id/policy` replaces the whole policy. With the current `revision` an admin may take the add-on's
+  entries away. Without a `revision`, a policy that leaves them out is refused with `409 addon_entries_dropped`; `teams` and
+  `ciJobs` in the answer name them, and nothing is changed. A stale `revision` is refused as always.
+- An entry an admin took away is no longer the add-on's. If an admin adds the same one later, it stays when the product is
+  removed. The add-on's next request for that product does add an approved entry that is missing; to stop that, make the
+  approval narrower.
 
 | Status | `error` | Meaning |
 |---|---|---|
@@ -151,29 +175,40 @@ and so does one that another of its products still needs. A team's id is not use
 | 403 | `setup_not_approved` | No approval, or it was withdrawn |
 | 403 | `team_outside_approval` | The id does not begin with the approved prefix |
 | 403 | `not_your_team` | The person did not add the team, is not in it and is no admin |
-| 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one |
-| 409 | `team_limit_reached`, `agent_full` | `maxTeams`, or 500 teams or 1,000 CI jobs for one agent |
+| 400 | `invalid_team` | A name or member that is not valid, or a new member who is no person or group |
+| 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one. When an admin deleted a team the add-on added, `DELETE` on this path frees its place |
+| 409 | `team_limit_reached`, `person_team_limit_reached` | `maxTeams`, or `maxTeamsPerPerson` for the person who asks |
+| 409 | `agent_full` | 500 teams, 1,000 CI jobs or a policy of 200 KB for one agent |
 | 409 | `team_in_use` | Removal: an admin gave the team to other agents |
 | 409 | `agent_unavailable` | An approved agent is gone, or has no policy of its own |
 | 409 | `setup_approval_changed` | The approval changed meanwhile. Send it again |
 | 422 | `repository_not_reachable` | The agent's GitHub App is not on that repository |
-| 502 | `github_unavailable` | GitHub did not answer. Nothing was changed |
+| 422 | `default_branch_not_supported` | The repository's default branch, named in the message, has a character a CI job cannot name |
+| 502 | `github_unavailable` | GitHub gave the agent's app no usable answer. Nothing was changed |
 
 ### What the factory checks, and what it leaves to the add-on
 
 The factory checks by itself, on every request: who the person is and that they signed in through this add-on; the
 approval; that each agent's GitHub App is installed on the repository, and its default branch; and that the person added
 the team, is a member of it or is an admin. It decides and writes in one go after GitHub has answered, so requests at the
-same time keep each other's entries, and a policy an admin read before is refused by its `revision`.
+same time keep each other's entries. A policy an admin read before that is refused when it is saved: by its `revision` if it
+is sent with one, and otherwise when it would leave out what the add-on added. The console always sends the revision.
 
 It trusts the add-on, and through the approval everyone who can sign in to it, for the rest:
 
 - **Which repository belongs to which product.** The factory cannot know. It makes sure only that the agents can reach it.
 - **Who may add a product.** The token proves the person and the client, not that the add-on's server sent the
   request. Somebody who can sign in could send it by hand and pass over the add-on's own rules. They can then make a team of
-  their own, up to `maxTeams`, and let the approved agents start the approved workflow files on a repository those agents
+  their own, up to `maxTeamsPerPerson` and `maxTeams`, and let the approved agents start the approved workflow files on a repository those agents
   already reach. They cannot touch a team that is not theirs. Every row in the ledger names them.
 - **Who the members are.** Whoever may change a team decides who may use its memory.
+
+### Size
+
+500 products with two CI jobs each make a policy of about 90 KB. The add-on fills one to at most 200 KB, so that an admin can
+still save it (a request may have 256 KB). Every change of a policy keeps a full copy in the configuration history, on disk
+and in the control plane's memory, so the history grows with the square of the number of products: adding 500 products one
+by one to three agents took about 40 MB. It is not shortened, because each version is a record of who changed what.
 
 ## How an agent calls it (AS6)
 

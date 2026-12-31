@@ -288,9 +288,15 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
     forget(state, name);
     addonsOf(state).delete(name);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: `addon:${name}`, type: 'action', action: 'ADDON_REMOVED', actor: principal.actor, detail: purge ? 'data deleted' : 'data kept' });
-    forgetAddonSetup(state, name, principal.actor);
+    const teamsLeft = forgetAddonSetup(state, name, principal.actor);
     await removeAddonGrants(state, name, principal.actor);
-    json(res, 200, { name, removed: true, dataDeleted: purge });
+    json(res, 200, {
+      name,
+      removed: true,
+      dataDeleted: purge,
+      // §6.20 AS7: an add-on installed again starts with no record of these, and a team's id is never used twice.
+      ...(teamsLeft.length ? { teamsLeft, warning: `${teamsLeft.length} team(s) that ${name} added stay, with their members, agents and CI jobs; an admin manages them from now on. If ${name} is installed again it cannot take them over, and their ids cannot be used for a new team: a product then needs a new id, and starts with an empty memory.` } : {}),
+    });
     return true;
   }
   return false;

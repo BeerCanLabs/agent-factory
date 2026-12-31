@@ -389,6 +389,8 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
     const approval = { teamPrefix: 'fleet-', maxTeams: 300, agents: [{ agent: 'cody', serveTeams: true, workflows: [] }, { agent: 'tessa', serveTeams: true, workflows: ['fleet-tessa.yml'] }, { agent: 'thanos', serveTeams: false, workflows: ['fleet-thanos.yml'] }] };
     const flags = ['--prefix', 'fleet-', '--max', '300', '--serve', 'cody,tessa', '--jobs', 'tessa=fleet-tessa.yml,thanos=fleet-thanos.yml'];
     assert.deepEqual(parseAddonApproval(flags), approval);
+    assert.deepEqual(parseAddonApproval([...flags, '--max-per-person', '5']), { ...approval, maxTeamsPerPerson: 5 });
+    assert.throws(() => parseAddonApproval([...flags, '--max-per-person', 'few']));
     for (const bad of [[], ['--prefix', 'fleet-'], ['--prefix', 'fleet-', '--max', 'many', '--serve', 'cody'], ['--prefix', 'fleet-', '--max', '3'], [...flags, '--ref', 'dev'], ['--prefix', 'a-', '--max', '3', '--jobs', 'tessa'], ['--max', '3', '--max', '4'], ['--prefix', '--max', '3']]) assert.throws(() => parseAddonApproval(bad), JSON.stringify(bad));
 
     const path = '/api/v1/addons/fleet/setup-approval';
@@ -407,6 +409,7 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
       assert.equal(made.code, 0, made.err);
       assert.deepEqual(JSON.parse(srv.seen.find((s) => s.method === 'PUT')!.body), approval);
       assert.match(made.out, /up to 300 teams whose ids begin with fleet- \(2 used\)[\s\S]*thanos: starts fleet-thanos\.yml on the default branch\nApproved by user:root/);
+      assert.match((await factory(home, ['addon', 'approve-setup', 'fleet', ...flags, '--max-per-person', '5'], env(srv.url))).out, /at most 5 for each person who is no admin/);
       assert.match((await factory(home, ['addon', 'setup', 'fleet'], env(srv.url))).out, /tessa: serves its teams; starts fleet-tessa\.yml/);
       assert.match((await factory(home, ['addon', 'withdraw-setup', 'fleet'], env(srv.url))).out, /No approval: fleet can add nothing/);
       assert.equal((await factory(home, ['addon', 'setup', 'absent'], env(srv.url))).code, 1);

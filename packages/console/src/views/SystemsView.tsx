@@ -571,8 +571,7 @@ export const SystemsView: React.FC = () => {
   const grantConnector = async (agentId: string) => {
     if (!grantPkg) return;
     const routes = grantRoutesFor(grantPkg, systems);
-    const policy = await factoryApi.getPolicy(agentId);
-    await factoryApi.setPolicy(agentId, policyWithGrantedRoutes(policy, routes));
+    await factoryApi.changePolicy(agentId, (policy) => policyWithGrantedRoutes(policy, routes));
     await loadData();
   };
 

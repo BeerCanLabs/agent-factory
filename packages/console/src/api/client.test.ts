@@ -442,3 +442,29 @@ it('#1329 / #1330 replies keep optional handoff fields and handback posts to the
     globalThis.fetch = previousFetch;
   }
 });
+
+it('AS7 a policy change is sent with the revision it was read with; one that crossed another is made again on what is there now', async () => {
+  let stored: Record<string, unknown> = { routes: ['models'], teams: ['east'] };
+  let revision = 1;
+  const sent: Array<Record<string, unknown>> = [];
+  const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if ((init?.method ?? 'GET') === 'GET') {
+      assert.equal(String(url), '/api/v1/agents/ada/policy?include=revision');
+      const read = answer(200, { ...stored, revision: `p1:${revision}` });
+      if (revision === 1) [stored, revision] = [{ ...stored, teams: ['east', 'fleet-shop'] }, 2]; // an add-on adds its team meanwhile
+      return read;
+    }
+    const { revision: based, ...body } = JSON.parse(String(init?.body));
+    sent.push({ based });
+    if (based !== `p1:${revision}`) return answer(409, { error: 'policy_revision_conflict' });
+    stored = body;
+    return answer(200, { ...stored, revision: 'p1:3' });
+  }) as typeof fetch;
+  const saved = await factoryApi.changePolicy('ada', (p) => ({ ...p, routes: [...p.routes, 'github'] }));
+  assert.deepEqual(saved, { routes: ['models', 'github'], teams: ['east', 'fleet-shop'] });
+  assert.deepEqual(sent, [{ based: 'p1:1' }, { based: 'p1:2' }]);
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => ((init?.method ?? 'GET') === 'GET' ? answer(200, { routes: [], revision: 'x' }) : (sent.push({ based: 'x' }), answer(409, { error: 'policy_revision_conflict' })))) as typeof fetch;
+  await assert.rejects(factoryApi.changePolicy('ada', (p) => p), /policy_revision_conflict/);
+  assert.equal(sent.length, 4, 'tried again once, not for ever');
+});
