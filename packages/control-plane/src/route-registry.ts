@@ -447,7 +447,7 @@ const AddonInstallBodySchema: JsonSchemaObject = jsonSchema.object({
 // §6.20 AS7: one approval for the products an add-on sets up.
 const AddonSetupApprovalFields = {
   teamPrefix: jsonSchema.string({ description: 'What every team id begins with; ends in a hyphen, such as fleet-' }),
-  newTeamsPerDay: jsonSchema.integer({ description: 'A circuit breaker: when the add-on would add more new teams than this within 24 hours, it can add none until an admin switches it back on. Left out: 20', minimum: 1, maximum: 500 }),
+  newTeamsPerDay: jsonSchema.integer({ description: 'A circuit breaker: when the add-on would add more new teams than this within 24 hours, it can add none until an admin switches it back on. Teams an admin adds are not counted or held up. Left out: 20', minimum: 1, maximum: 500 }),
   agents: jsonSchema.array(jsonSchema.object({
     agent: jsonSchema.string({ description: "The agent's full id" }),
     serveTeams: jsonSchema.boolean({ description: 'true: the add-on may add its teams to this agent. An agent that serves teams runs its jobs side by side' }),
@@ -474,8 +474,8 @@ const AddonSetupResponseSchema: JsonSchemaObject = jsonSchema.object({
   approval: jsonSchema.object({ ...AddonSetupApprovalFields, approvedBy: jsonSchema.string({ description: 'Who approved it' }), approvedAt: jsonSchema.string({ description: 'When' }) }, { description: 'The approval in force; null when there is none' }),
   newTeams: jsonSchema.object({
     perDay: jsonSchema.integer({ description: 'newTeamsPerDay of the approval; null when there is none' }),
-    addedLast24Hours: jsonSchema.integer({ description: 'New teams added within the last 24 hours, also those removed since; counted afresh after an admin switched it back on' }),
-    paused: jsonSchema.boolean({ description: 'true: the add-on can add no new team until an admin switches it back on' }),
+    addedLast24Hours: jsonSchema.integer({ description: 'New teams added by people who are not admins within the last 24 hours, also those removed since; counted afresh after an admin switched it back on' }),
+    paused: jsonSchema.boolean({ description: 'true: only an admin can add a new team through the add-on, until an admin switches it back on' }),
     pausedSince: jsonSchema.string({ description: 'Since when; null when it is not paused' }),
   }, { description: 'The circuit breaker for new teams' }),
   teamsUsed: jsonSchema.integer({ description: 'How many teams the add-on has' }),

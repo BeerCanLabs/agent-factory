@@ -691,7 +691,6 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     const tripped = await put(ann, 'fleet-c', small);
     assert.deepEqual([tripped.status, tripped.body.error], [409, 'new_teams_paused']);
     assert.match(tripped.body.message, /An admin can switch it back on/);
-    assert.equal((await put(root, 'fleet-d', small)).body.error, 'new_teams_paused', 'an admin through the add-on too');
     assert.equal(all(), before);
     const row = actions('ADDON_SETUP_PAUSED');
     assert.deepEqual([row.length, row[0].actor, row[0].agentId], [1, 'user:ann', 'addon:fleet']);
@@ -719,6 +718,25 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     for (const id of ['fleet-c', 'fleet-d', 'fleet-e']) assert.equal((await put(ann, id, small)).status, 201);
     assert.equal((await put(ann, 'fleet-f', small)).body.error, 'new_teams_paused');
     assert.equal(actions('ADDON_SETUP_PAUSED').length, 2);
+  });
+
+  it('AS7 a team an admin adds through the add-on is not counted, trips nothing, and is added while it is paused', async () => {
+    await approve({ newTeamsPerDay: 1 });
+    const [ann, root] = [await signIn('ann'), await signIn('root')];
+    const small = { name: 'P', members: ['user:ann'] };
+    const breaker = async () => (await call(ADMIN, 'GET', '/addons/fleet/setup-approval')).body.newTeams;
+    for (const id of ['fleet-a', 'fleet-b', 'fleet-c']) assert.equal((await put(root, id, small)).status, 201);
+    assert.deepEqual(await breaker(), { perDay: 1, addedLast24Hours: 0, paused: false, pausedSince: null });
+    assert.equal((await put(ann, 'fleet-d', small)).status, 201, 'the first that counts');
+    assert.equal((await put(root, 'fleet-e', small)).status, 201, 'also when the day is full');
+    assert.equal((await breaker()).paused, false);
+    assert.equal((await put(ann, 'fleet-f', small)).body.error, 'new_teams_paused');
+    const { pausedSince } = await breaker();
+    assert.equal((await put(root, 'fleet-g', small)).status, 201);
+    assert.equal((await put(root, 'fleet-g', small)).status, 200);
+    assert.deepEqual(await breaker(), { perDay: 1, addedLast24Hours: 1, paused: true, pausedSince }, 'and it stays paused');
+    assert.equal((await put(ann, 'fleet-h', small)).body.error, 'new_teams_paused');
+    assert.deepEqual([actions('ADDON_SETUP_PAUSED').length, actions('ADDON_SETUP_RESUMED').length], [1, 0]);
   });
 
   it('AS7 teams of an earlier day do not count, and a stopped one is finished while the add-on is paused', async () => {

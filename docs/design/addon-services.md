@@ -143,8 +143,11 @@ There is no limit on how many products an add-on may have. But when it would add
 - It stays paused, also after a restart or a new approval, until an admin (the same three privileges as the approval) sends
   `POST /api/v1/addons/:name/setup-approval/resume`, with no body. Counting then starts afresh. When it is not paused, this changes
   nothing. It is a route of its own so that a product that sends its approval again does not switch it back on unseen.
-- Every new team made through the add-on counts, whoever asked for it, also after it was removed. A repeated request does not,
-  and neither does a team an admin makes on the Teams page.
+- Every new team that somebody who is not an admin makes through the add-on counts, also after it was removed. A repeated request
+  does not.
+- A team an admin makes does not count and does not pause the add-on, on the Teams page or signed in through the add-on. An admin here is
+  who may switch it back on. So a product can give what it already has its teams at the first approval. While the add-on is
+  paused, an admin may still add a team through it; it stays paused for everybody else.
 - `GET` shows it: `"newTeams": { "perDay": 20, "addedLast24Hours": 3, "paused": false, "pausedSince": null }`.
 - The ledger has one `ADDON_SETUP_PAUSED`, with the person whose request it was, and one `ADDON_SETUP_RESUMED`. The first also goes to
   the factory's event bus, as a budget alert does. That is the whole alert: the factory itself sends no message to a person
@@ -250,7 +253,7 @@ and so does one that another of its products still needs. A team's id is not use
 | 400 | `invalid_team` | A name or member that is not valid, or a new member who is no person or group |
 | 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one, whoever asks. When an admin deleted a team the add-on added, `DELETE` on this path frees its place |
 | 409 | `last_member` | Nobody would be left in the team. Put somebody else in it first, remove the team, or ask an admin |
-| 409 | `new_teams_paused` | More new teams within 24 hours than `newTeamsPerDay`. An admin switches it back on; `pausedSince` says since when |
+| 409 | `new_teams_paused` | More new teams within 24 hours than `newTeamsPerDay`, and the person is not an admin. An admin switches it back on; `pausedSince` says since when |
 | 409 | `agent_full` | The factory is full for that agent: it holds 500 teams, 1,000 CI jobs and a policy of 200 KB for one. Nobody chose this as a limit |
 | 409 | `team_in_use` | Removal: an admin gave the team to other agents |
 | 409 | `agent_unavailable` | An approved agent is gone, or has no policy of its own, and the request does more than take members or repositories off |

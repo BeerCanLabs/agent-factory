@@ -292,7 +292,7 @@ class Refusal extends Error {
   }
 }
 
-type Person = { actor: string; admin: boolean; /** The sign-in was narrowed to a few rights. */ narrowed: boolean };
+type Person = { actor: string; admin: boolean; /** May switch a paused add-on back on, so the breaker does not hold this person up or count what they add. */ mayResume: boolean; /** The sign-in was narrowed to a few rights. */ narrowed: boolean };
 
 /** The person signed in through this add-on, or undefined when the caller is anybody else. */
 async function personOf(state: FactoryState, req: http.IncomingMessage, addon: string): Promise<{ who?: Person; caller?: string }> {
@@ -305,8 +305,11 @@ async function personOf(state: FactoryState, req: http.IncomingMessage, addon: s
   if (!throughAddon || !principal.actor.startsWith('user:') || principal.onBehalfOf) return { caller: principal.actor };
   const grants = authorizationGrantsFor(state, principal);
   if (!grants.ok) throw new Refusal(grants.status, grants.error, 'the grants could not be read');
-  const admin = authorize({ principal, privilege: 'groups.manage', ...(grants.grants ? { resource: { grants: grants.grants } } : {}) }).allowed;
-  return { who: { actor: principal.actor, admin, narrowed: principal.keyScopes !== undefined }, caller: principal.actor };
+  const holds = (privilege: 'policy.set' | 'groups.manage' | 'addons.manage'): boolean => authorize({ principal, privilege, ...(grants.grants ? { resource: { grants: grants.grants } } : {}) }).allowed;
+  const admin = holds('groups.manage');
+  // The same three as for the resume route (changeApproval).
+  const mayResume = admin && holds('policy.set') && holds('addons.manage');
+  return { who: { actor: principal.actor, admin, mayResume, narrowed: principal.keyScopes !== undefined }, caller: principal.actor };
 }
 
 /** The person who added a team counts until they have been in it, and until it is made. From then on, who is in it does. */
@@ -390,7 +393,7 @@ function plan(state: FactoryState, addon: string, who: Person, teamId: string, b
   if (before && !team && teams.isUsed(teamId)) throw new Refusal(409, 'team_id_used', `the team ${teamId} was deleted, or its record cannot be read; its id is not used again. DELETE /api/v1/addons/${addon}/teams/${teamId} frees its place; then add the product with another id`);
   if (before && !mayManage(state, who, before)) throw new Refusal(403, 'not_your_team', 'only the people in this team, the person who added it while they have not been in it, and an admin may change it');
   if (!before && team) throw new Refusal(409, 'team_exists', `${teamId} is a team this add-on did not add`);
-  if (!before && pausedSince) throw paused(addon, approval.newTeamsPerDay, pausedSince);
+  if (!before && pausedSince && !who.mayResume) throw paused(addon, approval.newTeamsPerDay, pausedSince);
   const fields = fieldsOf(body, team, who);
   for (const { agent } of approval.agents) {
     if (state.agents.has(agent) && state.policies.has(agent) && !state.policies.isDamaged(agent)) continue;
@@ -494,7 +497,8 @@ async function putTeam(state: FactoryState, addon: string, who: Person, teamId: 
   if (!renamed && !recorded && !policies.size) return { created: false, answer: shown(state, recordOf(state, addon), next, agentsServing(state, teamId)) };
 
   const saved = recordOf(state, addon);
-  if (!before && approval) {
+  const counts = !before && !who.mayResume;
+  if (counts && approval) {
     const added = lastDay(saved);
     if (added.length >= approval.newTeamsPerDay) {
       save(state, { ...saved, newTeams: added, pausedSince: now });
@@ -506,7 +510,7 @@ async function putTeam(state: FactoryState, addon: string, who: Person, teamId: 
 
   // The record goes first and names every entry that is about to exist, so after a crash the same request finishes it.
   const creating = !had || before?.creating === true;
-  if (recorded) saveTeam(state, addon, { ...next, jobs: [...next.jobs, ...stale], ...(creating ? { creating } : {}) }, before ? undefined : now);
+  if (recorded) saveTeam(state, addon, { ...next, jobs: [...next.jobs, ...stale], ...(creating ? { creating } : {}) }, counts ? now : undefined);
   let team = had;
   if (renamed) {
     try {
