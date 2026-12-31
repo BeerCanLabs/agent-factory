@@ -29,6 +29,7 @@ import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { grantExistingAgentsOnce } from './action-grants.js';
 import { reconcileAddons } from './addons.js';
+import { endSignIns } from './connections.js';
 import { liveRuns, activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, googleIdentityToken, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, ReadyContainers, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { ReadyPoolSettings, readyPool } from './ready-pool.js';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
@@ -546,6 +547,7 @@ const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
   mailboxStore: new FileMailboxStore(join(DATA_DIR, 'mailboxes')),
   gatekeeperIngressUrl: process.env.GATEKEEPER_INGRESS_URL,
   addonsDir: process.env.FACTORY_ADDONS_DIR || join(DATA_DIR, 'addons'),
+  githubReposDir: join(DATA_DIR, 'github-repos'),
   // §6.20 (TSK-514): the add-on host. Docker on compose; ECS and Cloud Run follow (TSK-516, TSK-517). Off with FACTORY_ADDONS=off.
   ...(process.env.FACTORY_ADDONS !== 'off' && process.env.FACTORY_RUNTIME === 'docker'
     ? {
@@ -831,9 +833,11 @@ setTimeout(() => void checkSegments().catch((err) => console.error(`[control-pla
 const shipLast = async () => {
   await checkpointer?.drain();
 };
+/** A person's token at another service must not outlive this process unrecorded (GAP-572). Before the lease goes: it adds rows. */
+const lastSignIns = () => endSignIns(state, 5000);
 const lastEvents = () => bus?.close().catch(() => undefined);
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
-  process.once(sig, () => void shipLast().catch(checkpointFailed).then(releaseLease).catch(() => undefined).then(lastEvents).catch(() => undefined).finally(() => process.exit(0)));
+  process.once(sig, () => void lastSignIns().then(shipLast).catch(checkpointFailed).then(releaseLease).catch(() => undefined).then(lastEvents).catch(() => undefined).finally(() => process.exit(0)));
 }
 
 const busSink = busSinkFromEnv(process.env, awsCli);
@@ -934,6 +938,7 @@ handOver = () => {
     // An answer that takes longer than this was never given: the caller asks the new instance.
     await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3000))]);
     clearInterval(settle);
+    await lastSignIns();
     server.closeAllConnections();
     acceptingRows = false;
     for (let attempt = 1; ; attempt++) {
