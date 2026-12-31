@@ -1509,6 +1509,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
   const prevRepo = agent.repo;
   const prevCommit = agent.commit;
   const prevModel = agent.model;
+  const prevApprovedModels = agent.approvedModels ? [...agent.approvedModels] : undefined;
   const prevDeployedCommit = agent.deployedCommit;
   const prevDeployedSkills = agent.deployedSkills ? [...agent.deployedSkills] : undefined;
   const prevDeployedRuntime = agent.deployedRuntime ? { ...agent.deployedRuntime } : undefined;
@@ -1526,6 +1527,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     agent.repo = prevRepo;
     agent.commit = prevCommit;
     if (prevModel === undefined) delete agent.model; else agent.model = prevModel;
+    if (prevApprovedModels) agent.approvedModels = prevApprovedModels;
     if (prevDeployedCommit === undefined) delete agent.deployedCommit; else agent.deployedCommit = prevDeployedCommit;
     if (prevDeployedSkills === undefined) delete agent.deployedSkills; else agent.deployedSkills = prevDeployedSkills;
     if (prevDeployedRuntime === undefined) delete agent.deployedRuntime; else agent.deployedRuntime = prevDeployedRuntime;
@@ -1680,8 +1682,8 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     registryOf(state).save(agent);
 
     ledgerVersion(state, stored, principal.actor);
-    for (const s of validatedSkills) approveSkillActions(state, agent.id, s.id, principal);
-    await detachDisallowedPersonalModelsOnAgent(state, agent.id, principal.actor, 'agent converted (D15)');
+    for (const s of validatedSkills) approveSkillActions(state, agent.id, s.id, principal, policyChanges);
+    await detachDisallowedPersonalModelsOnAgent(state, agent.id, principal.actor, 'agent converted (D15)', policyChanges);
 
     state.ledger.append({
       timestamp: new Date().toISOString(),

@@ -1,7 +1,7 @@
 # Add-on services
 
-Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS7), Dale's decisions on 2026-12-22 and 2026-12-27; the wording of AS7 awaits the
-owner's approval. Gaps: GAP-423; GAP-540 for AS6; GAP-571 for AS7. Tasks: TSK-514 to TSK-518; TSK-710 and TSK-711 for AS6; TSK-746 for AS7.
+Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS7), Dale's decisions on 2026-12-22, 2026-12-27 and 2026-12-31 (AS7).
+Gaps: GAP-423; GAP-540 for AS6; GAP-571 for AS7. Tasks: TSK-514 to TSK-518; TSK-710 and TSK-711 for AS6; TSK-746 for AS7.
 
 An add-on service is a web service that a product built for the factory needs, such as the BCL Fleet's Product
 Portal. The factory runs it, so the product brings no hosting or identity provider of its own.
@@ -105,8 +105,7 @@ the add-on do the rest.
 ```json
 {
   "teamPrefix": "fleet-",
-  "maxTeams": 300,
-  "maxTeamsPerPerson": 5,
+  "newTeamsPerDay": 20,
   "agents": [
     { "agent": "acme-cody", "serveTeams": true, "workflows": [] },
     { "agent": "acme-tessa", "serveTeams": true, "workflows": ["fleet-tessa.yml"] },
@@ -117,8 +116,8 @@ the add-on do the rest.
 
 - `serveTeams` lets the add-on add its teams to that agent. An agent that serves a team does its jobs at the same time,
   so leave it `false` for one whose jobs must not overlap.
-- `maxTeamsPerPerson` is optional: the most teams one person may have added at one time, so that one person cannot use up
-  `maxTeams`. An admin is not held to it.
+- `newTeamsPerDay` is a circuit breaker, from 1 to 500, and 20 when it is left out. See [Too many new teams](#too-many-new-teams).
+- `hookTeams` is optional, for one agent, and `false` when it is left out. See [A webhook that names a team](#a-webhook-that-names-a-team).
 - `workflows` are exact file names. The branch is always the repository's default branch, as GitHub names it.
 - It replaces an earlier approval. A narrower one stops new entries and leaves the old ones.
 - `DELETE` withdraws it: nothing more is added and what was added keeps working. The add-on may still remove a team, or take
@@ -126,12 +125,44 @@ the add-on do the rest.
 - An upgrade keeps it. Removing the add-on ends it and leaves the teams and jobs, which an admin then manages. **An add-on
   installed again cannot take those teams over, and their ids cannot be used again**: each product then needs a new id and
   starts with an empty memory. The answer to `DELETE /api/v1/addons/:name` lists them in `teamsLeft`, with this warning.
-- The same from a terminal: `factory addon approve-setup fleet --prefix fleet- --max 300 --max-per-person 5 --serve acme-cody,acme-tessa
-  --jobs acme-tessa=fleet-tessa.yml,acme-thanos=fleet-thanos.yml`, `factory addon setup fleet`, `factory addon withdraw-setup fleet`.
+- The same from a terminal: `factory addon approve-setup fleet --prefix fleet- --new-per-day 20 --serve acme-cody,acme-tessa
+  --jobs acme-tessa=fleet-tessa.yml,acme-thanos=fleet-thanos.yml`, `factory addon setup fleet`, `factory addon resume-setup fleet`, `factory addon withdraw-setup fleet`. `--hook-teams <agent,...>` sets `hookTeams`.
 
 `GET` on the same path (`addons.read`) returns the approval, who gave it and when, how many teams are used, and every
 team. A person signed in through the add-on gets the same answer from `GET /api/v1/addons/:name/teams`, with only the
 teams they may change.
+
+### Too many new teams
+
+There is no limit on how many products an add-on may have. But when it would add more new teams than `newTeamsPerDay` within
+24 hours, something is probably wrong, and it is paused: that request and each later one for a new team gets
+`409 new_teams_paused`. Changing, finishing and removing teams it has goes on.
+
+- It stays paused, also after a restart or a new approval, until an admin (the same three privileges as the approval) sends
+  `POST /api/v1/addons/:name/setup-approval/resume`, with no body. Counting then starts afresh. When it is not paused, this changes
+  nothing. It is a route of its own so that a product that sends its approval again does not switch it back on unseen.
+- Every new team made through the add-on counts, whoever asked for it, also after it was removed. A repeated request does not,
+  and neither does a team an admin makes on the Teams page.
+- `GET` shows it: `"newTeams": { "perDay": 20, "addedLast24Hours": 3, "paused": false, "pausedSince": null }`.
+- The ledger has one `ADDON_SETUP_PAUSED`, with the person whose request it was, and one `ADDON_SETUP_RESUMED`. The first also goes to
+  the factory's event bus, as a budget alert does. The factory itself sends no message to a person (GAP-047), so where no
+  bus is connected an admin sees it only here, in the ledger and in the add-on.
+
+### A webhook that names a team
+
+A run that a webhook starts (`POST /api/v1/hooks/:agent`) has no team. With `"hookTeams": true` on an agent in the approval, a call
+to that agent's webhook may name one, in a top-level `teamId` of its JSON body. An add-on needs this to wake an agent for a
+product when no person asks.
+
+- Whoever starts a job must be allowed to act for its team (RT9). Here an admin allows it, in the approval: **whoever holds that
+  agent's webhook secret may start it for any team this add-on made.** So set it only for an agent whose webhook secret the add-on
+  alone holds, never for one whose secret is also in the products' own systems. A run a webhook starts names no person.
+- The team counts only when the body is signed with that secret (HMAC). It must be a team this add-on made, not an admin's or
+  another add-on's, and the agent must serve it. Anything else gets `403 team_not_allowed`, starts nothing, and is in the
+  ledger as `TEAM_REFUSED`.
+- Without `hookTeams`, or after the approval is withdrawn, a `teamId` in the body means nothing and the run has no team. The same
+  holds for a call with the plain secret header and for one from GitHub (`X-GitHub-Event`).
+- `hookTeams` needs `serveTeams`.
 
 ### One product
 
@@ -153,7 +184,10 @@ nothing writes nothing, in the ledger neither.
   admin gave the team, or by the run that starts it. The factory never picks it because the person is in it, and it does not
   count towards `team_required`. So nobody's work moves to another memory because someone put them in a team. The add-on
   has to send `teamId` with every job for a product. This stays so after the add-on is removed.
-- After a stop in the middle, the same request finishes what was begun.
+- After a stop in the middle, the same request finishes what was begun, and writes the `TEAM_CREATED` row if it may be missing.
+  So after a stop at the wrong moment that row can be there twice. If an admin made a team with that id meanwhile, it is the
+  admin's: the add-on neither lists, changes nor removes it.
+- While an approved agent is gone, members and repositories can still be taken off; such a request adds nothing.
 
 `DELETE` on the same path removes the team and only the entries the add-on added for it. An entry an admin made stays,
 and so does one that another of its products still needs. A team's id is not used again.
@@ -177,10 +211,10 @@ and so does one that another of its products still needs. A team's id is not use
 | 403 | `not_your_team` | The person did not add the team, is not in it and is no admin |
 | 400 | `invalid_team` | A name or member that is not valid, or a new member who is no person or group |
 | 409 | `team_exists`, `team_id_used` | The add-on did not add this team, or its id belonged to a deleted one. When an admin deleted a team the add-on added, `DELETE` on this path frees its place |
-| 409 | `team_limit_reached`, `person_team_limit_reached` | `maxTeams`, or `maxTeamsPerPerson` for the person who asks |
-| 409 | `agent_full` | 500 teams, 1,000 CI jobs or a policy of 200 KB for one agent |
+| 409 | `new_teams_paused` | More new teams within 24 hours than `newTeamsPerDay`. An admin switches it back on; `pausedSince` says since when |
+| 409 | `agent_full` | The factory is full for that agent: it holds 500 teams, 1,000 CI jobs and a policy of 200 KB for one. Nobody chose this as a limit |
 | 409 | `team_in_use` | Removal: an admin gave the team to other agents |
-| 409 | `agent_unavailable` | An approved agent is gone, or has no policy of its own |
+| 409 | `agent_unavailable` | An approved agent is gone, or has no policy of its own, and the request does more than take members or repositories off |
 | 409 | `setup_approval_changed` | The approval changed meanwhile. Send it again |
 | 422 | `repository_not_reachable` | The agent's GitHub App is not on that repository |
 | 422 | `default_branch_not_supported` | The repository's default branch, named in the message, has a character a CI job cannot name |
@@ -199,8 +233,8 @@ It trusts the add-on, and through the approval everyone who can sign in to it, f
 - **Which repository belongs to which product.** The factory cannot know. It makes sure only that the agents can reach it.
 - **Who may add a product.** The token proves the person and the client, not that the add-on's server sent the
   request. Somebody who can sign in could send it by hand and pass over the add-on's own rules. They can then make a team of
-  their own, up to `maxTeamsPerPerson` and `maxTeams`, and let the approved agents start the approved workflow files on a repository those agents
-  already reach. They cannot touch a team that is not theirs. Every row in the ledger names them.
+  their own, and let the approved agents start the approved workflow files on a repository those agents
+  already reach. They cannot touch a team that is not theirs, and when they make too many the add-on is paused, for everybody. Every row in the ledger names them.
 - **Who the members are.** Whoever may change a team decides who may use its memory.
 
 ### Size

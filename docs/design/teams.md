@@ -12,7 +12,8 @@ and no other; jobs of an agent that serves teams run at the same time.
   ([Add-on services](addon-services.md#how-it-sets-up-products-as7)). A team it added has `addedBy`, and a job is for it only
   when a `teamId`, a channel or the starting run names it. The first team an agent serves lets it do jobs at the same time.
 - A wake, a conversation or a schedule names its team in the top-level field `teamId`. It is never read from the message
-  or `input`. The control plane checks that the caller may act for the team and that the agent serves it before a run
+  or `input`, except from the signed body of a webhook an admin allowed this for
+  ([A webhook that names a team](addon-services.md#a-webhook-that-names-a-team)). The control plane checks that the caller may act for the team and that the agent serves it before a run
   exists; otherwise 403.
 - A service, a token, an add-on or another agent needs to be listed by name. A group it belongs to is not enough.
 - With no `teamId`: a channel an admin gave to a team decides, for people in that team. Otherwise the one team of the

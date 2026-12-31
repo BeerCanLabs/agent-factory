@@ -68,11 +68,11 @@ export function runEvent(run: RunSnapshot): FactoryEvent {
   };
 }
 
-/** Events worth putting on an enterprise bus: run outcomes and blocks, budget alerts, crashes, approval requests. */
+/** Events worth putting on an enterprise bus: run outcomes and blocks, budget alerts, crashes, approval requests, an add-on stopped for adding too many teams (AS7). */
 export function isBusWorthy(e: FactoryEvent): boolean {
   if (e.kind === 'progress') return false;
   if (e.kind === 'run') return !['QUEUED', 'STARTING', 'WORKING'].includes(e.run.state);
-  return e.event.type === 'budget.alert' || e.event.type === 'crash' || e.event.action === 'APPROVAL_REQUESTED';
+  return e.event.type === 'budget.alert' || e.event.type === 'crash' || e.event.action === 'APPROVAL_REQUESTED' || e.event.action === 'ADDON_SETUP_PAUSED';
 }
 
 export type BusSink = {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { memoryAddonHost, MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { TeamStore } from '@beercanlabs/factory-registrar';
+import { isBusWorthy } from '@beercanlabs/factory-inspector';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { githubAppSecretNames } from './github-app-names.js';
@@ -29,7 +30,7 @@ const IMAGE = `ghcr.io/example/portal@sha256:${'a'.repeat(64)}`;
 const PEM = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
 const APPROVAL = {
   teamPrefix: 'fleet-',
-  maxTeams: 3,
+  newTeamsPerDay: 20,
   agents: [
     { agent: 'cody', serveTeams: true, workflows: [] },
     { agent: 'tessa', serveTeams: true, workflows: ['fleet-tessa.yml'] },
@@ -218,7 +219,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.equal((await call('', 'PUT', '/addons/fleet/setup-approval', APPROVAL)).status, 401);
     assert.equal((await approve({ agents: [{ agent: 'nobody', serveTeams: true, workflows: [] }] })).status, 422);
     assert.equal((await approve({ agents: [{ agent: '*', serveTeams: true, workflows: [] }] })).status, 400);
-    assert.equal((await approve({ maxTeams: 100000 })).status, 400);
+    assert.equal((await approve({ newTeamsPerDay: 100000 })).status, 400);
     assert.equal((await call(ADMIN, 'PUT', '/addons/absent/setup-approval', APPROVAL)).status, 404);
     assert.equal((await call(ann, 'GET', '/addons/fleet/teams')).body.approval, null);
     const root = await signIn('root');
@@ -309,8 +310,8 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.equal((await put(ann, 'fleet-shop', { name: 'Shop 2' })).body.team.members.join(), 'user:bob', 'a list left out is kept');
   });
 
-  it('AS7 requests at the same time keep each other\'s entries, and never pass the maximum', async () => {
-    await approve({ maxTeams: 12 });
+  it('AS7 requests at the same time keep each other\'s entries, and never pass the daily number', async () => {
+    await approve({ newTeamsPerDay: 12 });
     const people = [await signIn('ann'), await signIn('bob'), await signIn('eve')];
     for (let i = 0; i < 16; i++) repos[`acme/p${i}`] = 'main';
     const other = call(ADMIN, 'PUT', '/agents/other/policy', { ...POLICY, tokensPerMinute: 7 });
@@ -318,7 +319,8 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     await other;
     const made = out.map((r, i) => ({ ...r, id: `fleet-p${i}` })).filter((r) => r.status === 201).map((r) => r.id).sort();
     assert.equal(made.length, 12);
-    assert.ok(out.filter((r) => r.status !== 201).every((r) => r.body.error === 'team_limit_reached'));
+    assert.ok(out.filter((r) => r.status !== 201).every((r) => r.body.error === 'new_teams_paused'));
+    assert.equal(actions('ADDON_SETUP_PAUSED').length, 1, 'said once');
     assert.deepEqual([...policy('tessa').teams!].sort(), made);
     assert.deepEqual([...policy('cody').teams!].sort(), made);
     for (const a of ['tessa', 'thanos']) assert.deepEqual(policy(a).ciJobs!.map((j) => j.repository.replace('acme/', 'fleet-')).sort(), made, a);
@@ -381,8 +383,8 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     await approve();
     const ann = await signIn('ann');
     assert.equal((await put(ann, 'fleet-shop')).status, 201);
-    assert.equal((await approve({ maxTeams: 1, agents: [APPROVAL.agents[0]] })).body.teamsUsed, 1);
-    assert.equal((await put(ann, 'fleet-desk')).body.error, 'team_limit_reached');
+    assert.equal((await approve({ newTeamsPerDay: 1, agents: [APPROVAL.agents[0]] })).body.teamsUsed, 1);
+    assert.equal((await put(ann, 'fleet-desk')).body.error, 'new_teams_paused');
     assert.equal((await put(ann, 'fleet-shop')).status, 200);
     assert.equal(policy('thanos').ciJobs!.length, 1);
     assert.equal((await call(ann, 'DELETE', '/addons/fleet/teams/fleet-shop')).status, 200);
@@ -400,7 +402,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
   });
 
   it('AS7 500 products fit, and the 501st is refused with nothing changed', async () => {
-    await approve({ maxTeams: 500 });
+    await approve();
     const ann = await signIn('ann');
     const ids = Array.from({ length: 499 }, (_, i) => `ops-${i}`);
     for (const id of ids) state.teams!.create({ id, name: id });
@@ -409,6 +411,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     const before = all();
     const r = await put(ann, 'fleet-desk', { ...SHOP, repositories: ['acme/desk'] });
     assert.deepEqual([r.status, r.body.error, r.body.agent], [409, 'agent_full', 'tessa']);
+    assert.match(r.body.message, /the factory is full for tessa: one agent can serve 500 teams\. .*not a limit somebody set/);
     assert.equal(all(), before);
     const { revision, ...full } = (await call(ADMIN, 'GET', '/agents/tessa/policy?include=revision')).body;
     assert.equal((await call(ADMIN, 'PUT', '/agents/tessa/policy', { ...full, revision })).status, 200, 'an admin can still save a policy this long');
@@ -565,7 +568,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
   });
 
   it('AS7 a stop after the record and before the team: the same request finishes it; a deleted team says how to free its place', async () => {
-    await approve({ maxTeams: 1, maxTeamsPerPerson: 1 });
+    await approve();
     const ann = await signIn('ann');
     const file = join(dir, 'addons', 'setup', 'fleet.json');
     let atStop = '';
@@ -591,24 +594,124 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     const gone = await put(ann, 'fleet-shop');
     assert.deepEqual([gone.status, gone.body.error], [409, 'team_id_used']);
     assert.match(gone.body.message, /DELETE \/api\/v1\/addons\/fleet\/teams\/fleet-shop frees its place/);
-    assert.equal((await put(ann, 'fleet-desk')).body.error, 'team_limit_reached');
     assert.equal((await call(ann, 'DELETE', '/addons/fleet/teams/fleet-shop')).status, 200);
     assert.equal((await put(ann, 'fleet-desk')).status, 201);
   });
 
-  it('AS7 one person adds at most maxTeamsPerPerson teams; others and an admin are not held back by it', async () => {
-    assert.equal((await approve({ maxTeams: 10, maxTeamsPerPerson: 2 })).body.approval.maxTeamsPerPerson, 2);
-    const [ann, bob, root] = [await signIn('ann'), await signIn('bob'), await signIn('root')];
+  it('AS7 more new teams in a day than is normal pause the add-on until an admin switches it back on', async () => {
+    const { newTeamsPerDay: _n, ...usual } = APPROVAL;
+    assert.equal((await call(ADMIN, 'PUT', '/addons/fleet/setup-approval', usual)).body.approval.newTeamsPerDay, 20, 'when left out');
+    assert.equal((await approve({ newTeamsPerDay: 2 })).status, 200);
+    const [ann, root] = [await signIn('ann'), await signIn('root')];
     const small = { name: 'P', members: ['user:ann'] };
-    const both = await Promise.all(['a', 'b', 'c'].map((x) => put(ann, `fleet-${x}`, small)));
-    assert.deepEqual(both.map((r) => r.status).sort(), [201, 201, 409]);
-    assert.equal(both.find((r) => r.status === 409)!.body.error, 'person_team_limit_reached');
-    const mine = state.teams!.list()[0].id;
-    assert.equal((await put(ann, mine, { name: 'Q' })).status, 200, 'she may still change hers');
-    assert.equal((await put(bob, 'fleet-d', small)).status, 201, 'being a member of bob\'s takes none of ann\'s places');
-    for (const x of ['e', 'f', 'g']) assert.equal((await put(root, `fleet-${x}`, small)).status, 201);
-    assert.equal((await call(ann, 'DELETE', `/addons/fleet/teams/${mine}`)).status, 200);
-    assert.equal((await put(ann, 'fleet-h', small)).status, 201);
+    const breaker = async (who = ADMIN, path = '/addons/fleet/setup-approval') => (await call(who, 'GET', path)).body.newTeams;
+    const resume = (who = ADMIN) => call(who, 'POST', '/addons/fleet/setup-approval/resume');
+
+    // An admin's own teams do not count, a repeat does not, and a removed team still does.
+    for (const id of ['fleet-own', 'ops']) assert.equal((await call(ADMIN, 'POST', '/teams', { id, name: id })).status, 201);
+    for (const id of ['fleet-a', 'fleet-b', 'fleet-a']) assert.ok((await put(ann, id, small)).status < 300);
+    assert.equal((await call(ann, 'DELETE', '/addons/fleet/teams/fleet-b')).status, 200);
+    assert.deepEqual(await breaker(), { perDay: 2, addedLast24Hours: 2, paused: false, pausedSince: null });
+    assert.equal((await put(ann, 'fleet-x', { ...small, repositories: ['acme/absent'] })).body.error, 'repository_not_reachable');
+    assert.equal((await breaker()).paused, false, 'a request that could add nothing trips nothing');
+
+    const before = all();
+    const tripped = await put(ann, 'fleet-c', small);
+    assert.deepEqual([tripped.status, tripped.body.error], [409, 'new_teams_paused']);
+    assert.match(tripped.body.message, /An admin can switch it back on/);
+    assert.equal((await put(root, 'fleet-d', small)).body.error, 'new_teams_paused', 'an admin through the add-on too');
+    assert.equal(all(), before);
+    const row = actions('ADDON_SETUP_PAUSED');
+    assert.deepEqual([row.length, row[0].actor, row[0].agentId], [1, 'user:ann', 'addon:fleet']);
+    assert.equal(isBusWorthy({ kind: 'ledger', agentId: row[0].agentId, event: row[0] }), true, 'the bus takes it to the admins');
+
+    // It holds after a restart, a day later, after a new approval, and after a withdrawal.
+    const file = join(dir, 'addons', 'setup', 'fleet.json');
+    await restart(() => {
+      const r = JSON.parse(readFileSync(file, 'utf8'));
+      writeFileSync(file, JSON.stringify({ ...r, newTeams: r.newTeams.map(() => '2020-01-01T00:00:00.000Z') }));
+    });
+    assert.deepEqual(await breaker(ann, '/addons/fleet/teams'), { perDay: 2, addedLast24Hours: 0, paused: true, pausedSince: tripped.body.pausedSince });
+    assert.equal((await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval')).body.newTeams.paused, true);
+    assert.equal((await approve({ newTeamsPerDay: 3 })).body.newTeams.paused, true);
+    assert.equal((await put(ann, 'fleet-c', small)).body.error, 'new_teams_paused');
+
+    // What is there can be changed and removed.
+    assert.equal((await put(ann, 'fleet-a', { name: 'Q', repositories: ['acme/shop'] })).status, 200);
+    assert.equal((await call(ann, 'DELETE', '/addons/fleet/teams/fleet-a')).status, 200);
+
+    assert.equal((await resume(ann)).status, 403);
+    assert.equal((await breaker()).paused, true);
+    for (let i = 0; i < 2; i++) assert.deepEqual((await resume()).body.newTeams, { perDay: 3, addedLast24Hours: 0, paused: false, pausedSince: null });
+    assert.deepEqual(actions('ADDON_SETUP_RESUMED').map((r) => r.actor), ['token:admin']);
+    for (const id of ['fleet-c', 'fleet-d', 'fleet-e']) assert.equal((await put(ann, id, small)).status, 201);
+    assert.equal((await put(ann, 'fleet-f', small)).body.error, 'new_teams_paused');
+    assert.equal(actions('ADDON_SETUP_PAUSED').length, 2);
+  });
+
+  it('AS7 teams of an earlier day do not count, and a stopped one is finished while the add-on is paused', async () => {
+    await approve({ newTeamsPerDay: 1 });
+    const ann = await signIn('ann');
+    const file = join(dir, 'addons', 'setup', 'fleet.json');
+    const small = { name: 'P', members: ['user:ann'] };
+    assert.equal((await put(ann, 'fleet-a', small)).status, 201);
+    const edit = (change: (r: any) => any) => restart(() => writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, 'utf8'))))));
+    await edit((r) => ({ ...r, newTeams: [new Date(Date.now() - 25 * 3_600_000).toISOString()] }));
+    assert.equal((await put(ann, 'fleet-b', small)).status, 201);
+    assert.equal((await put(ann, 'fleet-c', small)).body.error, 'new_teams_paused');
+    await edit((r) => ({ ...r, teams: [...r.teams, { id: 'fleet-half', createdBy: 'user:ann', createdAt: r.pausedSince, repositories: [], agents: [], jobs: [] }] }));
+    assert.equal((await put(ann, 'fleet-half', small)).status, 201);
+  });
+
+  it('AS7 RT9 a signed webhook call names a team only where the approval lets it, and only one this add-on made', async () => {
+    const SIGN = 'cody-hook-value-0123456789'; // secret-scan:allow (test fixture)
+    state.providers = [...state.providers, envProvider({ CODY_HOOK: SIGN })];
+    for (const id of ['cody', 'tessa']) state.agents.set(id, { ...state.agents.get(id)!, state: 'SLEEPING', triggers: [{ type: 'webhook', secretRef: 'CODY_HOOK' }] } as never);
+    const [cody, ...others] = APPROVAL.agents;
+    const allow = () => approve({ agents: [{ ...cody, hookTeams: true }, ...others] });
+    assert.deepEqual((await allow()).body.approval.agents[0], { ...cody, hookTeams: true });
+    const ann = await signIn('ann');
+    assert.equal((await put(ann, 'fleet-shop')).status, 201);
+    // An admin's team with the add-on's prefix, and one another add-on made; cody serves both.
+    for (const id of ['fleet-ops', 'desk-x']) state.teams!.create({ id, name: id }, ...(id === 'desk-x' ? ['addon:desk'] : []));
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: [...p.teams, 'fleet-ops', 'desk-x'] }))).status, 200);
+
+    let n = 0;
+    const hook = async (agent: string, teamId: unknown, headers?: Record<string, string>) => {
+      const body = JSON.stringify({ event: 'stalled', n: n++, ...(teamId === undefined ? {} : { teamId }) });
+      const sign = { 'x-factory-signature': `sha256=${createHmac('sha256', SIGN).update(body).digest('hex')}` };
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/hooks/${agent}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(headers ?? sign), ...(headers?.['x-github-event'] ? sign : {}) }, body });
+      const out = (await res.json()) as { runId?: string; error?: string; message?: string };
+      return { status: res.status, error: out.error, message: out.message, teamId: out.runId ? (state.runs.get(out.runId)?.teamId ?? null) : undefined };
+    };
+    const started = (r: { status: number; teamId?: string | null }) => [r.status, r.teamId];
+
+    assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, 'fleet-shop']);
+    assert.ok(ledger.query().some((e) => e.agentId === 'cody' && e.teamId === 'fleet-shop' && e.runId), 'the run\'s rows name the team');
+    assert.deepEqual(started(await hook('cody', undefined)), [202, null]);
+    for (const team of ['fleet-ops', 'desk-x', 'absent', '', 7, ['fleet-shop']]) {
+      const r = await hook('cody', team);
+      assert.deepEqual([r.status, r.error], [403, 'team_not_allowed'], JSON.stringify(team));
+      assert.match(r.message!, /only a team that fleet made and that cody serves/);
+    }
+    assert.equal(actions('TEAM_REFUSED').length, 6);
+
+    // A bad signature starts nothing. The plain secret and GitHub prove no such thing, so the name means nothing.
+    assert.equal((await hook('cody', 'fleet-shop', { 'x-factory-signature': `sha256=${'0'.repeat(64)}` })).status, 401);
+    assert.deepEqual(started(await hook('cody', 'fleet-shop', { 'x-factory-secret': SIGN })), [202, null]);
+    assert.deepEqual(started(await hook('cody', 'fleet-shop', { 'x-github-event': 'push' })), [202, null]);
+    // No flag for this agent: as without this feature. Its approved team is there all the same.
+    assert.deepEqual(started(await hook('tessa', 'fleet-shop')), [202, null]);
+
+    // The agent serves the team no more.
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: ['fleet-ops'] }))).status, 200);
+    assert.equal((await hook('cody', 'fleet-shop')).status, 403);
+    assert.equal((await put(ann, 'fleet-shop')).status, 200);
+    assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, 'fleet-shop']);
+    assert.equal((await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval')).status, 200);
+    assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, null]);
+    await approve();
+    assert.deepEqual(started(await hook('cody', 'fleet-shop')), [202, null], 'a new approval without the flag');
   });
 
   it('AS7 a policy the add-on filled can always be saved by an admin', async () => {
@@ -633,7 +736,7 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
   });
 
   it('AS7 a list of teams reads each policy once, however many teams there are', async () => {
-    await approve({ maxTeams: 40 });
+    await approve({ newTeamsPerDay: 40 });
     const root = await signIn('root');
     for (let i = 0; i < 30; i++) assert.equal((await put(root, `fleet-p${i}`, { name: `P${i}`, members: [] })).status, 201);
     const get = state.policies.get.bind(state.policies);
@@ -715,14 +818,83 @@ describe('AS7 an add-on sets up products inside one approval', { concurrency: fa
     assert.equal((await call(ADMIN, 'DELETE', '/addons/desk')).body.warning, undefined);
   });
 
-  it('AS7 the six operations are in the OpenAPI description', async () => {
+  it('AS7 a team an admin made is the admin\'s, also where a stop left the add-on\'s record without a team', async () => {
+    await approve({ newTeamsPerDay: 2 });
+    const eve = await signIn('eve');
+    const file = join(dir, 'addons', 'setup', 'fleet.json');
+    let atStop = '';
+    const { create } = state.teams!;
+    state.teams!.create = () => {
+      atStop = readFileSync(file, 'utf8');
+      throw new Error('stopped');
+    };
+    await put(eve, 'fleet-core', { name: 'X', members: ['user:eve'] });
+    state.teams!.create = create;
+    await restart(() => {
+      writeFileSync(file, atStop);
+      rmSync(`${file}.prev`, { force: true });
+    });
+    assert.equal((await call(eve, 'GET', '/addons/fleet/teams')).body.teams.length, 1, 'the record is there');
+    // Also someone who is in the admin's team changes nothing there through the add-on.
+    assert.equal((await call(ADMIN, 'POST', '/teams', { id: 'fleet-core', name: 'Core', members: ['user:root', 'user:eve'] })).status, 201);
+    assert.equal((await adminChange('cody', (p) => ({ ...p, teams: ['fleet-core'] }))).status, 200);
+    const before = all();
+    const refused = async () => {
+      for (const who of [eve, await signIn('root')]) {
+        assert.equal((await call(who, 'GET', '/addons/fleet/teams')).body.teams.length, 0);
+        assert.equal((await call(who, 'DELETE', '/addons/fleet/teams/fleet-core')).body.error, 'team_not_found');
+      }
+      assert.equal(all(), before);
+    };
+    for (const body of [{ members: ['user:eve'] }, { name: 'Mine' }]) assert.equal((await put(eve, 'fleet-core', body)).body.error, 'team_exists');
+    await refused();
+    assert.equal((await call(ADMIN, 'DELETE', '/addons/fleet/setup-approval')).body.teamsUsed, 0);
+    assert.equal((await put(eve, 'fleet-core', { members: ['user:eve'] })).body.error, 'setup_not_approved');
+    await refused();
+    await approve();
+    assert.equal((await put(eve, 'fleet-shop')).status, 201);
+    assert.deepEqual((await call(ADMIN, 'DELETE', '/addons/fleet')).body.teamsLeft, ['fleet-shop']);
+  });
+
+  it('AS7 people and repositories can be taken off while an approved agent is gone', async () => {
+    await approve();
+    const ann = await signIn('ann');
+    assert.equal((await put(ann, 'fleet-shop', { ...SHOP, repositories: ['acme/shop', 'acme/desk'] })).status, 201);
+    state.agents.delete('thanos');
+    const less = await put(ann, 'fleet-shop', { members: ['user:ann'], repositories: ['acme/shop'] });
+    assert.equal(less.status, 200, JSON.stringify(less.body));
+    assert.deepEqual(state.teams!.get('fleet-shop')!.members, ['user:ann']);
+    assert.deepEqual(policy('tessa').ciJobs!.map((j) => j.repository), ['acme/shop']);
+    for (const body of [{ members: ['user:ann', 'user:eve'] }, { repositories: ['acme/shop', 'acme/till'] }, { name: 'New' }]) assert.equal((await put(ann, 'fleet-shop', body)).body.error, 'agent_unavailable');
+    assert.equal((await put(await signIn('eve'), 'fleet-shop', { members: [] })).body.error, 'not_your_team');
+  });
+
+  it('AS7 a request that finishes a team writes the ledger row a stop left out, once', async () => {
+    await approve();
+    const ann = await signIn('ann');
+    const append = ledger.append.bind(ledger);
+    ledger.append = ((e: Parameters<typeof append>[0]) => {
+      if (e.action === 'TEAM_CREATED') throw new Error('stopped');
+      return append(e);
+    }) as typeof ledger.append;
+    await put(ann, 'fleet-shop');
+    ledger.append = append as typeof ledger.append;
+    assert.deepEqual([Boolean(state.teams!.get('fleet-shop')), actions('TEAM_CREATED').length], [true, 0]);
+    await restart();
+    for (let i = 0; i < 2; i++) assert.equal((await put(ann, 'fleet-shop')).status, 200);
+    assert.deepEqual([actions('TEAM_CREATED').length, actions('TEAM_UPDATED').length, actions('ADDON_TEAM_SET').length], [1, 0, 1]);
+    assert.deepEqual(policy('cody').teams, ['fleet-shop']);
+  });
+
+  it('AS7 the seven operations are in the OpenAPI description', async () => {
     const doc = (await call(ADMIN, 'GET', '/openapi.json')).body;
     const approval = doc.paths['/api/v1/addons/{name}/setup-approval'];
     const team = doc.paths['/api/v1/addons/{name}/teams/{teamId}'];
     assert.deepEqual(Object.keys(doc.paths['/api/v1/addons/{name}/teams']), ['get']);
     assert.deepEqual([Object.keys(approval).sort(), Object.keys(team).sort()], [['delete', 'get', 'put'], ['delete', 'put']]);
-    assert.deepEqual(approval.put.requestBody.content['application/json'].schema.required, ['teamPrefix', 'maxTeams', 'agents']);
+    assert.deepEqual(approval.put.requestBody.content['application/json'].schema.required, ['teamPrefix', 'agents']);
     assert.deepEqual(Object.keys(team.put.requestBody.content['application/json'].schema.properties), ['name', 'members', 'repositories']);
-    assert.ok(approval.put.requestBody.content['application/json'].schema.properties.maxTeamsPerPerson);
+    assert.ok(approval.put.requestBody.content['application/json'].schema.properties.newTeamsPerDay);
+    assert.deepEqual(Object.keys(doc.paths['/api/v1/addons/{name}/setup-approval/resume']), ['post']);
   });
 });

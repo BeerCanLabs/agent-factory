@@ -133,7 +133,7 @@ import { allowedSubagents, budgetHolder, cancelHelperRun, handleSubagents, ownHe
 import { handleAddons, type AddonRecord } from './addons.js';
 import { handleUndeclaredActions } from './undeclared-actions.js';
 import { actionGrantsForRun, approveNewSystems, declaredActions, hasActionGrants, handleActionGrants, pruneActionGrants } from './action-grants.js';
-import { claimedEntriesDropped, handleAddonSetup, releaseClaims } from './addon-setup.js';
+import { claimedEntriesDropped, handleAddonSetup, hookTeam, releaseClaims } from './addon-setup.js';
 import type { PolicyChanges } from './policy-undo.js';
 import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
@@ -1280,6 +1280,7 @@ export async function detachDisallowedPersonalModelsOnAgent(
   agentId: string,
   actor: string,
   reason = 'agent ownership changed (D15)',
+  changes?: PolicyChanges,
 ): Promise<{ detached: string[] }> {
   const activeOwner = activePersonalOwnerOf(state, agentId);
   const isDisallowed = (modelName: string | null | undefined): modelName is string => {
@@ -1314,7 +1315,7 @@ export async function detachDisallowedPersonalModelsOnAgent(
   if (state.policies.has(agentId)) {
     const pol = state.policies.get(agentId);
     const updated = applyModelsRemoval(pol, detached);
-    state.policies.set(agentId, updated);
+    (changes ?? state.policies).set(agentId, updated);
     fallbackModel = updated.currentModel ?? updated.primaryModel ?? undefined;
     state.ledger.append({
       timestamp: new Date().toISOString(),
@@ -4923,6 +4924,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     } else if (githubEvent && input && typeof input === 'object' && !Array.isArray(input)) {
       input = { ...(input as Record<string, unknown>), githubEvent, ...(delivery ? { githubDelivery: delivery } : {}) };
     }
+    // RT9: a team counts only from a body its sender signed, never from GitHub or beside the plain secret, and only where an
+    // admin's approval lets this webhook name one.
+    const named = hmacSignature && !('x-github-event' in req.headers) && input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>).teamId : undefined;
+    const team = hookTeam(state, agent.id, named);
+    if (!team.ok) {
+      recordTeamRefusal(state, agent.id, `webhook:${agent.id}`, team);
+      json(res, team.status, team.body);
+      return;
+    }
     // One run per delivery per agent: a redelivery (GitHub's retry, or a person's "Redeliver") starts nothing new. GitHub
     // signs the body, not the delivery id, so an app delivery is also deduplicated on the body's sha256.
     const deliveries = webhookDeliveries(state);
@@ -4977,7 +4987,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     let out: Awaited<ReturnType<typeof createRun>>;
     try {
-      out = await createRun(state, agent.id, { actor, trigger: 'webhook', input });
+      out = await createRun(state, agent.id, { actor, trigger: 'webhook', input, ...(team.teamId ? { teamId: team.teamId } : {}) });
     } catch (err) {
       if (stateKey) checkStateLog(state).release(agent.id, stateKey);
       for (const key of claimed) deliveries.release(agent.id, key);

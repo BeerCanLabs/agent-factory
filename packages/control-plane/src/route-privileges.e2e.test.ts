@@ -224,6 +224,7 @@ const ROUTES: RouteRow[] = [
   { method: 'DELETE', path: '/api/v1/addons/nope', privilege: 'addons.manage', role: 'admin' },
   { method: 'PUT', path: '/api/v1/addons/nope/setup-approval', privilege: 'policy.set', role: 'admin', body: {} },
   { method: 'DELETE', path: '/api/v1/addons/nope/setup-approval', privilege: 'policy.set', role: 'admin' },
+  { method: 'POST', path: '/api/v1/addons/nope/setup-approval/resume', privilege: 'policy.set', role: 'admin' },
   { method: 'PUT', path: '/api/v1/registry/subagents/x/models', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/registry/agents/nope/budget', privilege: 'registry.budget.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents/nope/retire', privilege: 'registry.retire', role: 'admin', body: {} },

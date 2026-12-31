@@ -2,7 +2,7 @@
  * Takes back the policy changes of one long operation that failed, and nothing else (E7, §6.20 AS7). While the operation
  * waited, an admin or an add-on may have changed the same policy; putting the whole earlier policy back would erase that.
  */
-import type { AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
+import { validatePolicy, type AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { canonicalJson } from '@beercanlabs/factory-ledger';
 import type { FactoryState } from './app.js';
 
@@ -33,6 +33,43 @@ function withoutChange(before: unknown, after: unknown, now: unknown): unknown {
   return now;
 }
 
+const MODEL_FIELDS = ['models', 'currentModel', 'primaryModel', 'secondaryModel', 'modelsByWork'] as const;
+
+/** The model fields made to agree with each other. A model someone else chose since stays allowed, also when this operation brought it. */
+function withModelsThatFit(merged: AgentPolicy, now: AgentPolicy): AgentPolicy {
+  const { models, currentModel, primaryModel, secondaryModel, modelsByWork, ...rest } = merged;
+  const chosen = [currentModel, primaryModel, secondaryModel, ...Object.values(modelsByWork ?? {})];
+  const allowed = [...new Set([...(models ?? []), ...(now.models ?? []).filter((m) => chosen.includes(m))])];
+  // Never left without a model: then its models stay as they are now.
+  if (!allowed.length) return { ...rest, ...Object.fromEntries(MODEL_FIELDS.filter((f) => now[f] !== undefined).map((f) => [f, now[f]])) } as AgentPolicy;
+  const has = (m: string | null | undefined): m is string => typeof m === 'string' && allowed.includes(m);
+  const next: AgentPolicy = { ...rest, models: allowed };
+  const byWork = Object.fromEntries(Object.entries(modelsByWork ?? {}).filter(([, m]) => has(m)));
+  if (Object.keys(byWork).length) next.modelsByWork = byWork;
+  if (currentModel === null || primaryModel === null) {
+    // Both are unset, or neither is.
+    const one = has(currentModel) ? currentModel : has(primaryModel) ? primaryModel : null;
+    next.currentModel = one;
+    next.primaryModel = one;
+    if (one === null) return next;
+  } else {
+    if (has(currentModel)) next.currentModel = currentModel;
+    if (has(primaryModel)) next.primaryModel = primaryModel;
+  }
+  if (has(secondaryModel) && secondaryModel !== (next.primaryModel ?? allowed[0])) next.secondaryModel = secondaryModel;
+  return next;
+}
+
+/** The policy without one step of the operation, and one the factory accepts: fields that belong together may have been changed by two. */
+function takenBack(before: AgentPolicy, after: AgentPolicy, now: AgentPolicy): AgentPolicy {
+  if (same(now, after)) return before;
+  const merged = withoutChange(before, after, now) as AgentPolicy;
+  const valid = (p: AgentPolicy) => validatePolicy(p).ok;
+  if (valid(merged) || !valid(now)) return merged;
+  const fitted = withModelsThatFit(merged, now);
+  return valid(fitted) ? fitted : now;
+}
+
 /** The policy writes of one operation. */
 export class PolicyChanges {
   private readonly made: Array<{ agentId: string; before: AgentPolicy; after: AgentPolicy }> = [];
@@ -47,7 +84,7 @@ export class PolicyChanges {
 
   undo(): void {
     for (const { agentId, before, after } of this.made.splice(0).reverse()) {
-      if (this.state.policies.has(agentId)) this.state.policies.set(agentId, withoutChange(before, after, this.state.policies.get(agentId)) as AgentPolicy);
+      if (this.state.policies.has(agentId)) this.state.policies.set(agentId, takenBack(before, after, this.state.policies.get(agentId)));
     }
   }
 }

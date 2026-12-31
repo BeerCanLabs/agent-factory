@@ -3,6 +3,7 @@
  * identified and the admin's records; never from what a message, an agent's input or an agent says.
  *
  * - A team named in the request (`teamId`, beside `input`) is used only if the agent serves it and the caller may act for it.
+ *   One exception: a webhook an admin allowed to name a team, by its signed body (AS7, `hookTeam` in addon-setup.ts).
  * - A chat channel an admin gave to a team means that team, under the same check.
  * - Otherwise the caller's team, when exactly one of the agent's teams is theirs. With several the caller must say which.
  *   A team an add-on added (AS7) does not count here: anyone who signs in to the add-on may name its members, and nobody's

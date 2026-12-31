@@ -447,15 +447,15 @@ const AddonInstallBodySchema: JsonSchemaObject = jsonSchema.object({
 // §6.20 AS7: one approval for the products an add-on sets up.
 const AddonSetupApprovalFields = {
   teamPrefix: jsonSchema.string({ description: 'What every team id begins with; ends in a hyphen, such as fleet-' }),
-  maxTeams: jsonSchema.integer({ description: 'The most teams the add-on may have at one time', minimum: 1, maximum: 500 }),
-  maxTeamsPerPerson: jsonSchema.integer({ description: 'The most teams one person may have added at one time; an admin is not held to it. Left out: only maxTeams counts', minimum: 1, maximum: 500 }),
+  newTeamsPerDay: jsonSchema.integer({ description: 'A circuit breaker: when the add-on would add more new teams than this within 24 hours, it can add none until an admin switches it back on. Left out: 20', minimum: 1, maximum: 500 }),
   agents: jsonSchema.array(jsonSchema.object({
     agent: jsonSchema.string({ description: "The agent's full id" }),
     serveTeams: jsonSchema.boolean({ description: 'true: the add-on may add its teams to this agent. An agent that serves teams runs its jobs side by side' }),
     workflows: jsonSchema.array(jsonSchema.string(), { description: "CI workflow files this agent may be allowed to start, on a repository's default branch only" }),
+    hookTeams: jsonSchema.boolean({ description: 'true: whoever holds this agent\'s webhook secret may start it for any team the add-on made, with a top-level teamId in a body signed by HMAC. Needs serveTeams. Left out: false' }),
   }, { required: ['agent', 'serveTeams', 'workflows'] }), { description: 'The only agents whose policy the add-on may add to' }),
 };
-const AddonSetupApprovalBodySchema: JsonSchemaObject = jsonSchema.object(AddonSetupApprovalFields, { required: ['teamPrefix', 'maxTeams', 'agents'] });
+const AddonSetupApprovalBodySchema: JsonSchemaObject = jsonSchema.object(AddonSetupApprovalFields, { required: ['teamPrefix', 'agents'] });
 const AddonSetupTeamSchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Team id' }),
   name: jsonSchema.string({ description: 'Team name; null when an admin deleted the team' }),
@@ -469,7 +469,13 @@ const AddonSetupTeamSchema: JsonSchemaObject = jsonSchema.object({
 const AddonSetupResponseSchema: JsonSchemaObject = jsonSchema.object({
   addon: jsonSchema.string({ description: 'Add-on name' }),
   approval: jsonSchema.object({ ...AddonSetupApprovalFields, approvedBy: jsonSchema.string({ description: 'Who approved it' }), approvedAt: jsonSchema.string({ description: 'When' }) }, { description: 'The approval in force; null when there is none' }),
-  teamsUsed: jsonSchema.integer({ description: 'How many of maxTeams are used' }),
+  newTeams: jsonSchema.object({
+    perDay: jsonSchema.integer({ description: 'newTeamsPerDay of the approval; null when there is none' }),
+    addedLast24Hours: jsonSchema.integer({ description: 'New teams added within the last 24 hours, also those removed since; counted afresh after an admin switched it back on' }),
+    paused: jsonSchema.boolean({ description: 'true: the add-on can add no new team until an admin switches it back on' }),
+    pausedSince: jsonSchema.string({ description: 'Since when; null when it is not paused' }),
+  }, { description: 'The circuit breaker for new teams' }),
+  teamsUsed: jsonSchema.integer({ description: 'How many teams the add-on has' }),
   teams: jsonSchema.array(AddonSetupTeamSchema, { description: 'An admin sees every team the add-on added; anyone else only those they may change' }),
 });
 const AddonSetupTeamBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -7380,6 +7386,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     pattern: "/api/v1/addons/:name/setup-approval",
     summary: "Withdraw an add-on's setup approval",
     description: "The add-on can add nothing more. The teams and CI jobs it added keep working. It may still remove them, and take members and repositories off a team.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: ["policy.set","groups.manage","addons.manage"],
+    responseSchema: AddonSetupResponseSchema,
+    statusCodes: [200, 403, 404],
+  },
+  {
+    operationId: "resume_addon_setup",
+    method: "POST",
+    pattern: "/api/v1/addons/:name/setup-approval/resume",
+    summary: "Let a paused add-on add new teams again",
+    description: "When an add-on would add more new teams within 24 hours than the approval's newTeamsPerDay, it can add none until an admin sends this (§6.20 AS7). Counting then starts afresh. Changes nothing when it is not paused.",
     staff: "property-manager",
     mcpExposure: "internal",
     privilege: ["policy.set","groups.manage","addons.manage"],
