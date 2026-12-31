@@ -89,6 +89,18 @@ export const systemOAuthUserSchema = z
     authParams: z.record(z.string()).optional(),
     refresh: z.boolean().optional(),
     defaultScopes: z.array(z.string().min(1)).optional(),
+    /**
+     * GAP-572: a person signs in here through this add-on, for one request. The token is revoked after it and never
+     * stored, so no agent can connect to this provider.
+     */
+    forAddon: z
+      .object({
+        name: z.string().min(1).max(64),
+        /** The add-on's own agents: the sign-in serves these and no other agent of the factory. */
+        agents: z.array(z.string().min(1).max(64)).min(1).max(20),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

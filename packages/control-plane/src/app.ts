@@ -117,6 +117,7 @@ import { githubAppSecretNames, handleGitHubAppSetup } from './github-app-setup.j
 import { deliveryOwner, ownerApp, ownerApps } from './github-app-owners.js';
 import { handleGitHubAppInstall } from './github-app-install.js';
 import { handleGitHubAppLink } from './github-app-link.js';
+import { handleGitHubRepoSetup } from './github-repo-setup.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
@@ -262,6 +263,8 @@ export type FactoryState = {
   addons?: Map<string, AddonRecord>;
   /** §6.20: where add-on records are kept (`FACTORY_ADDONS_DIR`, default `<data>/addons`). Unset: in memory only. */
   addonsDir?: string;
+  /** GAP-572: what was asked for each repo a person had the factory create. */
+  githubReposDir?: string;
   addonHost?: AddonHost;
   /** Tests: the fetch the add-on health probe uses. */
   addonFetch?: typeof fetch;
@@ -4483,6 +4486,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path.startsWith('/api/v1/gatekeeper-egress/subscription-windows') && (await handleSubscriptionWindows(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleGitHubAppSetup(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && path.endsWith('/github-app/link') && (await handleGitHubAppLink(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/keymaster/') && path.includes('/github-app/repo-setup') && (await handleGitHubRepoSetup(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleDiscordAppSetup(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleAppSetup(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/keymaster/') || path === '/api/v1/gatekeeper-egress/github-app/token') && (await handleGitHubAppInstall(state, req, res, path))) return;
