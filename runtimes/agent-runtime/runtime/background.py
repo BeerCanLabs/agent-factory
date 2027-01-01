@@ -29,7 +29,8 @@ TOOL_NAMES = frozenset({START_TOOL_NAME, STATUS_TOOL_NAME})
 
 DEFAULT_MAX_CONCURRENT = 2
 DEFAULT_MAX_QUEUED = 3
-# A background task gets more model rounds than a chat turn (the loop's MAX_ROUNDS), its own budget of steps.
+# A background task gets more model rounds than a chat turn (the loop's MAX_ROUNDS), its own budget of steps. A run that is
+# itself a job has JOB_MAX_ROUNDS.
 BACKGROUND_MAX_ROUNDS = 12
 MAX_TASK_CHARS = 8000
 MAX_SUMMARY_CHARS = 120

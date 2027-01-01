@@ -3,7 +3,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
@@ -13,7 +13,7 @@ import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { VersionedConfigStore, type ConfigBackend, type ConfigRecord } from '@beercanlabs/factory-registrar';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { AdmissionRefusedError, imageTagFor, MemoryRunStore, noopRuntime, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildSkill, type DeployProvider, type SourceRef } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, finishRun, imageTagFor, MemoryRunStore, noopRuntime, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildSkill, type DeployProvider, type SourceRef } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { applyConfig, recoverInterruptedDeploys } from './apply.js';
 import { loadSkills, recordSkillChecks } from './skills.js';
@@ -614,6 +614,30 @@ describe('applying an agent’s configuration: a skills change rebuilds and rede
         assert.deepEqual([agent(id).state, agent(id).commit, agent(id).deployedCommit, agent(id).admission?.held], [stopped, AGENT_SHA, AGENT_SHA, undefined]);
       });
     }
+
+    it('a deploy is not lost when a run began and ended while its image was built (GAP-575)', async () => {
+      await deployedAgent('busy', { deployedSkills: [] });
+      buildMs = 300;
+      let stored: string;
+      try {
+        await adopt('busy', 'tavily-search');
+        assert.equal(agent('busy').state, 'DEPLOYING');
+        const woken = await call('/api/v1/agents/busy/wake', 'POST', ADMIN, { input: { message: 'work' } });
+        assert.equal(woken.status, 202, JSON.stringify(woken.body));
+        await finishRun(state, woken.body.runId, 'DONE', { actor: 'test' });
+        stored = readFileSync(join(dataDir, 'registry', 'busy.json'), 'utf8');
+        await settled('busy', () => deployed('busy').length === 1);
+      } finally {
+        buildMs = 0;
+      }
+      assert.notEqual(JSON.parse(stored).state, 'DEPLOYING', 'the run replaced it');
+      state.agents.set('busy', JSON.parse(stored)); // what the next process finds
+      assert.deepEqual(deployed('busy'), []);
+      assert.ok(recoverInterruptedDeploys(state).includes('busy'));
+      await settled('busy', () => deployed('busy').length === 1);
+      assert.deepEqual(deployed('busy'), ['tavily-search@0.1.0']);
+      assert.equal(actions('AGENT_DEPLOY_INTERRUPTED', 'busy').length, 1);
+    });
 
     it('a first deploy that fails keeps the commit that was asked for', async () => {
       await deployedAgent('first', { deployedCommit: undefined, artifact: '' });

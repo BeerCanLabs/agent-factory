@@ -302,7 +302,7 @@ export async function restoreMailboxes(state: PropertyManagerState): Promise<voi
     for (const msg of box.messages) {
       const holder = msg.handedTo ? state.runs.get(msg.handedTo) : undefined;
       if (holder && !isTerminal(holder.state)) (queue.handed ??= []).push(msg);
-      else if (msg.handedTo === undefined || (holder?.state !== 'DONE' && (msg.tries ?? 0) < MAX_TRIES)) queue.messages.push({ id: msg.id, timestamp: msg.timestamp, payload: msg.payload, ...(msg.tries ? { tries: msg.tries } : {}) });
+      else if (msg.handedTo === undefined || (holder?.state !== 'DONE' && (msg.tries ?? 0) < MAX_TRIES)) queue.messages.push({ id: msg.id, timestamp: msg.timestamp, payload: msg.payload, ...(msg.job ? { job: true } : {}), ...(msg.tries ? { tries: msg.tries } : {}) });
     }
     let byAgent = deliveredMessages.get(state);
     if (!byAgent) deliveredMessages.set(state, (byAgent = new Map()));
@@ -314,8 +314,8 @@ export async function restoreMailboxes(state: PropertyManagerState): Promise<voi
   }
 }
 
-/** `to`: the run that takes the message, for an agent that runs jobs side by side. Otherwise the agent's one run does. */
-export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown, to?: Pick<Run, 'agentId' | 'lane' | 'teamId'>) {
+/** `job`: the factory's own news, not a person's message. `to`: the run that takes the message, for an agent that runs jobs side by side. Otherwise the agent's one run does. */
+export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown, to?: Pick<Run, 'agentId' | 'lane' | 'teamId'>, opts: { job?: boolean } = {}) {
   if (alreadyAccepted(state, agentId, payload)) return;
   const box = to?.lane ? to : { agentId };
   // Both files are written: the lane's holds the message, the agent's own the accepted ids.
@@ -326,6 +326,7 @@ export function deliverToMailbox(state: PropertyManagerState, agentId: string, p
     id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: new Date().toISOString(),
     payload,
+    ...(opts.job ? { job: true } : {}),
   };
   const run = activeRun(state, agentId, box.lane);
   const waiter = queue.waiters.shift();
@@ -578,6 +579,8 @@ export type CreateRunOptions = {
   conversation?: string;
   /** RT9: the lane of the run this one follows (a decision on its question, a helper it started). */
   lane?: string;
+  /** RT1 (GAP-575): whether this is a job or a chat turn with a person. Server code only; without it the trigger says so. */
+  job?: boolean;
   /** RT3 (GAP-545): kept on the run, so a wake sent again with the same key finds it. */
   wakeKey?: { id: string; requestSha256: string };
 };
@@ -790,6 +793,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     ...(opts.teamId ? { teamId: opts.teamId } : {}),
     ...(lane ? { lane } : {}),
     ...(opts.wakeKey ? { wakeKey: opts.wakeKey } : {}),
+    ...(!isSmoke && (opts.job ?? opts.trigger !== 'conversation') ? { job: true } : {}),
     ...parent,
   });
   record(state, run, 'RUN_QUEUED', opts.actor);
@@ -1172,6 +1176,7 @@ async function recoverUnreadMailbox(state: PropertyManagerState, box: Box): Prom
     trigger: 'conversation',
     input: payload,
     factoryTurn: true,
+    job: next.job === true,
     ...(factoryKind ? { factoryKind } : {}),
     ...(caller ? { caller } : {}),
     ...(box.lane ? { lane: box.lane } : {}),

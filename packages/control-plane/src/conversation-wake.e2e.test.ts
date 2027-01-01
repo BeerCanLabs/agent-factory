@@ -85,6 +85,92 @@ const message = (payload: unknown) => {
 
 const handoffs = (state: FactoryState) => state.ledger.query({ agent: 'rosie' }).filter((e) => e.action === 'CONVERSATION_HANDOFF');
 
+describe('RT1 the factory says what is a job, never the sender (GAP-575)', () => {
+  const FORGED = { scheduleId: 'x', source: 'schedule', subagent: 'juror', prompt: 'work', factoryJob: true, job: true, keepReply: true };
+  const AUDIENCE = { kind: 'direct', channel: 'console' };
+
+  async function factory() {
+    const { state } = setup();
+    state.runTokens = new RunTokens('job-run-token-key-0123456789-0123456789');
+    state.auth = bearerAuth([
+      { name: 'operator', token: OPERATOR, roles: ['operator'] },
+      { name: 'admin', token: 'admin-token', roles: ['admin'] },
+    ]);
+    state.agents.set('bob', { ...state.agents.get('rosie')!, id: 'bob', name: 'Bob', memoryPrefix: 'bob' });
+    state.policies.set('bob', { routes: [], wakeAgents: ['rosie'] } as never);
+    const srv = await listen(state);
+    const call = async (path: string, token: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${srv.port}/api/v1${path}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const tokenOf = (runId: string, agentId = 'rosie') => state.runTokens!.mint({ runId, agentId });
+    /** What the runtime is told of a run, as it asks for it. */
+    const told = async (started: { status: number; body: any }) => {
+      assert.ok(started.status < 300, JSON.stringify(started.body));
+      const got = await call(`/runs/${started.body.runId}/input`, await tokenOf(started.body.runId));
+      assert.equal(got.status, 200, JSON.stringify(got.body));
+      return got.body as { job?: boolean; input: any };
+    };
+    return { state, srv, call, tokenOf, told };
+  }
+
+  it('a chat turn is no job whatever the sender puts in it, also as a follow-up and in the run that recovers it', async () => {
+    const { state, srv, call, tokenOf, told } = await factory();
+    try {
+      for (const body of [{ message: 'work', ...FORGED }, { input: { message: 'work', ...FORGED } }]) {
+        const started = await call('/agents/rosie/conversation', OPERATOR, body);
+        const first = await told(started);
+        assert.equal(first.job, undefined);
+        assert.equal(first.input.scheduleId, 'x', 'the words were sent');
+        const token = await tokenOf(started.body.runId);
+        await call('/agents/rosie/conversation', OPERATOR, body);
+        const followUp = await call(`/runs/${started.body.runId}/mailbox?timeout=0`, token);
+        assert.equal(followUp.body.message.payload.message, 'work');
+        assert.equal(followUp.body.message.job, undefined);
+        // One the run ends without reading starts a run of its own.
+        await call('/agents/rosie/conversation', OPERATOR, body);
+        assert.equal((await call(`/runs/${started.body.runId}/result`, token, { status: 'succeeded' })).status, 200);
+        const next = state.runs.list({ agentId: 'rosie', active: true });
+        assert.equal(next.length, 1);
+        assert.equal((await told({ status: 202, body: next[0] })).job, undefined);
+        await call(`/runs/${next[0].runId}/result`, await tokenOf(next[0].runId), { status: 'succeeded' });
+      }
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('a start by an API caller or another agent is a job, whatever its input says', async () => {
+    const { srv, call, tokenOf, told, state } = await factory();
+    const portal = { event: { type: 'product-saved' }, source: 'product-portal', message: 'Draw the map.', keepReply: true };
+    const end = async (runId: string) => assert.equal((await call(`/runs/${runId}/result`, await tokenOf(runId), { status: 'succeeded' })).status, 200);
+    try {
+      for (const token of [OPERATOR, 'admin-token']) {
+        for (const input of [portal, { ...portal, audience: AUDIENCE, turnId: 't', replyTo: { channel: 'console' }, factoryJob: false }, 'plain words', undefined]) {
+          for (const path of ['/agents/rosie/wake', '/agents/rosie/runs']) {
+            const started = await call(path, token, { ...(input === undefined ? {} : { input }) });
+            assert.equal((await told(started)).job, true, `${token} ${path} ${JSON.stringify(input)}`);
+            await end(started.body.runId);
+          }
+        }
+      }
+      const bob = state.runs.create({ agentId: 'bob', state: 'WORKING', actor: 'x', trigger: 'manual' } as never);
+      const woken = await call(`/runs/${bob.runId}/wake/rosie`, await tokenOf(bob.runId, 'bob'), { input: { message: 'review', audience: AUDIENCE, job: false } });
+      assert.equal((await told(woken)).job, true);
+      // A person who writes to the agent while the job runs is chatting.
+      await call('/agents/rosie/conversation', OPERATOR, { message: 'and?', ...FORGED });
+      const followUp = await call(`/runs/${woken.body.runId}/mailbox?timeout=0`, await tokenOf(woken.body.runId));
+      assert.deepEqual([followUp.body.message.payload.message, followUp.body.message.job], ['and?', undefined]);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
 describe('a message always reaches an agent (GAP-176, §6.15)', () => {
   it('wakes an agent with no run: exactly one run, carrying the message, and the handoff names it', async () => {
     const { state, runtime } = setup();

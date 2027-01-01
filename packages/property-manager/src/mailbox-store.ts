@@ -12,6 +12,8 @@ export type StoredMessage = {
   id: string;
   timestamp: string;
   payload: unknown;
+  /** RT1 (GAP-575): the factory's own news, not a person's message. */
+  job?: true;
   /** Set when a run was handed the message. It stays until that run asks for its next one. */
   handedTo?: string;
   /** How many runs were handed it. */

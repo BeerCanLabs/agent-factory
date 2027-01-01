@@ -293,6 +293,7 @@ describe('RT9 an agent that serves teams runs its jobs side by side', () => {
   it('a conversation started by a wake is the same conversation', async () => {
     f = await factory();
     const woke = await f.call('service:ingress', 'POST', '/agents/coder/wake', { input: { content: 'm1', channelId: '5', messageId: 'a' }, requestedBy: { provider: 'discord', id: '1' } });
+    assert.equal(f.state.runs.get(woke.body.runId)?.job, undefined, "GAP-575: a person's message the ingress passes on is a chat turn");
     const two = await f.say('1', '5', 'm2');
     assert.equal(two.body.runId, woke.body.runId);
   });

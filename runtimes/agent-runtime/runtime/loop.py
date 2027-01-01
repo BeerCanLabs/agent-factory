@@ -21,7 +21,7 @@ from pathlib import Path
 from memory import ARCHETYPE_PERSONAL_ASSISTANT, episodic
 from runtime import background, client_tools
 from runtime.dm_preference import GET_PREFERRED_DM_TOOL_NAME, SET_PREFERRED_DM_TOOL_NAME, preferred_dm_tools
-from runtime.factory import Factory, FactoryError
+from runtime.factory import JOB_KEY, Factory, FactoryError
 from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_turn, is_scheduled_payload, open_mind
 from runtime.privacy import PRIVACY_TOOL_NAMES, is_owner_caller, privacy_tools
 from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases, pending_note, relay_tools
@@ -33,6 +33,10 @@ from runtime.workspace import WORKSPACE_MAX_ROUNDS, workspace_tools
 from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
 MAX_ROUNDS = 6
+# A run nobody is chatting with (an API wake, webhook, schedule, another agent, a helper) does its whole job in one turn. The
+# agent's budget and the factory's run time limit still bound it.
+JOB_MAX_ROUNDS = 40
+STEP_LIMIT = "step_limit"
 # The OpenAI finish_reason the gatekeeper-egress reports when the model provider's safety filter blocked the answer.
 CONTENT_FILTER = "content_filter"
 # The one limit on a turn's text, and the number the factory refuses above (`MAX_TURN_CHARS` in the control plane's
@@ -162,6 +166,11 @@ def is_helper_payload(payload: dict) -> bool:
     """A spawn_subagent run: the factory sets input.subagent. Ordinary turns and smoke are not helpers."""
     sub = payload.get("subagent") if isinstance(payload, dict) else None
     return isinstance(sub, str) and bool(sub.strip())
+
+
+def is_job(payload: dict) -> bool:
+    """A run that is not a chat turn with a person. The factory decides it (`with_job`); nothing a sender wrote counts."""
+    return payload.get(JOB_KEY) is True
 
 
 def capped_helper_reply(text: str) -> str:
@@ -1010,7 +1019,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     used: list[str] = list(frame.get("used") or []) if frame is not None and isinstance(frame.get("used"), list) else []
     classifications: list[dict] = []
     turn_handoffs: list[dict] = []
-    rounds = max_rounds or MAX_ROUNDS
+    rounds = max_rounds or (JOB_MAX_ROUNDS if is_job(payload) else MAX_ROUNDS)
     if any(name.startswith("workspace_") and name in server_names for name in tools):
         rounds = max(rounds, WORKSPACE_MAX_ROUNDS)
     if client_names or frame is not None:
@@ -1112,6 +1121,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     else:
         reply = "I could not finish that within the steps I am allowed."
         real_answer = False
+        if not payload.get("backgroundTask"):
+            factory.stopped = STEP_LIMIT
     factory.last_classifications = classifications
     reply = strip_tools_used(reply)
     if any(not h.get("ok") for h in turn_handoffs):
@@ -1205,7 +1216,7 @@ def handle(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payl
         # factory's own words; the decider's notes stay out of the model's view. Any other decision the factory applies.
         if not (isinstance(payload.get("requestKey"), str) and isinstance(payload.get("event"), dict)):
             return None  # a decision for an action the agent asked for: the factory applies it, the loop has nothing to say
-        return converse(factory, soul, mind, tools, {"message": str(payload.get("message") or ""), "event": payload["event"]})
+        return converse(factory, soul, mind, tools, {"message": str(payload.get("message") or ""), "event": payload["event"], JOB_KEY: is_job(payload)})
     if kind == "smoke":
         if payload.get("smoke") == "skill" or payload.get("action"):
             action = str(payload.get("action") or "")
@@ -1347,6 +1358,7 @@ def main(factory: Factory | None = None) -> int:
     is_smoke = False
     is_helper = False
     keep_reply = False
+    stopped = None
     try:
         payload = factory.input()
         is_smoke = payload.get("factoryKind") == "smoke"
@@ -1355,7 +1367,9 @@ def main(factory: Factory | None = None) -> int:
         is_background = is_scheduled_payload(payload)
         warm = 0 if (is_smoke or is_background) else int(config.get("warmDownSeconds") or 0)
         with turn_under_way(factory, warm):
+            factory.stopped = None
             last_reply = handle(factory, soul, mind, tools, payload)
+            stopped = factory.stopped if is_job(payload) else None
         turns += 1
         # A conversational agent stays warm to answer follow-ups without a cold start; the idle window is the factory's.
         # #961, RT6: the factory stops a run `warmDownSeconds` (plus a short grace) after it last heard a turn was under
@@ -1432,7 +1446,10 @@ def main(factory: Factory | None = None) -> int:
         output["legacyMemory"] = legacy  # #552: an import, or a failure to import, is in the run's result, never silent
     if not is_smoke and last_reply is not None and episodic.is_silent_reply(last_reply):
         output["silent"] = True
-    if is_smoke and last_reply is not None:
+    if stopped:
+        # The job is not finished, and what it said instead is no answer to it: a caller reads the reason, never an apology.
+        output["stopped"] = stopped
+    elif is_smoke and last_reply is not None:
         output["reply"] = last_reply
     elif is_helper and last_reply is not None:
         # Parent skills (sdlc-reviewer 1.3.0 _reply_text) read result.reply. Smoke already

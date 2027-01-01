@@ -176,7 +176,7 @@ async function reportAccount(state: FactoryState, key: string, teamId?: string):
   const lane = runsSideBySide(state.policies, a.owner) ? laneOf(teamId, `plan:${a.plan}`) : undefined;
   const live = activeRun(state, a.owner, lane);
   if (live && live.teamId === teamId) {
-    deliverToMailbox(state, a.owner, input, live);
+    deliverToMailbox(state, a.owner, input, live, { job: true });
     delivered = 'mailbox';
   } else {
     const out = await createRun(state, a.owner, { actor: SYSTEM.policy, trigger: 'spend', input, ...(teamId ? { teamId } : {}), ...(lane ? { lane } : {}) });

@@ -95,6 +95,7 @@ describe('GAP-261 per-plan spend and budget-update', { concurrency: false }, () 
     const [mail] = state.mailboxes!.get('conductor')!.messages;
     assert.deepEqual((mail.payload as { event: unknown }).event, { type: 'budget-update', repo: 'BeerCanLabs/plan-intake', pr: 12, spent_usd: 5.5 });
     assert.match((mail.payload as { message: string }).message, /budget-update/);
+    assert.equal(mail.job, true, 'GAP-575: news of the factory, not a chat turn');
     assert.equal(updates()[0].requestId, PLAN);
     assert.equal(updates()[0].costUsd, 5.5);
     assert.equal(state.spend.get('coder', coderRun).day, 5.5, 'the agent is still charged as before');
@@ -113,6 +114,7 @@ describe('GAP-261 per-plan spend and budget-update', { concurrency: false }, () 
     assert.equal((await call(port, `/api/v1/runs/${reviewer.body.runId}/result`, 'POST', reviewerTok.token, { status: 'succeeded', output: 'ok' })).status, 200);
     const started = state.runs.list({ agentId: 'conductor' }).find((r) => r.trigger === 'spend');
     assert.ok(started, 'the conductor is woken with the update');
+    assert.equal(started.job, true);
     assert.deepEqual((started!.input as { event: unknown }).event, { type: 'budget-update', repo: 'BeerCanLabs/plan-intake', pr: 12, spent_usd: 1.25 });
     // Nothing new: the coder's end reports nothing.
     state.runs.update(coder.body.runId, { state: 'WORKING' });

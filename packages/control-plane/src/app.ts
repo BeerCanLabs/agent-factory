@@ -2624,7 +2624,8 @@ async function handOff(
     if (!(currentRun as StoredRun).sharedByPeople && isAnotherPerson(state, currentRun, sender)) {
       currentRun = state.runs.update(currentRun.runId, { sharedByPeople: true } as Partial<StoredRun>);
     }
-    if (currentRun.input === undefined) currentRun.input = payload;
+    const noInput = currentRun.input === undefined;
+    if (noInput) currentRun.input = payload;
     // A verified speaker change on a warm run: this turn's caller is authoritative for
     // the run record too, so later access and tools do not keep the previous speaker.
     if (opts.caller?.actor && currentRun.caller?.actor !== opts.caller.actor) {
@@ -2635,6 +2636,7 @@ async function handOff(
       currentRun = state.runs.update(currentRun.runId, {
         caller: opts.caller,
         ...(nextInput !== undefined ? { input: nextInput } : {}),
+        ...(noInput && currentRun.job ? { job: false } : {}), // its input is this person's message now
       });
     }
     if (currentRun.state !== 'QUEUED') scheduleTimeout(state, currentRun);
@@ -4039,7 +4041,7 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
   const sideBySide = runsSideBySide(state.policies, a.agentId);
   const live = sideBySide ? (originRun?.lane ? activeRun(state, a.agentId, originRun.lane) : undefined) : activeRun(state, a.agentId);
   if (live && live.teamId === originRun?.teamId) {
-    deliverToMailbox(state, a.agentId, inProjectOf(originRun, live.teamId, sameRequester(live) ? full : plain), live);
+    deliverToMailbox(state, a.agentId, inProjectOf(originRun, live.teamId, sameRequester(live) ? full : plain), live, { job: true });
     return 'mailbox';
   }
   // A person's request stays that person's. An origin that cannot be placed starts a run that holds nothing: a
@@ -5207,6 +5209,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 200, {
         runId: run.runId,
         input,
+        // Beside the input, which holds what the sender wrote.
+        ...(run.job ? { job: true } : {}),
         temporal: {
           local: now.toLocaleString('en-US', { timeZone, dateStyle: 'full', timeStyle: 'long' }),
           utc: now.toISOString(),
@@ -5555,6 +5559,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // RT9: the first message of a conversation. The ones after it find this run by the same name.
       ...(from && isIngress ? { conversation: turnConversation(input, caller?.actor ?? principal.actor) } : {}),
       factoryTurn: true,
+      // A message the ingress passes on from a person is a chat turn; a start by an operator, a program or an add-on is a job.
+      job: !(from || requestedBy),
       ...(key ? { wakeKey: key } : {}),
     });
     const out: { status: number; body: unknown; repeated?: boolean } = key ? await wakeOnce(state, runCreate[1], key, start) : await start();

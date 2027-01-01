@@ -210,6 +210,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
   /** Registers the image the agent ran before again; set while the compute may name the new one. */
   let registerPrevious: (() => Promise<void>) | undefined;
   try {
+    keepLastGood(agent); // first: once the admission has ended, this is what says that a deploy runs
     // Still deploying: a save from here on must not lose the pause it started from (`held`).
     const held = agent.admission?.held;
     agent.admission = { ...admissionOf(outcome), ...(held ? { held } : {}) };
@@ -219,7 +220,6 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     console.log(`[control-plane] Registering compute for ${agentId} with ${imageUri}...`);
     // SK4: the Landlord names where the skills manifest is; what the cartridge does with it is the cartridge's.
     const launchEnv = skills.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
-    keepLastGood(agent);
     const prevArtifact = agent.artifact;
     const prevDeployedCommit = agent.deployedCommit;
     const prevDeployedSkills = agent.deployedSkills;
@@ -493,7 +493,8 @@ export function recoverInterruptedDeploys(state: FactoryState, opts: { reapply?:
   for (const agent of state.agents.values()) {
     if (agent.state === 'RETIRED_PENDING_PURGE' || agent.state === 'PURGED' || isDeploying(state, agent.id)) continue;
     // `lastGood` too: a person may have paused the agent while its smoke check ran.
-    if (agent.state !== 'DEPLOYING' && !agent.lastGood) {
+    // An admission that never ended too: a run that began and ended meanwhile replaced `DEPLOYING`.
+    if (agent.state !== 'DEPLOYING' && !agent.lastGood && agent.admission?.status !== 'building') {
       if (agent.computeUncertain && agent.deployedCommit) uncertain.push(agent.id);
       continue;
     }
