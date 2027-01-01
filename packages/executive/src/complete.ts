@@ -57,6 +57,8 @@ function emptyStop(r: ChatResult): string | undefined {
   return r.stopReason ?? r.finishReason;
 }
 
+const blockedBy = (stop: string) => `the provider's safety filter blocked this call (${stop}); it is not sent to another model`;
+
 /** The longest wait a provider may ask for and still be tried once more. */
 const MAX_RETRY_WAIT_MS = 5_000;
 
@@ -155,6 +157,13 @@ export async function complete(args: {
     for (let tries = 0; ; tries++) {
       const got = await call(req);
       if (!args.empty) return got;
+      if (!got.ok && got.kind === 'upstream' && got.error.detail.blocked) {
+        // A filter that refuses the request instead of ending an answer blocked it all the same.
+        if (silent) return silent;
+        const result: ChatResult = { content: '', finishReason: 'content_filter', stopReason: 'request_blocked', usage: used };
+        if (!args.empty.unattended || args.empty.canDropHistory) return { ok: true, request: req, result };
+        return { ok: false, kind: 'upstream', error: new ModelUpstreamError(502, 'empty_model_answer', blockedBy('request_blocked'), got.error.upstreamStatus, { stopReason: 'request_blocked', blocked: true }) };
+      }
       if (!got.ok) return silent ?? (failed && got.kind === 'upstream' ? { ...got, emptyStop: failed } : got);
       used = addUsage(used, got.result.usage);
       const stop = emptyStop(got.result);
@@ -174,7 +183,7 @@ export async function complete(args: {
       }
       if (blocked && silent) return silent;
       if (ended || (blocked && (!unattended || canDropHistory))) return whole;
-      const why = blocked ? `the provider's safety filter blocked this call (${stop}); it is not sent to another model` : `the model gave neither text nor a tool call (${stop})`;
+      const why = blocked ? blockedBy(stop) : `the model gave neither text nor a tool call (${stop})`;
       return { ok: false, kind: 'upstream', error: new ModelUpstreamError(502, 'empty_model_answer', why, undefined, { stopReason: stop, ...(blocked ? { blocked } : {}) }) };
     }
   };

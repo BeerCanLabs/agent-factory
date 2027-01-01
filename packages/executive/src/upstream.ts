@@ -77,13 +77,17 @@ async function readAll(res: Response, heard: () => void, lastEvent?: RegExp): Pr
   }
 }
 
-const BLOCK_CODES = new Set(['content_filter', 'content_policy_violation', 'responsible_ai_policy_violation', 'safety', 'prohibited_content', 'model_armor', 'cyber_policy', 'moderation_blocked']);
+/** Compared in small letters and without separators, since providers write the same code in several ways. */
+const BLOCK_CODES = new Set(['contentfilter', 'contentpolicyviolation', 'responsibleaipolicyviolation', 'safety', 'prohibitedcontent', 'modelarmor', 'cyberpolicy', 'moderationblocked', 'invalidprompt']);
+/** Claude's whole message for a block, here and through Bedrock: it has no code of its own. */
+const BLOCK_MESSAGE = 'Output blocked by content filtering policy';
 
-/** M2: whether a provider's error says its safety filter refused the request. Read from its codes only, never from text. */
+/** M2: whether a provider's error says its safety filter refused the request. Read from its codes, or from a message that is exactly the known one; never from a part of a text. */
 export function blockedError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const e = error as { code?: unknown; type?: unknown; status?: unknown; innererror?: { code?: unknown } | null };
-  return [e.code, e.type, e.status, e.innererror?.code].some((v) => typeof v === 'string' && BLOCK_CODES.has(v.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()));
+  const e = error as { message?: unknown; code?: unknown; type?: unknown; status?: unknown; innererror?: { code?: unknown } | null };
+  if (typeof e.message === 'string' && e.message.trim().replace(/\.$/, '') === BLOCK_MESSAGE) return true;
+  return [e.code, e.type, e.status, e.innererror?.code].some((v) => typeof v === 'string' && BLOCK_CODES.has(v.toLowerCase().replace(/[^a-z0-9]/g, '')));
 }
 
 /** The error for an answer with a failure status. `error` is the provider's own error object. */

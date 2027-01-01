@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type net from 'node:net';
 import { RunTokens } from '@beercanlabs/factory-auth';
-import { fromConverse, ModelUpstreamError, openAiCompatible, vertexGemini, type ChatResult } from '@beercanlabs/factory-executive';
+import { anthropicMessages, bedrockConverse, fromConverse, ModelUpstreamError, openAiCompatible, vertexGemini, type ChatResult } from '@beercanlabs/factory-executive';
 import { createGatekeeperEgress, type ControlClient, type RunContext } from './gatekeeper-egress.js';
 
 const tokens = new RunTokens('empty-answer-test-run-token-key-01234567');
@@ -282,14 +282,35 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
     });
   }
 
-  it('a request the provider refuses with a filter code goes to no other model, in a job or a conversation', async () => {
+  const policy = 'Output blocked by content filtering policy';
+  const claude = () => anthropicMessages({ apiKey: async () => 'k', fetch: (async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: policy } }), { status: 400 })) as typeof fetch }).complete({ provider: 'p', id: 'm', region: 'r' }, { messages: [{ role: 'user', content: 'x' }] });
+  const bedrock = () => bedrockConverse({ credentials: async () => ({ accessKeyId: 'a', secretAccessKey: 'b' }), fetch: (async () => new Response(JSON.stringify({ message: policy }), { status: 400 })) as typeof fetch }).complete({ provider: 'p', id: 'm', region: 'us-east-1' }, { messages: [{ role: 'user', content: 'x' }] });
+  for (const [name, refuse] of [
+    ['content_filter', openai({ error: { code: 'content_filter', message: 'x' } }, 400)],
+    ['invalid_prompt', openai({ error: { code: 'invalid_prompt', message: 'x' } }, 400)],
+    ['ResponsibleAIPolicyViolation', openai({ error: { code: 'x', innererror: { code: 'ResponsibleAIPolicyViolation' }, message: 'x' } }, 400)],
+    ["Claude's message", claude],
+    ["Claude's message through Bedrock", bedrock],
+  ] as const) {
+    it(`a request refused with ${name} is a block like any other, and goes to no other model`, async () => {
+      withSecondary();
+      instead.v1 = [refuse];
+      const job = await chat();
+      assert.deepEqual([job.status, job.json.error], [502, 'empty_model_answer']);
+      const earlier = await chat([{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'do the job' }]);
+      ctx.run.work = 'conversation';
+      const talk = await chat();
+      for (const r of [earlier, talk]) assert.deepEqual([r.status, r.json.model, r.json.choices[0].finish_reason], [200, 'm1', 'content_filter']);
+      assert.deepEqual([asked, switched], [['v1', 'v1', 'v1'], 0]);
+      assert.equal(rows.find((x) => x.action === 'MODEL_UPSTREAM_ERROR')?.finishReason, 'request_blocked');
+    });
+  }
+
+  it('an error that only mentions a filter is an ordinary failure', async () => {
     withSecondary();
-    instead.v1 = [openai({ error: { code: 'content_filter', message: 'blocked' } }, 400)];
-    for (const work of ['other', 'conversation'] as const) {
-      ctx.run.work = work;
-      assert.equal((await chat()).status, 502);
-    }
-    assert.deepEqual([asked, switched], [['v1', 'v1'], 0]);
+    instead.v1 = [openai({ error: { code: 'invalid_request_error', message: `Unknown field. ${policy} is a setting` } }, 400)];
+    assert.equal((await chat()).json.model, 'm2');
+    assert.equal(switched, 1);
   });
 
   it('a job that ended in silence stays ended when the call that should confirm it fails', async () => {

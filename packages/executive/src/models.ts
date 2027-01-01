@@ -803,7 +803,7 @@ export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter
       } catch {}
       if (!res.ok) {
         const message = String((json as { message?: unknown } | undefined)?.message ?? text).slice(0, 500);
-        throw refused(res, message);
+        throw refused(res, message, json);
       }
       return fromConverse(json, thinkingModelOf(entry));
     },
