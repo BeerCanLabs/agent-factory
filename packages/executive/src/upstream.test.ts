@@ -1,6 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { callProvider, refused, retryAfterMs } from './upstream.js';
+import { blockedError, callProvider, refused, retryAfterMs } from './upstream.js';
 import { SseMeter } from './meter.js';
 import { ModelUpstreamError } from './models.js';
 
@@ -61,5 +61,24 @@ describe('E5 when a stream’s usage is final', () => {
     const m = new SseMeter('openai');
     for (let i = 0; i < 12; i++) m.feed('x'.repeat(1 << 20));
     assert.ok((m as unknown as { buf: string }).buf.length <= 5 << 20);
+  });
+});
+
+describe('M2 a filter refusal is read from its whole text', () => {
+  const policy = 'Output blocked by content filtering policy';
+  const xai = 'Content violates usage guidelines. Failed check: SAFETY_CHECK_TYPE_DATA_LEAKAGE';
+  it("knows the sentence in Bedrock's wrapper, and xAI's 403", () => {
+    assert.equal(blockedError({ message: `The model returned the following errors: ${policy}.` }), true);
+    assert.equal(refused(new Response(null, { status: 403 }), 'x', xai).detail.blocked, true);
+    assert.equal(blockedError('Content violates usage guidelines. Team: t, API key ID: k, Model: grok-3, Failed check: SAFETY_CHECK_TYPE_BIO', 403), true);
+  });
+  it('knows nothing else', () => {
+    assert.equal(blockedError({ message: `Note: The model returned the following errors: ${policy}` }), false);
+    assert.equal(blockedError({ message: `The model returned the following errors: ${policy} and more` }), false);
+    assert.equal(blockedError(xai), false);
+    assert.equal(blockedError(xai, 400), false);
+    assert.equal(blockedError(`${xai} is a setting`, 403), false);
+    assert.equal(blockedError(`Blocked? ${xai}`, 403), false);
+    assert.equal(blockedError('Content violates usage guidelines.', 403), false);
   });
 });

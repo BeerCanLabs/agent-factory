@@ -31,7 +31,7 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
   let switched = 0;
   let pause = 1;
   /** Stands in for the adapter of a model when set. */
-  let instead: Record<string, Array<() => ChatResult | Promise<ChatResult>>> = {};
+  let instead: Record<string, Array<(call?: Parameters<ReturnType<typeof vertexGemini>['complete']>[2]) => ChatResult | Promise<ChatResult>>> = {};
   let ctx: RunContext;
   let token = '';
   let gk: http.Server;
@@ -70,7 +70,7 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
             const own = instead[entry.id];
             if (!own?.length) return gemini.complete(entry, req, call);
             asked.push(entry.id);
-            return (own.length > 1 ? own.shift()! : own[0])();
+            return (own.length > 1 ? own.shift()! : own[0])(call);
           },
         },
       },
@@ -285,7 +285,14 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
   const policy = 'Output blocked by content filtering policy';
   const claude = () => anthropicMessages({ apiKey: async () => 'k', fetch: (async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: policy } }), { status: 400 })) as typeof fetch }).complete({ provider: 'p', id: 'm', region: 'r' }, { messages: [{ role: 'user', content: 'x' }] });
   const bedrock = () => bedrockConverse({ credentials: async () => ({ accessKeyId: 'a', secretAccessKey: 'b' }), fetch: (async () => new Response(JSON.stringify({ message: policy }), { status: 400 })) as typeof fetch }).complete({ provider: 'p', id: 'm', region: 'us-east-1' }, { messages: [{ role: 'user', content: 'x' }] });
+  const wrapped = `The model returned the following errors: ${policy}`;
+  // A body captured from xAI, with its team and key ids replaced.
+  const guidelines = 'Content violates usage guidelines. Team: t-0, API key ID: k-0, Model: grok-3-mini, Failed check: SAFETY_CHECK_TYPE_BIO';
+  const xai = (error: string, status = 403) => openai({ code: 'The caller does not have permission to execute the specified operation', error }, status);
+  const bedrockWrapped = () => bedrockConverse({ credentials: async () => ({ accessKeyId: 'a', secretAccessKey: 'b' }), fetch: (async () => new Response(JSON.stringify({ message: wrapped }), { status: 400 })) as typeof fetch }).complete({ provider: 'p', id: 'm', region: 'us-east-1' }, { messages: [{ role: 'user', content: 'x' }] });
   for (const [name, refuse] of [
+    ["Claude's message in Bedrock's wrapper", bedrockWrapped],
+    ["xAI's usage guidelines 403", xai(guidelines)],
     ['content_filter', openai({ error: { code: 'content_filter', message: 'x' } }, 400)],
     ['invalid_prompt', openai({ error: { code: 'invalid_prompt', message: 'x' } }, 400)],
     ['ResponsibleAIPolicyViolation', openai({ error: { code: 'x', innererror: { code: 'ResponsibleAIPolicyViolation' }, message: 'x' } }, 400)],
@@ -305,6 +312,58 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
       assert.equal(rows.find((x) => x.action === 'MODEL_UPSTREAM_ERROR')?.finishReason, 'request_blocked');
     });
   }
+
+  for (const [name, refuse] of [
+    ['a wrapped message that goes on', openai({ error: { message: `${wrapped} is a setting` } }, 400)],
+    ['the wrapper around another error', openai({ error: { message: 'The model returned the following errors: too many tokens' } }, 400)],
+    ['another 403 from xAI', xai('The team has no credits left.')],
+    ['a 403 that only mentions the guidelines', xai('Your account was closed: Content violates usage guidelines. Failed check: SAFETY_CHECK_TYPE_BIO')],
+    ['the guidelines text without a failed check', xai('Content violates usage guidelines. Read them in the console.')],
+    ["xAI's text with another status", xai(guidelines, 400)],
+  ] as const) {
+    it(`${name} is an ordinary failure`, async () => {
+      withSecondary();
+      instead.v1 = [refuse];
+      const r = await chat();
+      assert.deepEqual([r.status, r.json.model, switched], [200, 'm2', 1]);
+    });
+  }
+
+  /** An answer streamed by an adapter that reads the provider's own events. */
+  const streamed = (format: 'openai' | 'anthropic', events: unknown[]) => (call?: Parameters<ReturnType<typeof vertexGemini>['complete']>[2]) => {
+    const fetched = (async () => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
+    assert.ok(call?.stream, 'a stream is asked for while another model remains');
+    const adapter = (format === 'openai' ? openAiCompatible : anthropicMessages)({ apiKey: async () => 'k', fetch: fetched });
+    return adapter.complete({ provider: 'p', id: `streamed-${format}`, region: 'r' }, { messages: [{ role: 'user', content: 'x' }] }, call);
+  };
+  const filtered = { error: { code: 'content_filter', message: 'x' } };
+  for (const [name, refuse, billed] of [
+    ['a filter code as the first event', streamed('openai', [filtered]), false],
+    ['a filter code after part of an answer', streamed('openai', [{ choices: [{ index: 0, delta: { content: 'a' } }] }, filtered]), true],
+    ["Claude's wrapped message after the answer began", streamed('anthropic', [{ type: 'message_start', message: { content: [] } }, { type: 'error', error: { type: 'invalid_request_error', message: wrapped } }]), true],
+  ] as const) {
+    it(`${name}, inside a stream, goes to no other model`, async () => {
+      withSecondary();
+      instead.v1 = [refuse];
+      const r = await chat();
+      assert.deepEqual([r.status, r.json.error, asked, switched], [502, 'empty_model_answer', ['v1'], 0]);
+      // A refusal that came after part of an answer may be billed; one that came first is not.
+      assert.deepEqual(llm().map((x) => [x.model, x.action]), billed ? [['m1', 'METERING_GAP']] : []);
+      assert.equal(rows.find((x) => x.action === 'MODEL_UPSTREAM_ERROR')?.finishReason, 'request_blocked');
+    });
+  }
+
+  it('a refused request frees its budget hold and leaves no usage row', async () => {
+    withSecondary();
+    // Room for one call at its most (0.082), not for a second while the first is still held.
+    ctx.policy.budgetUsd = { perRun: 0.09 };
+    instead.v1 = [xai(guidelines), () => mute('stop')];
+    assert.equal((await chat()).status, 502);
+    assert.deepEqual(rows.filter((x) => x.action !== 'AGENT_TOOL_RESULT').map((x) => [x.type, x.action, x.model, x.finishReason]), [['action', 'MODEL_UPSTREAM_ERROR', 'm1', 'request_blocked']]);
+    ctx.run.work = 'conversation';
+    assert.equal((await chat()).status, 200);
+    assert.deepEqual([llm().length, asked, switched], [1, ['v1', 'v1'], 0]);
+  });
 
   it('an error that only mentions a filter is an ordinary failure', async () => {
     withSecondary();
