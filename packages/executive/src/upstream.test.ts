@@ -1,6 +1,6 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { blockedError, callProvider, refused, retryAfterMs } from './upstream.js';
+import { badRequestReason, blockedError, callProvider, refused, retryAfterMs } from './upstream.js';
 import { SseMeter } from './meter.js';
 import { ModelUpstreamError } from './models.js';
 
@@ -80,5 +80,23 @@ describe('M2 a filter refusal is read from its whole text', () => {
     assert.equal(blockedError(`${xai} is a setting`, 403), false);
     assert.equal(blockedError(`Blocked? ${xai}`, 403), false);
     assert.equal(blockedError('Content violates usage guidelines.', 403), false);
+  });
+});
+
+describe('E3 a refused request is named, never quoted (GAP-577)', () => {
+  it('knows what the providers say about tool results, signatures, schemas and length', () => {
+    for (const [text, reason] of [
+      ['Please ensure that the number of function response parts is equal to the number of function call parts of the function call turn.', 'tool_results_missing'],
+      ['messages.2: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_1', 'tool_results_missing'],
+      ["An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'.", 'tool_results_missing'],
+      ['Expected toolResult blocks at messages.2.content for the following Ids: t1', 'tool_results_missing'],
+      ['Please ensure that function call turn comes immediately after a user turn or after a function response turn.', 'tool_turn_order'],
+      ['Function call is missing a thought_signature in functionCall parts.', 'thought_signature'],
+      ['GenerateContentRequest.tools[0].function_declarations[0].parameters.properties[a].items: missing field.', 'tool_schema'],
+      ['The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).', 'prompt_too_long'],
+    ]) assert.equal(badRequestReason(text), reason, text);
+  });
+  it('gives one fixed name for anything else', () => {
+    for (const text of ['', 'Invalid value: "my private prompt"']) assert.equal(badRequestReason(text), 'bad_request_other');
   });
 });
