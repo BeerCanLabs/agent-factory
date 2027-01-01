@@ -104,3 +104,13 @@ describe('E5 prompt caching is asked for only where it can save (GAP-474)', () =
     assert.equal(marks(toAnthropicMessages(req({ cachePrompt: true, messages: [{ role: 'user', content: 'word '.repeat(1000) }] }), 'claude-haiku-4-5')), 0, 'under Haiku 4.5’s 4,096 tokens');
   });
 });
+
+describe('GAP-576 Gemini counts of an answer that failed', () => {
+  it('takes the output from the total, and never takes an answer with content to be free', () => {
+    assert.deepEqual(geminiUsage({ promptTokenCount: 10, totalTokenCount: 10 }, false), { input: 10, output: 0 });
+    assert.deepEqual(geminiUsage({ promptTokenCount: 10, toolUsePromptTokenCount: 2, totalTokenCount: 15 }, false), { input: 12, output: 3 });
+    assert.equal(geminiUsage({ promptTokenCount: 10, totalTokenCount: 10 }), null);
+    assert.equal(geminiUsage({ promptTokenCount: 10 }, false), null);
+    assert.equal(geminiUsage({ promptTokenCount: 10, totalTokenCount: 4 }, false), null);
+  });
+});

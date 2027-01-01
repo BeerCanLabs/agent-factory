@@ -3,7 +3,7 @@ export type { AwsCredentials } from './sigv4.js';
 export { checkModel, offeredModels, selectModel, failbackCandidates, modelForWork, MODEL_WORK_KINDS } from './model-policy.js';
 export type { ModelCheck, ModelPolicy, ModelSelection, ModelsByWork, ModelWorkKind } from './model-policy.js';
 export { busyRetryWaitMs, complete, findModel } from './complete.js';
-export type { CallGuard, Completion } from './complete.js';
+export type { CallGuard, Completion, EmptyAnswers } from './complete.js';
 export { SseMeter, usageFromJson } from './meter.js';
 export type { Provider, Usage } from './meter.js';
 export {

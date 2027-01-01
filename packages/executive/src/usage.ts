@@ -48,15 +48,26 @@ export function converseUsage(raw: unknown): ModelUsage | null {
   return usage({ input, output, cacheRead: num(u.cacheReadInputTokens), cacheWrite: num(u.cacheWriteInputTokens), cacheWriteLong: long });
 }
 
-/** Gemini: the prompt count includes cached content; thinking and tool-use prompts are counted apart from both totals. */
-export function geminiUsage(raw: unknown): ModelUsage | null {
+/**
+ * Gemini: the prompt count includes cached content; thinking and tool-use prompts are counted apart from both totals. An
+ * answer that failed has no output count, and its total then says what the output was. `answered` is whether the answer
+ * held anything: one that did is never taken to have cost no output.
+ */
+export function geminiUsage(raw: unknown, answered = true): ModelUsage | null {
   const u = obj(raw);
   const prompt = num(u.promptTokenCount);
   const answer = num(u.candidatesTokenCount);
   const thoughts = num(u.thoughtsTokenCount);
-  if (prompt === undefined || (answer === undefined && thoughts === undefined)) return null;
+  if (prompt === undefined) return null;
+  const toolUse = num(u.toolUsePromptTokenCount) ?? 0;
+  let output = (answer ?? 0) + (thoughts ?? 0);
+  if (answer === undefined && thoughts === undefined) {
+    const total = num(u.totalTokenCount);
+    if (total === undefined || total < prompt + toolUse || (answered && total === prompt + toolUse)) return null;
+    output = total - prompt - toolUse;
+  }
   const cached = Math.min(num(u.cachedContentTokenCount) ?? 0, prompt);
-  return usage({ input: prompt - cached + (num(u.toolUsePromptTokenCount) ?? 0), output: (answer ?? 0) + (thoughts ?? 0), cacheRead: cached, reasoning: thoughts });
+  return usage({ input: prompt - cached + toolUse, output, cacheRead: cached, reasoning: thoughts });
 }
 
 /**

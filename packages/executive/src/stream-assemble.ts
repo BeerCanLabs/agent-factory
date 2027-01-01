@@ -124,11 +124,11 @@ function gemini(list: Json[]): Json | undefined {
   const parts: Json[] = [];
   let candidate: Json | undefined;
   let usageMetadata: Json | undefined;
-  let refused = false;
+  let refused: Json | undefined;
   const onlyText = (p: Json | undefined): p is Json => typeof p?.text === 'string' && !p.functionCall;
   for (const e of list) {
     usageMetadata = over(usageMetadata, e.usageMetadata);
-    if (e.promptFeedback?.blockReason) refused = true;
+    if (e.promptFeedback?.blockReason) refused = e.promptFeedback;
     const c = e.candidates?.[0];
     if (!c) continue;
     candidate = over(candidate, c);
@@ -140,7 +140,7 @@ function gemini(list: Json[]): Json | undefined {
     }
   }
   if (!candidate?.finishReason && !refused) return undefined;
-  return { ...(candidate ? { candidates: [{ ...candidate, content: { ...candidate.content, parts } }] } : {}), ...(usageMetadata ? { usageMetadata } : {}) };
+  return { ...(candidate ? { candidates: [{ ...candidate, content: { ...candidate.content, parts } }] } : {}), ...(refused ? { promptFeedback: refused } : {}), ...(usageMetadata ? { usageMetadata } : {}) };
 }
 
 /** The whole JSON answer a finished stream describes. A stream that stopped early or failed throws. */

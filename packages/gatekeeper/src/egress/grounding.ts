@@ -45,6 +45,13 @@ export function toolResultsInTurn(messages: ReadonlyArray<{ role: string }>): bo
   return messages.slice(lastUser + 1).some((m) => m.role === 'tool');
 }
 
+/** Whether a request carries earlier turns that an agent could leave out and still ask the same thing (GAP-418). */
+export function carriesEarlierTurns(messages: unknown): boolean {
+  if (!Array.isArray(messages) || toolResultsInTurn(messages)) return false;
+  const lastUser = messages.map((m) => m?.role).lastIndexOf('user');
+  return messages.slice(0, Math.max(0, lastUser)).some((m) => m?.role === 'assistant');
+}
+
 /** Tool names as they are reported (progress route ids, ledger `mcpName`): identifier characters only, never free text. */
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,120}$/;
 
@@ -129,6 +136,8 @@ type RunBook = {
   readBase: number;
   /** Reads before this absolute index were used up by an answer given with tools offered. */
   readsUsed: number;
+  /** The run changed something through a route. */
+  wrote?: boolean;
   at: number;
   pendingFailover?: string;
   pendingFromModel?: string;
@@ -217,6 +226,16 @@ export class ReplyBook {
       b.reads.splice(0, drop);
       b.readBase += drop;
     }
+  }
+
+  /** A change the run made through a route and the upstream accepted. */
+  sawWrite(runId: string, now = Date.now()): void {
+    this.book(runId, now).wrote = true;
+  }
+
+  /** Whether the run changed anything through a route, as far as this process saw. */
+  wroteAnything(runId: string): boolean {
+    return this.runs.get(runId)?.wrote === true;
   }
 
   /** Where the run's reads stand when a model request arrives: only reads before it can be in that request's prompt. */

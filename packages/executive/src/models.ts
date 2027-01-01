@@ -167,9 +167,25 @@ export type ChatResult = {
   reasoning?: string;
   /** OpenAI finish_reason: stop | length | content_filter | tool_calls */
   finishReason: string;
+  /** The provider's own reason, where `finishReason` does not say it: one the factory has no name for, which filter, or `missing`. */
+  stopReason?: string;
   usage: ModelUsage | null;
   toolCalls?: ToolCall[];
 };
+
+/**
+ * M2: how an answer ended. A reason the factory has no name for still reads as `stop`, as it always did, but is named in
+ * `stopReason`; so is an empty answer that gave none. An empty answer is then never taken for one that was meant to end.
+ */
+export function finishOf(raw: unknown, names: Record<string, string>, answer: { content: string; toolCalls: unknown[] }): Pick<ChatResult, 'finishReason' | 'stopReason'> {
+  if (answer.toolCalls.length > 0) return { finishReason: 'tool_calls' };
+  if (typeof raw !== 'string' || !raw) return { finishReason: 'stop', ...(answer.content.trim() ? {} : { stopReason: 'missing' }) };
+  const known = Object.hasOwn(names, raw) ? names[raw] : undefined;
+  if (known && known !== 'content_filter') return { finishReason: known };
+  // A name only: whatever else a provider puts here goes no further.
+  const named = /^[A-Za-z0-9 _:.-]{1,64}$/.test(raw) ? raw.toLowerCase().replace(/[^a-z0-9]+/g, '_') : 'unreadable';
+  return { finishReason: known ?? 'stop', ...(named === known ? {} : { stopReason: named }) };
+}
 
 /** Visible text of a message, ignoring image parts. */
 export function asText(content: MessageContent | null | undefined): string {
@@ -229,8 +245,8 @@ export class ModelUpstreamError extends Error {
     readonly code: string,
     message: string,
     readonly upstreamStatus?: number,
-    /** Whether the provider may have billed a call that gave no answer, and how long it asked to wait before another. */
-    readonly detail: { mayBeBilled?: boolean; retryAfterMs?: number } = {},
+    /** Whether the provider may have billed a call that gave no answer, how long it asked to wait before another, and why it ended an empty answer. */
+    readonly detail: { mayBeBilled?: boolean; retryAfterMs?: number; stopReason?: string } = {},
   ) {
     super(message);
   }
@@ -683,6 +699,7 @@ const FINISH: Record<string, string> = {
   tool_use: 'tool_calls',
   guardrail_intervened: 'content_filter',
   content_filtered: 'content_filter',
+  refusal: 'content_filter',
 };
 
 export function fromConverse(body: unknown, thinkingModel?: string): ChatResult {
@@ -737,11 +754,11 @@ export function fromConverse(body: unknown, thinkingModel?: string): ChatResult 
   const calls = attachThinking(toolCalls, kept, thinkingModel);
   const content = textParts.join('');
   const reasoning = reasoningParts.join('\n') || undefined;
-  const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stopReason ?? ''] ?? 'stop');
+  const finish = finishOf(b.stopReason, FINISH, { content, toolCalls });
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
-    finishReason,
+    ...finish,
     usage,
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
   };
@@ -870,6 +887,7 @@ const VERTEX_GEMINI_FINISH: Record<string, string> = {
   BLOCKLIST: 'content_filter',
   PROHIBITED_CONTENT: 'content_filter',
   SPII: 'content_filter',
+  MODEL_ARMOR: 'content_filter',
 };
 
 export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
@@ -1034,6 +1052,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
           };
           finishReason?: string;
         }>;
+        promptFeedback?: { blockReason?: unknown };
         usageMetadata?: unknown;
       };
       const first = b.candidates?.[0];
@@ -1059,13 +1078,15 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
         }
       }
       const content = textParts.join('');
-      const finishReason = toolCalls.length > 0 ? 'tool_calls' : (VERTEX_GEMINI_FINISH[first?.finishReason ?? ''] ?? 'stop');
-      const usage = geminiUsage(b.usageMetadata);
       const reasoning = reasoningParts.join('\n') || undefined;
+      // A prompt that was blocked has no candidate at all, and its reason is somewhere else.
+      const blocked = first?.finishReason ? undefined : b.promptFeedback?.blockReason;
+      const finish = blocked ? { finishReason: 'content_filter', stopReason: 'prompt_blocked' } : finishOf(first?.finishReason, VERTEX_GEMINI_FINISH, { content, toolCalls });
+      const usage = geminiUsage(b.usageMetadata, Boolean(content || reasoning || toolCalls.length));
       return {
         content,
         ...(reasoning ? { reasoning } : {}),
-        finishReason,
+        ...finish,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };
@@ -1250,12 +1271,12 @@ export function fromAnthropicMessages(body: unknown, thinkingModel?: string): Ch
   const content = textParts.join('');
   const usage = anthropicUsage(b.usage);
   const calls = attachThinking(toolCalls, kept, thinkingModel);
-  const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stop_reason ?? ''] ?? 'stop');
+  const finish = finishOf(b.stop_reason, FINISH, { content, toolCalls });
   const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
-    finishReason,
+    ...finish,
     usage,
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
   };
@@ -1412,6 +1433,8 @@ export function openAiMessageContent(message: { content?: unknown; reasoning_con
   return { content: textParts.join(''), ...(reasoning ? { reasoning } : {}) };
 }
 
+const OPENAI_FINISH: Record<string, string> = { stop: 'stop', length: 'length', content_filter: 'content_filter', tool_calls: 'tool_calls', function_call: 'tool_calls' };
+
 export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter {
   const doFetch = opts.fetch ?? fetch;
   const defaultBase = (opts.endpoint ?? 'https://api.openai.com').replace(/\/$/, '');
@@ -1492,12 +1515,14 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
           }
         }
       }
-      const finishReason = toolCalls.length > 0 ? 'tool_calls' : (typeof first?.finish_reason === 'string' ? first.finish_reason : 'stop');
+      const named = finishOf(first?.finish_reason, OPENAI_FINISH, { content, toolCalls });
+      // The provider's own word is passed on as it always was; an empty answer is judged by `stopReason`.
+      const finish = { ...named, ...(toolCalls.length === 0 && typeof first?.finish_reason === 'string' ? { finishReason: first.finish_reason } : {}) };
       const usage = openAiUsage(b.usage);
       return {
         content,
         ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}),
-        finishReason,
+        ...finish,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };
