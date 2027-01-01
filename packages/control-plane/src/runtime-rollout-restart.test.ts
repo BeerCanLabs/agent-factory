@@ -13,7 +13,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { FileConfigBackend, VersionedConfigStore, loadDynamicRegistry, loadRuntimeRollout, loadSharedRuntime, registryOf, saveRuntimeRollout, saveSharedRuntime, type AgentRecord, type RuntimeRollout } from '@beercanlabs/factory-registrar';
 import type { FactoryState } from './app.js';
 import { resumeRuntimeRollout } from './agent-creation.js';
-import { recoverInterruptedDeploys } from './apply.js';
+import { applyConfig, recoverInterruptedDeploys } from './apply.js';
 import { removeHelperLeftovers } from './subagents.js';
 
 const REPO = 'https://github.com/BeerCanLabs/agent-factory';
@@ -75,7 +75,7 @@ async function fleet(dir: string, agents: AgentRecord[], rollout?: Partial<Runti
     await state.configs!.put({ agentId: a.id, source: { repo: OLD.repo, commit: OLD.commit }, skills: [], policy: { routes: ['models'] }, owners: ['token:admin'] }, { updatedBy: 'test', reason: 'init' });
   }
   saveSharedRuntime(state.registryDir, NEW);
-  saveRuntimeRollout(state.registryDir, { ...NEW, actor: 'token:admin', startedAt: 't', remaining: agents.map((a) => a.id), retry: [], done: false, ...rollout });
+  saveRuntimeRollout(state.registryDir, { ...NEW, actor: 'token:admin', startedAt: 't', remaining: agents.map((a) => a.id), retry: [], total: agents.length, done: false, ...rollout });
 }
 
 const inDir = (body: (dir: string) => Promise<void>) => async () => {
@@ -120,6 +120,47 @@ describe('RT1 a runtime rollout and a restart (GAP-574)', () => {
     assert.equal(three.state.runtimeRollout?.done, true);
   }));
 
+  it('a pause or isolation survives an interruption after the image was admitted, with a save in between', inDir(async (dir) => {
+    await fleet(dir, [deployed('ada', { state: 'PAUSED' }), deployed('bob', { state: 'ISOLATED' })]);
+    const one = await start(dir, quick);
+    let smoking = 0;
+    one.state.smokeHandler = () => (smoking++, new Promise(() => {}));
+    void one.restart();
+    await until(() => smoking === 2);
+    for (const a of one.state.agents.values()) registryOf(one.state).save(a); // a model retired, a rename, a budget
+    const two = await start(dir, quick);
+    assert.deepEqual([...two.state.agents.values()].map((a) => [a.state, a.admission?.status]), [['DEPLOYING', 'admitted'], ['DEPLOYING', 'admitted']]);
+    const recovered = recoverInterruptedDeploys(two.state, { reapply: false });
+    assert.deepEqual([...two.state.agents.values()].map((a) => a.state), ['PAUSED', 'ISOLATED']);
+    await resumeRuntimeRollout(two.state, []);
+    assert.equal(recovered.length, 2);
+    for (const a of two.state.agents.values()) assert.deepEqual([a.deployedRuntime?.image, a.admission?.held], [NEW.image, undefined]);
+    assert.deepEqual([...two.state.agents.values()].map((a) => a.state), ['PAUSED', 'ISOLATED']);
+  }));
+
+  it('an agent that waits for another deploy stays on the list, and a restart deploys it', inDir(async (dir) => {
+    await fleet(dir, [deployed('ada'), record('new')]);
+    const one = await start(dir, quick);
+    const first = one.state.agents.get('new')!;
+    // Its first deploy ever, on the old pin, runs when the rollout comes to it.
+    one.state.sharedRuntime = OLD;
+    let begun = false;
+    one.state.deployProvider!.registerCompute = () => ((begun = true), new Promise(() => {}));
+    assert.equal(applyConfig(one.state, 'new', 'token:admin', 'deploy', { firstDeploy: true }).status, 'started');
+    await until(() => begun);
+    one.state.sharedRuntime = NEW;
+    one.state.deployProvider!.registerCompute = async () => {};
+    void resumeRuntimeRollout(one.state, []);
+    await until(() => one.state.agents.get('ada')!.deployedCommit === NEW.commit && loadRuntimeRollout(one.state.registryDir)!.remaining.length === 1);
+    assert.equal(first.state, 'DEPLOYING');
+    assert.deepEqual([loadRuntimeRollout(one.state.registryDir)!.remaining, one.state.runtimeRollout!.done], [['new'], false]);
+
+    const two = await start(dir, quick);
+    await two.restart();
+    assert.deepEqual(two.deploys, ['new']);
+    assert.equal(two.state.agents.get('new')!.deployedCommit, NEW.commit);
+  }));
+
   it('an agent that had failed before the restart gets only its one more try, and one that failed twice none', inDir(async (dir) => {
     await fleet(dir, [deployed('ada'), deployed('bob')], { retry: ['ada'] });
     const { state, deploys, restart } = await start(dir, async (id) => id !== 'ada');
@@ -147,7 +188,7 @@ describe('RT1 a runtime rollout and a restart (GAP-574)', () => {
       await restart();
       assert.deepEqual(deploys, [], text);
       assert.equal(state.runtimeRollout, undefined);
-      saveRuntimeRollout(state.registryDir, { ...NEW, actor: 'a', startedAt: 't', remaining: [], retry: [], done: true });
+      saveRuntimeRollout(state.registryDir, { ...NEW, actor: 'a', startedAt: 't', remaining: [], retry: [], total: 0, done: true });
       assert.equal(JSON.parse(readFileSync(file, 'utf8')).done, true);
     }
   }));
@@ -207,7 +248,7 @@ describe('GAP-573 leftovers of helper runs', () => {
     for (const id of Object.keys(kept)) {
       assert.ok(next.agents.has(id) && existsSync(join(dir, 'registry', `${id}.json`)) && existsSync(join(dir, 'policies', `${id}.json`)) && next.configs!.current(id), id);
     }
-    assert.deepEqual(next.ledger.query().slice(before).map((e) => e.action), ['HELPER_LEFTOVER_REMOVED', 'HELPER_LEFTOVER_REMOVED']);
+    assert.deepEqual(next.ledger.query().slice(before).map((e) => e.action), ['HELPER_LEFTOVER_REMOVED', 'CONFIG_REMOVED', 'HELPER_LEFTOVER_REMOVED', 'CONFIG_REMOVED']);
     assert.deepEqual(await removeHelperLeftovers(next), []);
   }));
 });

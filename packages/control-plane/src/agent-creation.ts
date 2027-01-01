@@ -67,7 +67,7 @@ import {
   type FactoryState,
 } from './app.js';
 import { clearCartridgeReleaseMetadata } from './updates.js';
-import { applyConfig, buildSkillsFor, deployEnded, runDeploy } from './apply.js';
+import { applyConfig, applyQueued, buildSkillsFor, deployEnded, isDeploying, runDeploy } from './apply.js';
 import { changeReason, configOf, ledgerVersion, ownersOf, parseOwners, recordConfig, removeConfig } from './config-store.js';
 import { ownerContactsFor, principalAliasesFor } from './owner-contacts.js';
 import { allowedSubagents } from './subagents.js';
@@ -1128,6 +1128,9 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'AGENT_DEPLOY_FAILED', actor, commit: pin.commit });
     // E5-S10: the admin who pressed deploy sees why it failed (an unreachable AWS service, for example), not just that it did.
     json(res, 502, { error: 'deploy_failed', message: err instanceof Error ? err.message : String(err) });
+  } finally {
+    // A change, or a runtime rollout, that came in while this ran.
+    applyQueued(state, agent.id);
   }
 }
 
@@ -1156,6 +1159,36 @@ function runtimeAgents(state: FactoryState) {
   return agents;
 }
 
+/** How long a rollout waits for a deploy it did not start: longer than any deploy takes that ends at all. */
+const ROLLOUT_WAIT_MS = 30 * 60_000;
+
+/** What `work` resolves to, or undefined when it takes longer than `ROLLOUT_WAIT_MS`. */
+async function within<T>(state: FactoryState, work: Promise<T>): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), state.rolloutWaitMs ?? ROLLOUT_WAIT_MS)));
+  timer?.unref();
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The rollout that started last, as a promise that resolves when it has stopped. */
+const rolling = new WeakMap<FactoryState, Promise<void>>();
+
+/** Starts `rollout` as the current one, after the one before has stopped or has been waited for long enough. */
+function startRollout(state: FactoryState, rollout: RuntimeRollout, applied?: Set<string>): Promise<void> {
+  const before = rolling.get(state);
+  state.runtimeRollout = rollout;
+  const run = (async () => {
+    if (before) await within(state, before);
+    await runRollout(state, rollout, applied);
+  })();
+  rolling.set(state, run);
+  return run;
+}
+
 /**
  * One agent's turn in a rollout; false when its deploy failed. `applied`: its deploy onto the pin was started already, so
  * it is only waited for.
@@ -1169,20 +1202,23 @@ async function rollOutTo(state: FactoryState, rollout: RuntimeRollout, agentId: 
   const out = !applied && (state.agents.get(agentId)?.deployedCommit || state.configs?.current(agentId))
     ? applyConfig(state, agentId, actor, 'runtime-upgrade', { firstDeploy: true })
     : undefined;
-  if (applied) await deployEnded(state, agentId);
-  const result = out?.status === 'started' ? await out.done : undefined;
+  if (applied) await within(state, deployEnded(state, agentId));
+  if (out?.status === 'pending') {
+    // A deploy is already running; the apply is queued and runs when it ends, and the agent's turn lasts until then.
+    console.warn(`[control-plane] runtime rollout for ${agentId} queued behind a running deploy`);
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'RUNTIME_ROLLOUT_QUEUED', actor, commit: rollout.commit });
+  }
+  const result = out?.status === 'started' ? await out.done : out?.status === 'pending' ? await within(state, out.done) : undefined;
+  if (out?.status === 'pending' && !result) {
+    // No second try: it could only wait for the same deploy. A restart deploys the agent again (#346).
+    console.warn(`[control-plane] runtime rollout goes on without ${agentId}: the deploy that ran before it has not ended`);
+    return true;
+  }
   // The agent may have been retired, purged or replaced while its deploy ran: read it again, and never save a
   // record that is gone or retired.
   const now = state.agents.get(agentId);
   if (!now || now.state === 'RETIRED_PENDING_PURGE' || now.state === 'PURGED') return true;
-  if (out?.status === 'pending') {
-    // A deploy is already running; the apply is queued and runs when it ends. Nothing is recorded now, so the
-    // agent reads upToDate: false until then, and this says why.
-    console.warn(`[control-plane] runtime rollout for ${agentId} queued behind a running deploy`);
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'RUNTIME_ROLLOUT_QUEUED', actor, commit: rollout.commit });
-    return true;
-  }
-  if (!now.deployedCommit && (!out || out.status === 'skipped')) {
+  if (!now.deployedCommit && (!out || out.status === 'skipped' || result === 'skipped')) {
     now.repo = rollout.repo;
     now.commit = rollout.commit;
     registryOf(state).save(now);
@@ -1193,16 +1229,19 @@ async function rollOutTo(state: FactoryState, rollout: RuntimeRollout, agentId: 
   if (now.deployedCommit && now.deployedRuntime?.commit === rollout.commit && state.configs?.current(now.id)?.source?.commit !== rollout.commit) {
     await recordConfig(state, now.id, { actor, reason: 'runtime-upgrade' });
   }
-  if (applied) return now.deployedRuntime?.commit === rollout.commit && now.deployedRuntime.image === rollout.image;
-  return result === undefined || result === 'deployed';
+  // `deployedCommit` changes only when a deploy succeeds; the rest may have been saved while its smoke check ran.
+  if (applied) return now.deployedCommit === rollout.commit && now.deployedRuntime?.commit === rollout.commit && now.deployedRuntime.image === rollout.image;
+  return result !== 'failed' && result !== 'refused';
 }
 
 /**
  * #336: roll out a few agents at once, as many as the deploy provider says. A whole fleet at once (Promise.allSettled)
  * throttled the AWS APIs ("Rate exceeded") and every activation smoke failed. An agent whose deploy failed is tried once
- * more at the end, alone. A process that is stopping leaves the stored lists as they are for the next one. Never throws.
+ * more at the end, alone, unless most of them failed: then it is the runtime. A process that is stopping leaves the
+ * stored lists as they are for the next one, and a rollout that another has superseded starts no more agents. Never throws.
  */
 async function runRollout(state: FactoryState, rollout: RuntimeRollout, applied: Set<string> = new Set()): Promise<void> {
+  const over = () => state.stopping || state.runtimeRollout !== rollout;
   const turn = async (agentId: string, last: boolean): Promise<void> => {
     let ok = false;
     try {
@@ -1210,20 +1249,29 @@ async function runRollout(state: FactoryState, rollout: RuntimeRollout, applied:
     } catch (err) {
       console.warn(`[control-plane] runtime rollout for ${agentId} failed:`, err);
     }
-    if (state.stopping) return;
+    if (over()) return;
     if (ok || last) {
       rollout.remaining = rollout.remaining.filter((id) => id !== agentId);
       rollout.retry = rollout.retry.filter((id) => id !== agentId);
     } else rollout.retry.push(agentId);
     saveRuntimeRollout(state.registryDir, rollout);
   };
-  const waiting = rollout.remaining.filter((id) => !rollout.retry.includes(id));
+  // First those whose deploy runs for this rollout already, so that they count towards how many run at once; last those
+  // another deploy runs for, so that waiting for it holds nobody up.
+  const rank = (id: string) => (applied.has(id) ? 0 : isDeploying(state, id) ? 2 : 1);
+  const waiting = rollout.remaining.filter((id) => !rollout.retry.includes(id)).sort((a, b) => rank(a) - rank(b));
   const worker = async (): Promise<void> => {
-    while (waiting.length && !state.stopping) await turn(waiting.shift()!, false);
+    while (waiting.length && !over()) await turn(waiting.shift()!, false);
   };
   await Promise.all(Array.from({ length: Math.max(1, state.deployProvider?.rolloutsAtOnce ?? 1) }, worker));
-  for (const agentId of [...rollout.retry]) if (!state.stopping) await turn(agentId, true);
-  if (state.stopping) return;
+  if (over()) return;
+  if (rollout.retry.length >= 3 && rollout.retry.length * 2 > rollout.total) {
+    console.warn(`[control-plane] runtime rollout of ${rollout.commit}: ${rollout.retry.length} of ${rollout.total} agents failed, so none is tried again: ${rollout.retry.join(', ')}`);
+    rollout.remaining = rollout.remaining.filter((id) => !rollout.retry.includes(id));
+    rollout.retry = [];
+  }
+  for (const agentId of [...rollout.retry]) if (!over()) await turn(agentId, true);
+  if (over()) return;
   rollout.done = true;
   saveRuntimeRollout(state.registryDir, rollout);
 }
@@ -1240,13 +1288,11 @@ export async function resumeRuntimeRollout(state: FactoryState, recovered: reado
   state.runtimeRollout = rollout;
   if (rollout.done) return;
   const applied = new Set(recovered.filter((id) => state.agents.get(id)?.deployedCommit));
-  // The deploys that run already come first, so that they count towards how many run at once.
-  const left = rollout.remaining.filter((id) => state.agents.has(id));
-  rollout.remaining = [...left.filter((id) => applied.has(id)), ...left.filter((id) => !applied.has(id))];
-  rollout.retry = rollout.retry.filter((id) => left.includes(id));
+  rollout.remaining = rollout.remaining.filter((id) => state.agents.has(id));
+  rollout.retry = rollout.retry.filter((id) => state.agents.has(id));
   console.log(`[control-plane] runtime rollout of ${rollout.commit} goes on after a restart: ${rollout.remaining.join(', ') || 'no agents remain'}`);
   state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'factory', type: 'action', action: 'RUNTIME_ROLLOUT_RESUMED', actor: 'system:control-plane', commit: rollout.commit });
-  await runRollout(state, rollout, applied);
+  await startRollout(state, rollout, applied);
 }
 
 export async function handleRuntimeRoutes(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
@@ -1283,8 +1329,10 @@ export async function handleRuntimeRoutes(state: FactoryState, req: http.Incomin
       return true;
     }
 
-    if (state.runtimeRollout && !state.runtimeRollout.done) {
-      json(res, 409, { error: 'rollout_in_progress', message: 'a runtime rollout is still running (GET /api/v1/runtime)', rollout: state.runtimeRollout });
+    // A bad runtime must not have to be rolled out to the end: another pin supersedes the rollout that runs.
+    const running = state.runtimeRollout?.done === false ? state.runtimeRollout : undefined;
+    if (running && running.repo === repo && running.commit === commit && running.image === image) {
+      json(res, 409, { error: 'rollout_in_progress', message: 'a rollout of this runtime is still running (GET /api/v1/runtime); a different one would supersede it', rollout: running });
       return true;
     }
     const nextPin: SharedRuntimePin = {
@@ -1316,24 +1364,31 @@ export async function handleRuntimeRoutes(state: FactoryState, req: http.Incomin
       commit: nextPin.commit,
     });
 
+    if (running) {
+      state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'factory', type: 'action', action: 'RUNTIME_ROLLOUT_SUPERSEDED', actor: principal.actor, commit: running.commit });
+    }
+
     // #336: an optional `agents` list limits the rollout (a canary); without it every configuration agent is rolled.
     // A helper run (E1.4) is not an agent: it ends by itself, and the next one starts on the new pin.
     const only = Array.isArray(body.agents) ? new Set(body.agents.filter((x): x is string => typeof x === 'string')) : undefined;
     const targets = [...state.agents.values()].filter((a) =>
       a.createdFrom === 'configuration' && !a.ephemeral && a.state !== 'RETIRED_PENDING_PURGE' && a.state !== 'PURGED' && (!only || only.has(a.id)));
 
-    const rollout: RuntimeRollout = { repo, commit, image, actor: principal.actor, startedAt: new Date().toISOString(), remaining: targets.map((a) => a.id), retry: [], done: false };
-    state.runtimeRollout = rollout;
+    const rollout: RuntimeRollout = { repo, commit, image, actor: principal.actor, startedAt: new Date().toISOString(), remaining: targets.map((a) => a.id), retry: [], total: targets.length, done: false };
     saveRuntimeRollout(state.registryDir, rollout);
+    const rolled = startRollout(state, rollout);
 
     // #336: by default the rollout runs in the background and the call returns at once (202), so it never outlasts the
     // edge proxy's timeout (Cloudflare 524 at 100 s). `wait: true` keeps the old synchronous answer.
     if (body.wait !== true) {
-      void runRollout(state, rollout);
       json(res, 202, { ok: true, runtime: state.sharedRuntime, pin: state.sharedRuntime, rollout: { status: 'running', agents: targets.map((a) => a.id) } });
       return true;
     }
-    await runRollout(state, rollout);
+    await rolled;
+    if (state.runtimeRollout !== rollout) {
+      json(res, 409, { error: 'rollout_superseded', message: 'another runtime was set before this rollout was over (GET /api/v1/runtime)', rollout: state.runtimeRollout });
+      return true;
+    }
     const agents = runtimeAgents(state);
     const results = agents.filter((a) => !only || only.has(a.id)).map((a) => ({ id: a.id, status: a.upToDate ? 'updated' : 'smoke_failed' }));
     json(res, 200, { ok: true, runtime: state.sharedRuntime, pin: state.sharedRuntime, agents, results });

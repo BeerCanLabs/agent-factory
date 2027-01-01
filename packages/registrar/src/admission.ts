@@ -46,7 +46,9 @@ export function pinSource(agent: Pick<AgentRecord, 'repo' | 'commit'>, request: 
 }
 
 /** The record of an admission that has started and not ended. */
-export function beginAdmission(commit: string, now: Date = new Date(), held?: 'PAUSED' | 'ISOLATED'): Admission {
+/** `from`: the state an apply started from; a pause or isolation is kept until the deploy ends (`held`). */
+export function beginAdmission(commit: string, now: Date = new Date(), from?: AgentRecord['state']): Admission {
+  const held = from === 'PAUSED' || from === 'ISOLATED' ? from : undefined;
   return { commit, status: 'building', at: now.toISOString(), ...(held ? { held } : {}) };
 }
 

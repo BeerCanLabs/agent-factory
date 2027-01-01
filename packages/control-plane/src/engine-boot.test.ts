@@ -434,7 +434,7 @@ describe('GAP-573 and GAP-574 a restart during a runtime rollout', () => {
       const helper = 'juror.helper.0123456789ab';
       const file = (name: string, value: object) => (mkdirSync(join(dir, name, '..'), { recursive: true }), writeFileSync(join(dir, name), JSON.stringify(value)));
       file('registry/_runtime.json', pin);
-      file('registry/_rollout.json', { ...pin, actor: 'token:admin', startedAt: new Date().toISOString(), remaining: ['ada'], retry: [], done: false });
+      file('registry/_rollout.json', { ...pin, actor: 'token:admin', startedAt: new Date().toISOString(), remaining: ['ada'], retry: [], total: 1, done: false });
       file('registry/ada.json', record('ada', {}));
       file(`registry/${helper}.json`, record(helper, { role: 'Helper', ephemeral: { subagent: 'juror', parentRunId: 'r1' } }));
       file('registry/subagents/juror.json', { id: 'juror', prompt: 'p', egress: { github: { readOnly: true } }, kind: 'subagent', registeredBy: 'a', registeredAt: 't', approvedModels: [] });

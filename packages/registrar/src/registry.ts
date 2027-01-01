@@ -64,6 +64,8 @@ export type RuntimeRollout = {
   startedAt: string;
   remaining: string[];
   retry: string[];
+  /** How many agents it started with. */
+  total: number;
   done: boolean;
 };
 
@@ -87,7 +89,7 @@ export function loadRuntimeRollout(registryDir: string | undefined): RuntimeRoll
   const text = (v: unknown) => typeof v === 'string';
   if (
     file.damaged === undefined && r && [r.repo, r.commit, r.image, r.actor, r.startedAt].every(text) &&
-    [r.remaining, r.retry].every((ids) => Array.isArray(ids) && ids.every(text)) && typeof r.done === 'boolean'
+    [r.remaining, r.retry].every((ids) => Array.isArray(ids) && ids.every(text)) && typeof r.total === 'number' && typeof r.done === 'boolean'
   ) return r;
   console.error(`[registrar] the stored runtime rollout cannot be read${file.damaged ? ` (${file.damaged})` : ''}; it is not resumed. GET /api/v1/runtime shows which agents are not on the pinned runtime`);
   try {

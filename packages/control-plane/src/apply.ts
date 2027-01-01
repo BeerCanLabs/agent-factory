@@ -104,11 +104,22 @@ export async function runDeploy(state: FactoryState, job: DeployJob): Promise<De
     running.delete(job.agent.id);
     ended();
     // A skills change that arrived while this deploy ran (from either entry point) is applied now, so it is never dropped.
-    const next = applyAgain.get(state)?.get(job.agent.id);
-    if (next) {
-      applyAgain.get(state)!.delete(job.agent.id);
-      triggerApply(state, job.agent.id, next.actor, `${next.reason} (queued)`, next.firstDeploy ? { firstDeploy: true } : {});
-    }
+    applyQueued(state, job.agent.id);
+  }
+}
+
+/** Starts the apply that came in while a deploy of this agent ran, if one did. For the code that ran that deploy. */
+export function applyQueued(state: FactoryState, agentId: string): void {
+  const next = applyAgain.get(state)?.get(agentId);
+  if (!next) return;
+  applyAgain.get(state)!.delete(agentId);
+  try {
+    const out = applyConfig(state, agentId, next.actor, `${next.reason} (queued)`, next.firstDeploy ? { firstDeploy: true } : {});
+    if (out.status === 'started' || out.status === 'pending') void out.done.then(next.end);
+    else next.end(out.status);
+  } catch (err) {
+    console.error(`[control-plane] could not start applying ${agentId}:`, err);
+    next.end('failed');
   }
 }
 
@@ -128,9 +139,10 @@ async function buildConfigured(
   skills: BuildSkill[],
   workspace: string | undefined,
   onBuild?: (build: BuildProgress) => void,
+  sharedRuntime = state.sharedRuntime,
 ): Promise<string> {
   // RT10: an agent with a workspace runs the workspace image, which is the same runtime with git and build tools.
-  const pin = state.sharedRuntime && workspace ? { ...state.sharedRuntime, image: workspace } : state.sharedRuntime;
+  const pin = sharedRuntime && workspace ? { ...sharedRuntime, image: workspace } : sharedRuntime;
   if (!pin) throw new Error('the shared runtime is not configured (FACTORY_RUNTIME_IMAGE and FACTORY_RUNTIME_COMMIT)');
   if (skills.length === 0) return pin.image;
   const build = state.deployProvider?.buildSkillsImage;
@@ -143,6 +155,12 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
   const agentId = agent.id;
   const commit = source.commit;
   const dp = state.deployProvider!;
+  // The pin may change while this runs (a rollout that supersedes another): what is recorded is what was deployed.
+  const sharedRuntime = state.sharedRuntime;
+  const ended = () => {
+    delete agent.admission?.held;
+    registryOf(state).save(agent);
+  };
   const withSkills = skills.length > 0 ? ` with ${skills.length} skill(s)` : '';
   console.log(`[control-plane] Admission build for ${agentId} at ${commit}${withSkills}...`);
   const onBuild = (update: BuildProgress) => {
@@ -155,7 +173,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
   const outcome = await admit(source, {
     build: (src) =>
       agent.createdFrom === 'configuration'
-        ? buildConfigured(state, agentId, skills, workspace, onBuild)
+        ? buildConfigured(state, agentId, skills, workspace, onBuild, sharedRuntime)
         : dp.buildImage(agentId, src, skills.length ? skills : undefined, { onBuild }),
     isRefusal: (err): err is AdmissionRefusedError => err instanceof AdmissionRefusedError,
     redact: (message) => redactSecrets(message, state.secretValues ?? []),
@@ -171,7 +189,9 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
   }
   const imageUri = outcome.imageUri;
   try {
-    agent.admission = admissionOf(outcome);
+    // Still deploying: a save from here on must not lose the pause it started from (`held`).
+    const held = agent.admission?.held;
+    agent.admission = { ...admissionOf(outcome), ...(held ? { held } : {}) };
     row(state, agentId, 'AGENT_ADMITTED', actor, commit);
     console.log(`[control-plane] Provisioning identity for ${agentId}...`);
     const { identity, executionIdentity } = await dp.provisionIdentity(agentId, agent.requires, { memoryPrefix: ownMindPrefix(state.agents.values(), agent) });
@@ -192,8 +212,8 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     agent.artifact = imageUri;
     if (workspace) agent.deployedWorkspace = workspace;
     else delete agent.deployedWorkspace;
-    if (agent.createdFrom === 'configuration' && state.sharedRuntime) {
-      agent.deployedRuntime = { repo: state.sharedRuntime.repo, commit: state.sharedRuntime.commit, image: state.sharedRuntime.image };
+    if (agent.createdFrom === 'configuration' && sharedRuntime) {
+      agent.deployedRuntime = { repo: sharedRuntime.repo, commit: sharedRuntime.commit, image: sharedRuntime.image };
     }
 
     // Activation smoke gate (L4, TSK-281)
@@ -229,7 +249,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
         if (!job.isApply) agent.state = 'ERROR';
         else agent.state = previousState;
       }
-      registryOf(state).save(agent);
+      ended();
       return 'failed';
     }
 
@@ -244,13 +264,13 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
       const c = configSkillMap.get(`${id}@${version}`);
       return c?.holds ? { id, version, holds: structuredClone(c.holds) } : { id, version };
     });
-    if (agent.createdFrom === 'configuration' && state.sharedRuntime) {
-      agent.repo = state.sharedRuntime.repo;
-      agent.commit = state.sharedRuntime.commit;
+    if (agent.createdFrom === 'configuration' && sharedRuntime) {
+      agent.repo = sharedRuntime.repo;
+      agent.commit = sharedRuntime.commit;
       agent.deployedRuntime = {
-        repo: state.sharedRuntime.repo,
-        commit: state.sharedRuntime.commit,
-        image: state.sharedRuntime.image,
+        repo: sharedRuntime.repo,
+        commit: sharedRuntime.commit,
+        image: sharedRuntime.image,
       };
     }
     agent.provider = 'cloud';
@@ -263,7 +283,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     const heldBefore = job.isApply && (previousState === 'PAUSED' || previousState === 'ISOLATED');
     if (resumed) agent.state = previousState === 'ISOLATED' || agent.state === 'ISOLATED' ? 'ISOLATED' : 'SLEEPING';
     else if (!stoppedNow) agent.state = heldBefore ? previousState : 'SLEEPING'; // Officially online; a pause set meanwhile stays
-    registryOf(state).save(agent);
+    ended();
     row(state, agentId, 'AGENT_DEPLOYED', actor, commit);
     if (resumed) row(state, agentId, 'AGENT_RESUMED_AFTER_SKILL_CHANGE', actor, commit);
     return 'deployed';
@@ -275,19 +295,25 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
       if (!job.isApply) agent.state = 'ERROR';
       else agent.state = previousState;
     }
-    registryOf(state).save(agent);
+    ended();
     row(state, agentId, 'AGENT_DEPLOY_FAILED', actor, commit);
     return 'failed';
   }
 }
 
+/** How a queued apply ended. */
+export type QueuedResult = DeployResult | 'unchanged' | 'skipped';
+
 export type ApplyOutcome =
   | { status: 'started'; done: Promise<DeployResult> }
-  | { status: 'pending' }
+  /** Queued behind the deploy that runs now; `done` resolves when the queued one has ended. */
+  | { status: 'pending'; done: Promise<QueuedResult> }
   | { status: 'unchanged' | 'skipped' | 'failed'; reason: string };
 
+type QueuedApply = { actor: string; reason: string; firstDeploy?: boolean; done: Promise<QueuedResult>; end: (result: QueuedResult) => void };
+
 /** Agents whose configuration changed while a deploy was running: applied again when it ends. */
-const applyAgain = new WeakMap<FactoryState, Map<string, { actor: string; reason: string; firstDeploy?: boolean }>>();
+const applyAgain = new WeakMap<FactoryState, Map<string, QueuedApply>>();
 
 /**
  * GAP-420: the states that show a never-deployed agent was admitted to run, so a runtime rollout may give it its first
@@ -320,9 +346,12 @@ export function applyConfig(
     let flags = applyAgain.get(state);
     if (!flags) applyAgain.set(state, (flags = new Map()));
     // GAP-420: a queued first deploy keeps its flag, so it is not dropped when it is replayed.
-    const firstDeploy = Boolean(opts.firstDeploy || flags.get(agentId)?.firstDeploy);
-    flags.set(agentId, firstDeploy ? { actor, reason, firstDeploy } : { actor, reason });
-    return { status: 'pending' };
+    const queued = flags.get(agentId);
+    const firstDeploy = Boolean(opts.firstDeploy || queued?.firstDeploy);
+    let end = queued?.end;
+    const done = queued?.done ?? new Promise<QueuedResult>((resolve) => (end = resolve));
+    flags.set(agentId, { actor, reason, ...(firstDeploy ? { firstDeploy } : {}), done, end: end! });
+    return { status: 'pending', done };
   }
   // Never deployed: its first deploy builds the skills in. (Checked after the deploy-in-progress case above, so a skill
   // adopted while that first deploy builds is applied when it ends, not dropped.) GAP-420: a runtime rollout passes
@@ -384,7 +413,7 @@ export function applyConfig(
 
   const previousState = agent.state;
   agent.state = 'DEPLOYING';
-  agent.admission = beginAdmission(pin.source.commit, undefined, previousState === 'PAUSED' || previousState === 'ISOLATED' ? previousState : undefined);
+  agent.admission = beginAdmission(pin.source.commit, undefined, previousState);
   registryOf(state).save(agent);
   row(state, agentId, 'AGENT_CONFIG_APPLY_STARTED', actor, pin.source.commit, requestId);
 
@@ -424,7 +453,7 @@ export function recoverInterruptedDeploys(state: FactoryState, opts: { reapply?:
   for (const agent of state.agents.values()) {
     if (agent.state !== 'DEPLOYING' || isDeploying(state, agent.id)) continue;
     const commit = agent.admission?.commit;
-    const held = agent.admission?.status === 'building' ? agent.admission.held : undefined;
+    const held = agent.admission?.held;
     agent.state = agent.deployedCommit ? held ?? 'SLEEPING' : 'ERROR';
     agent.admission = interruptedAdmission(commit ?? agent.deployedCommit ?? 'unknown');
     registryOf(state).save(agent);
