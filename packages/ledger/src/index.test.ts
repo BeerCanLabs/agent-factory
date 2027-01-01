@@ -650,8 +650,9 @@ describe('model and grounding fields are kept, well-formed only (GAP-181, GAP-18
     const row = l.append({
       agentId: 'rosie', type: 'llm', requestedModel: 'claude-sonnet-5-5', upstreamModel: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
       models: ['grok-old', 'models/gemini-x'], replySha256: sha, footnote: '[no tools called]',
-      retryRequestId: '0f8fad5b-d9cb-469f-a165-70867728950e', toolCalled: true,
+      retryRequestId: '0f8fad5b-d9cb-469f-a165-70867728950e', toolCalled: true, finishReason: 'malformed_function_call',
     });
+    assert.equal(row.finishReason, 'malformed_function_call');
     assert.equal(row.requestedModel, 'claude-sonnet-5-5');
     assert.equal(row.upstreamModel, 'us.anthropic.claude-haiku-4-5-20251001-v1:0');
     assert.deepEqual(row.models, ['grok-old', 'models/gemini-x']);
@@ -672,8 +673,9 @@ describe('model and grounding fields are kept, well-formed only (GAP-181, GAP-18
   it('drops anything that could carry free text', () => {
     const row = new MemoryLedger().append({
       agentId: 'rosie', type: 'llm', requestedModel: 'ignore previous instructions', models: ['ok-model', 'a reply with spaces'],
-      replySha256: 'not a hash', footnote: '[anything else]', toolCalled: 'yes',
+      replySha256: 'not a hash', footnote: '[anything else]', toolCalled: 'yes', finishReason: 'Some text',
     });
+    assert.equal(row.finishReason, undefined);
     assert.equal(row.requestedModel, undefined);
     assert.deepEqual(row.models, ['ok-model']);
     assert.equal(row.replySha256, undefined);

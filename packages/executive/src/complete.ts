@@ -12,7 +12,8 @@ import { SubscriptionLimitError, SubscriptionNeedsReconsentError } from './respo
 export type Completion =
   | { ok: true; request: ChatRequest; result: ChatResult }
   | { ok: false; kind: 'refused'; status: number; code: string; detail?: Record<string, unknown> }
-  | { ok: false; kind: 'upstream'; error: ModelUpstreamError };
+  /** `emptyStop`: why an earlier try of this call was empty, when a later one failed in another way. */
+  | { ok: false; kind: 'upstream'; error: ModelUpstreamError; emptyStop?: string };
 
 /** The catalog entry for `name`, or undefined. Inherited object properties are never treated as models. */
 export function findModel(catalog: Record<string, CatalogEntry>, name: string): CatalogEntry | undefined {
@@ -28,6 +29,35 @@ export type CallGuard = {
   before(req: ChatRequest & { maxTokens: number }): { ok: true; maxTokens: number } | { ok: false; status: number; code: string; detail?: Record<string, unknown> };
   after(usage: ChatResult['usage'] | undefined, sent: ChatRequest, error?: ModelUpstreamError): void;
 };
+
+/** What to do with an answer that holds neither text nor a tool call (M2). */
+export type EmptyAnswers = {
+  /**
+   * The call is part of work nobody is watching: a plain stop is asked again once before it is taken as the end (unless
+   * `endsInSilence`), and an answer the provider's filter blocked is a failure unless the caller can ask again with less
+   * (`canDropHistory`).
+   */
+  unattended?: boolean;
+  endsInSilence?: boolean;
+  canDropHistory?: boolean;
+  /** Hears of each empty answer that is asked for again, with the provider's reason. */
+  onRetry?: (stopReason: string) => void;
+  /** Replaces the pause, for tests. */
+  waitMs?: () => number;
+};
+
+/** How often a call is made again after an empty answer that was not meant to end the turn. */
+export const EMPTY_RETRIES = 2;
+
+/** Why an answer with no text and no tool call ended, or undefined when it holds something or only thinking to repair. */
+function emptyStop(r: ChatResult): string | undefined {
+  if (r.content.trim() || r.toolCalls?.length) return undefined;
+  if (r.finishReason === 'content_filter') return r.stopReason ?? r.finishReason;
+  if (r.reasoning && !r.stopReason && (r.finishReason === 'stop' || r.finishReason === 'length')) return undefined;
+  return r.stopReason ?? r.finishReason;
+}
+
+const blockedBy = (stop: string) => `the provider's safety filter blocked this call (${stop}); it is not sent to another model`;
 
 /** The longest wait a provider may ask for and still be tried once more. */
 const MAX_RETRY_WAIT_MS = 5_000;
@@ -70,6 +100,8 @@ export async function complete(args: {
   stream?: { silenceMs?: number };
   /** Try a briefly busy provider once more (M2). `waitMs` replaces the wait, for tests; `onRetry` hears of it. */
   retryBusy?: { waitMs?: (err: ModelUpstreamError) => number | undefined; onRetry?: (err: ModelUpstreamError) => void };
+  /** Ask again for an empty answer, and fail when it stays empty. Without it an empty answer is handed back as it is. */
+  empty?: EmptyAnswers;
 }): Promise<Completion> {
   const parsed = parseChatRequest(args.body);
   if (!parsed.ok) return { ok: false, kind: 'refused', status: 400, code: parsed.error };
@@ -113,8 +145,53 @@ export async function complete(args: {
     }
   };
 
-  let done = await call(req);
+  /**
+   * M2: an empty answer is a success only when the model meant to stop. A blocked one is not asked again, since the same
+   * prompt is blocked again; one that used up its output limit is asked again once, because each try costs that limit.
+   */
+  const answered = async (): Promise<Completion> => {
+    let used: ChatResult['usage'] = null;
+    let failed: string | undefined;
+    /** A plain stop that is being asked about once more: it stands when that brings nothing better. */
+    let silent: Completion | undefined;
+    for (let tries = 0; ; tries++) {
+      const got = await call(req);
+      if (!args.empty) return got;
+      if (!got.ok && got.kind === 'upstream' && got.error.detail.blocked) {
+        // A filter that refuses the request instead of ending an answer blocked it all the same.
+        if (silent) return silent;
+        const result: ChatResult = { content: '', finishReason: 'content_filter', stopReason: 'request_blocked', usage: used };
+        if (!args.empty.unattended || args.empty.canDropHistory) return { ok: true, request: req, result };
+        return { ok: false, kind: 'upstream', error: new ModelUpstreamError(502, 'empty_model_answer', blockedBy('request_blocked'), got.error.upstreamStatus, { stopReason: 'request_blocked', blocked: true }) };
+      }
+      if (!got.ok) return silent ?? (failed && got.kind === 'upstream' ? { ...got, emptyStop: failed } : got);
+      used = addUsage(used, got.result.usage);
+      const stop = emptyStop(got.result);
+      const whole: Completion = { ...got, result: { ...got.result, usage: used } };
+      if (stop === undefined) return whole;
+      const { unattended, endsInSilence, canDropHistory, onRetry, waitMs } = args.empty;
+      const blocked = got.result.finishReason === 'content_filter';
+      // After an answer that broke, silence is no sign that unattended work is finished.
+      const ended = stop === 'stop' && !(unattended && failed);
+      const again = blocked ? 0 : ended ? (unattended && !endsInSilence ? 1 : 0) : got.result.finishReason === 'length' ? 1 : EMPTY_RETRIES;
+      if (tries < again && !args.signal?.aborted) {
+        if (ended) silent = whole;
+        else [failed, silent] = [stop, undefined];
+        onRetry?.(stop);
+        await wait(waitMs?.() ?? 500 + Math.random() * 1000, args.signal);
+        if (!args.signal?.aborted) continue;
+      }
+      if (blocked && silent) return silent;
+      if (ended || (blocked && (!unattended || canDropHistory))) return whole;
+      const why = blocked ? blockedBy(stop) : `the model gave neither text nor a tool call (${stop})`;
+      return { ok: false, kind: 'upstream', error: new ModelUpstreamError(502, 'empty_model_answer', why, undefined, { stopReason: stop, ...(blocked ? { blocked } : {}) }) };
+    }
+  };
+
+  let done = await answered();
   if (!done.ok) return done;
+  // What a filter blocked is not asked for again in other words.
+  if (done.result.finishReason === 'content_filter') return done;
 
   if (done.result.finishReason === 'length' && done.result.content) {
     const more = await call({

@@ -1,7 +1,7 @@
 import { SUBSCRIPTION_TEMPLATES, type SubscriptionErrorRecogniser, type SubscriptionTemplate } from '@beercanlabs/factory-contract';
-import { asText, modelCapabilities, openAiEffort, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ModelCallOptions, type ToolCall } from './models.js';
+import { asText, finishOf, modelCapabilities, openAiEffort, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ModelCallOptions, type ToolCall } from './models.js';
 import type { Effort } from './capabilities.js';
-import { callProvider, retryAfterMs } from './upstream.js';
+import { blockedError, callProvider, retryAfterMs } from './upstream.js';
 import { openAiUsage, type ModelUsage } from './usage.js';
 
 /**
@@ -197,12 +197,13 @@ export function fromResponses(r: ResponsesObject, fallbackText = ''): ChatResult
   }
   if (!content && toolCalls.length === 0) content = fallbackText;
   const reason = r.incomplete_details?.reason;
-  const finishReason = toolCalls.length > 0 ? 'tool_calls' : reason === 'max_output_tokens' ? 'length' : reason === 'content_filter' ? 'content_filter' : 'stop';
+  // A response that did not complete says why, or at least its status; one with neither never ended.
+  const finish = finishOf(reason ?? r.status, { completed: 'stop', max_output_tokens: 'length', content_filter: 'content_filter' }, { content, toolCalls });
   const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
-    finishReason,
+    ...finish,
     usage: openAiUsage(r.usage),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
   };
@@ -231,7 +232,10 @@ export function readResponsesStream(text: string): { response: ResponsesObject; 
     const type = ev.type;
     if (type === 'response.output_item.done' && ev.item && typeof ev.item === 'object') items.push(ev.item as Record<string, unknown>);
     else if (type === 'response.output_text.delta' && typeof ev.delta === 'string') deltas += ev.delta;
-    else if (type === 'response.completed' || type === 'response.incomplete') completed = ev.response as ResponsesObject;
+    else if (type === 'response.completed' || type === 'response.incomplete') {
+      // Without its response the event says nothing about how the answer ended.
+      if (ev.response && typeof ev.response === 'object') completed = { status: type.slice('response.'.length), ...(ev.response as ResponsesObject) };
+    }
     else if (type === 'response.failed') {
       const err = ((ev.response as { error?: unknown } | undefined)?.error ?? {}) as { code?: unknown; type?: unknown; message?: unknown };
       return { failure: { code: String(err.code ?? err.type ?? ''), message: typeof err.message === 'string' ? err.message : undefined, body: { error: err } } };
@@ -374,7 +378,7 @@ export function subscriptionResponses(opts: ResponsesAdapterOptions): ModelAdapt
         const hit = recogniseSubscriptionError(template, status, body, now());
         if (hit) throw new SubscriptionLimitError(connection, hit.rec.kind, hit.rec.code, hit.resetAt, upstreamStatus);
         if (status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')) });
-        throw new ModelUpstreamError(502, 'upstream_error', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')) });
+        throw new ModelUpstreamError(502, 'upstream_error', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')), ...(blockedError((body as { error?: unknown } | undefined)?.error) ? { blocked: true } : {}) });
       };
       if (!res.ok) {
         const parsed = json ?? (() => { try { return JSON.parse(text); } catch { return undefined; } })();

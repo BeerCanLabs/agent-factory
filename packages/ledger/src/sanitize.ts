@@ -64,6 +64,8 @@ export type LedgerEvent = {
   requestedModel?: string;
   /** The provider's own model id the factory model API called. */
   upstreamModel?: string;
+  /** How the provider said a model answer ended (GAP-576): a short name, never text. */
+  finishReason?: string;
   /** Model names a model-catalog change touched (e.g. MODEL_RELINKED, GAP-182). */
   models?: string[];
   /** AP3 (GAP-178): a hash of a final model answer, never its text. */
@@ -183,6 +185,7 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'parentAgentId',
   'teamId',
   'upstreamModel',
+  'finishReason',
   'models',
   'replySha256',
   'footnote',
@@ -475,6 +478,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   const modelName = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._:/@-]{1,128}$/.test(v);
   if (modelName(raw.requestedModel)) event.requestedModel = raw.requestedModel;
   if (modelName(raw.upstreamModel)) event.upstreamModel = raw.upstreamModel;
+  if (typeof raw.finishReason === 'string' && /^[a-z0-9_]{1,64}$/.test(raw.finishReason)) event.finishReason = raw.finishReason;
   if (Array.isArray(raw.models)) {
     const models = raw.models.filter(modelName).slice(0, 256);
     if (models.length) event.models = models;

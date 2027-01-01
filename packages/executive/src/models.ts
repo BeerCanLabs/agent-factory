@@ -167,9 +167,25 @@ export type ChatResult = {
   reasoning?: string;
   /** OpenAI finish_reason: stop | length | content_filter | tool_calls */
   finishReason: string;
+  /** The provider's own reason, where `finishReason` does not say it: one the factory has no name for, which filter, or `missing`. */
+  stopReason?: string;
   usage: ModelUsage | null;
   toolCalls?: ToolCall[];
 };
+
+/**
+ * M2: how an answer ended. A reason the factory has no name for still reads as `stop`, as it always did, but is named in
+ * `stopReason`; so is an empty answer that gave none. An empty answer is then never taken for one that was meant to end.
+ */
+export function finishOf(raw: unknown, names: Record<string, string>, answer: { content: string; toolCalls: unknown[] }): Pick<ChatResult, 'finishReason' | 'stopReason'> {
+  if (answer.toolCalls.length > 0) return { finishReason: 'tool_calls' };
+  if (typeof raw !== 'string' || !raw) return { finishReason: 'stop', ...(answer.content.trim() ? {} : { stopReason: 'missing' }) };
+  const known = Object.hasOwn(names, raw) ? names[raw] : undefined;
+  if (known && known !== 'content_filter') return { finishReason: known };
+  // A name only: whatever else a provider puts here goes no further.
+  const named = /^[A-Za-z0-9 _:.-]{1,64}$/.test(raw) ? raw.toLowerCase().replace(/[^a-z0-9]+/g, '_') : 'unreadable';
+  return { finishReason: known ?? 'stop', ...(named === known ? {} : { stopReason: named }) };
+}
 
 /** Visible text of a message, ignoring image parts. */
 export function asText(content: MessageContent | null | undefined): string {
@@ -229,8 +245,8 @@ export class ModelUpstreamError extends Error {
     readonly code: string,
     message: string,
     readonly upstreamStatus?: number,
-    /** Whether the provider may have billed a call that gave no answer, and how long it asked to wait before another. */
-    readonly detail: { mayBeBilled?: boolean; retryAfterMs?: number } = {},
+    /** Whether the provider may have billed a call that gave no answer, how long it asked to wait before another, why it ended an empty answer, and whether its safety filter stopped the call: such a call is never made at another model. */
+    readonly detail: { mayBeBilled?: boolean; retryAfterMs?: number; stopReason?: string; blocked?: boolean } = {},
   ) {
     super(message);
   }
@@ -683,6 +699,7 @@ const FINISH: Record<string, string> = {
   tool_use: 'tool_calls',
   guardrail_intervened: 'content_filter',
   content_filtered: 'content_filter',
+  refusal: 'content_filter',
 };
 
 export function fromConverse(body: unknown, thinkingModel?: string): ChatResult {
@@ -737,11 +754,11 @@ export function fromConverse(body: unknown, thinkingModel?: string): ChatResult 
   const calls = attachThinking(toolCalls, kept, thinkingModel);
   const content = textParts.join('');
   const reasoning = reasoningParts.join('\n') || undefined;
-  const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stopReason ?? ''] ?? 'stop');
+  const finish = finishOf(b.stopReason, FINISH, { content, toolCalls });
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
-    finishReason,
+    ...finish,
     usage,
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
   };
@@ -786,7 +803,7 @@ export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter
       } catch {}
       if (!res.ok) {
         const message = String((json as { message?: unknown } | undefined)?.message ?? text).slice(0, 500);
-        throw refused(res, message);
+        throw refused(res, message, json);
       }
       return fromConverse(json, thinkingModelOf(entry));
     },
@@ -870,6 +887,10 @@ const VERTEX_GEMINI_FINISH: Record<string, string> = {
   BLOCKLIST: 'content_filter',
   PROHIBITED_CONTENT: 'content_filter',
   SPII: 'content_filter',
+  IMAGE_SAFETY: 'content_filter',
+  IMAGE_PROHIBITED_CONTENT: 'content_filter',
+  IMAGE_RECITATION: 'content_filter',
+  MODEL_ARMOR: 'content_filter',
 };
 
 export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
@@ -1019,7 +1040,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        throw refused(res, message);
+        throw refused(res, message, errObj);
       }
 
       const b = (json ?? {}) as {
@@ -1034,6 +1055,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
           };
           finishReason?: string;
         }>;
+        promptFeedback?: { blockReason?: unknown };
         usageMetadata?: unknown;
       };
       const first = b.candidates?.[0];
@@ -1059,13 +1081,15 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
         }
       }
       const content = textParts.join('');
-      const finishReason = toolCalls.length > 0 ? 'tool_calls' : (VERTEX_GEMINI_FINISH[first?.finishReason ?? ''] ?? 'stop');
-      const usage = geminiUsage(b.usageMetadata);
       const reasoning = reasoningParts.join('\n') || undefined;
+      // A prompt that was blocked usually has no candidate at all, and its reason is somewhere else.
+      const blocked = toolCalls.length === 0 && Boolean(b.promptFeedback?.blockReason);
+      const finish = blocked ? { finishReason: 'content_filter', stopReason: 'prompt_blocked' } : finishOf(first?.finishReason, VERTEX_GEMINI_FINISH, { content, toolCalls });
+      const usage = geminiUsage(b.usageMetadata, Boolean(content || reasoning || toolCalls.length));
       return {
         content,
         ...(reasoning ? { reasoning } : {}),
-        finishReason,
+        ...finish,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };
@@ -1250,12 +1274,12 @@ export function fromAnthropicMessages(body: unknown, thinkingModel?: string): Ch
   const content = textParts.join('');
   const usage = anthropicUsage(b.usage);
   const calls = attachThinking(toolCalls, kept, thinkingModel);
-  const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stop_reason ?? ''] ?? 'stop');
+  const finish = finishOf(b.stop_reason, FINISH, { content, toolCalls });
   const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
-    finishReason,
+    ...finish,
     usage,
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
   };
@@ -1298,7 +1322,7 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        throw refused(res, message);
+        throw refused(res, message, errObj);
       }
       return fromAnthropicMessages(json, thinkingModelOf(entry));
     },
@@ -1376,7 +1400,7 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        throw refused(res, message);
+        throw refused(res, message, errObj);
       }
       return fromAnthropicMessages(json, thinkingModelOf(entry));
     },
@@ -1411,6 +1435,16 @@ export function openAiMessageContent(message: { content?: unknown; reasoning_con
   const reasoning = reasoningParts.join('\n') || undefined;
   return { content: textParts.join(''), ...(reasoning ? { reasoning } : {}) };
 }
+
+/** OpenAI's words, and what those who copy its format say instead. Compared in small letters. */
+const OPENAI_FINISH: Record<string, string> = {
+  ...Object.fromEntries(['stop', 'end_turn', 'stop_sequence', 'eos', 'eos_token', 'end', 'completed'].map((w) => [w, 'stop'])),
+  length: 'length',
+  tool_calls: 'tool_calls',
+  function_call: 'tool_calls',
+  ...Object.fromEntries([...Object.entries(FINISH), ...Object.entries(VERTEX_GEMINI_FINISH)].filter(([, v]) => v === 'content_filter').map(([w]) => [w.toLowerCase(), 'content_filter'])),
+  content_filter: 'content_filter',
+};
 
 export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter {
   const doFetch = opts.fetch ?? fetch;
@@ -1453,7 +1487,7 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        throw refused(res, message);
+        throw refused(res, message, errObj);
       }
       const b = (json ?? {}) as {
         choices?: Array<{
@@ -1492,12 +1526,16 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
           }
         }
       }
-      const finishReason = toolCalls.length > 0 ? 'tool_calls' : (typeof first?.finish_reason === 'string' ? first.finish_reason : 'stop');
+      const word = typeof first?.finish_reason === 'string' ? first.finish_reason.trim().toLowerCase() : undefined;
+      // Some add the reason to the word: `content_filter: SAFETY`.
+      const named = finishOf(word?.startsWith('content_filter') ? 'content_filter' : word, OPENAI_FINISH, { content, toolCalls });
+      // A word the factory does not know is passed on as it always was; an empty answer is judged by `stopReason`.
+      const finish = { ...named, ...(named.finishReason === 'stop' && named.stopReason && named.stopReason !== 'missing' ? { finishReason: first!.finish_reason! } : {}) };
       const usage = openAiUsage(b.usage);
       return {
         content,
         ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}),
-        finishReason,
+        ...finish,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };

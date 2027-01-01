@@ -9,11 +9,11 @@ import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, workOfCall, type Price, type WorkKind } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, modelForWork, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelsByWork, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, modelForWork, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type EmptyAnswers, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelsByWork, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
-import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, newToolResults, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
+import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, carriesEarlierTurns, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, newToolResults, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
 import { readOnlyVerdict } from './read-only.js';
 import { readDocsBody, SKILL_DOCS_ROUTE_ID, type DocsRouteLike } from './skill-docs.js';
 import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, parseBillingSecret, signBillingRequest } from './aws-billing.js';
@@ -1551,7 +1551,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // The upstream rejected the token: drop it so the next call asks the Keymaster again.
       connCache.drop((k) => k.startsWith(`${ctx.run.agentId}\u0000${route.connection}\u0000`));
     }
-    if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
+    sawAnswer(ctx, route, req.method, status);
     ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS', connection: route.connection, host, status });
   }
 
@@ -1988,6 +1988,28 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return { window: fit.window, estimatedUsd: usd(fit.estimatedUsd), remainingUsd: usd(fit.remainingUsd) };
   }
 
+  /** AP3.2: notes what a run did through a route that answered 2xx: consulted a system, or changed one. Discord traffic consults nothing. */
+  function sawAnswer(ctx: RunContext, route: Route, method: string | undefined, status: number | undefined): void {
+    if (status === undefined || status < 200 || status >= 300) return;
+    if (!isReadMethod(method)) replies.sawWrite(ctx.run.runId);
+    else if (!isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
+  }
+
+  /**
+   * M2 (GAP-576): asks again for an answer that holds nothing, and lets the call fail when it stays so. A conversation may
+   * end in silence. Other work that has changed nothing yet is asked once more before its silence is believed.
+   */
+  function askAgainWhenEmpty(ctx: RunContext, route: Route, model: string, entry: CatalogEntry, work: WorkKind, messages: unknown, requestId: string): EmptyAnswers {
+    const job = !['conversation', 'checks', 'unknown'].includes(work);
+    return {
+      unattended: job,
+      endsInSilence: !job || replies.wroteAnything(ctx.run.runId),
+      canDropHistory: carriesEarlierTurns(messages),
+      waitMs: opts.busyRetryWaitMs,
+      onRetry: (finishReason) => void ledger(ctx, route, { type: 'action', action: 'MODEL_EMPTY_RETRY', model, provider: entry.provider, requestId, finishReason }),
+    };
+  }
+
   /** M2: one more try at a briefly busy provider, on the same model, recorded like any other call that failed (E3). */
   function retryOnce(ctx: RunContext, route: Route, model: string, entry: CatalogEntry) {
     return {
@@ -2025,18 +2047,20 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   /** One factory model API call: its hold, and what its provider calls used in all (E5). */
-  type HeldCall = { hold: Hold; guard: CallGuard; counted(): { usage: Usage; action?: string } };
+  type HeldCall = { hold: Hold; guard: CallGuard; counted(): { usage: Usage; action?: string; usd: number; any: boolean } };
 
   /** E4: the hold for one factory model API call, and the guard that extends it before each provider call it makes. */
   function heldCall(ctx: RunContext, price: Price, call: { route: Route; res: http.ServerResponse; model: string; entry: CatalogEntry; work: WorkKind }): HeldCall {
     const hold = holds.open(payerOf(ctx));
     let known: ModelUsage | null = null;
     let missing: ModelUsage | null = null;
+    // Priced call by call: several short prompts together are not one long prompt at the higher rate.
+    let usd = 0;
     return {
       hold,
       counted() {
         const u = addUsage(known, missing) ?? { input: 0, output: 0 };
-        return { usage: { cacheRead: 0, cacheWrite: 0, ...u, model: call.model }, action: missing ? 'METERING_GAP' : undefined };
+        return { usage: { cacheRead: 0, cacheWrite: 0, ...u, model: call.model }, action: missing ? 'METERING_GAP' : undefined, usd, any: Boolean(known || missing) };
       },
       guard: {
         before(req) {
@@ -2069,7 +2093,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           const count = usage ?? { input: estimateInputTokens(sent), output: sent.maxTokens ?? 0 };
           if (usage) known = addUsage(known, count);
           else missing = addUsage(missing, count);
-          hold.used(costUsd({ cacheRead: 0, cacheWrite: 0, ...count }, price));
+          const cost = costUsd({ cacheRead: 0, cacheWrite: 0, ...count }, price);
+          usd += cost;
+          hold.used(cost);
         },
       },
     };
@@ -2079,7 +2105,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   function recordUsage(
     ctx: RunContext,
     route: Route,
-    call: { usage: Usage; model: string | undefined; price: Price | undefined; request: unknown; requestId: string; action?: string; extra?: Record<string, unknown>; dailyTokenCap?: number; hold: Hold },
+    call: { usage: Usage; /** What it cost, when more than one provider call is in it. */ usd?: number; model: string | undefined; price: Price | undefined; request: unknown; requestId: string; action?: string; extra?: Record<string, unknown>; dailyTokenCap?: number; hold: Hold },
     res?: http.ServerResponse,
   ) {
     const { usage, model, price } = call;
@@ -2092,7 +2118,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         };
       }
     }
-    const cost = price ? costUsd(usage, price) : 0;
+    const cost = call.usd ?? (price ? costUsd(usage, price) : 0);
     const attrs = { route: route.id, model: usage.model ?? model ?? 'unknown', agent: ctx.run.agentId };
     m?.tokens.add(usage.input + usage.cacheRead + usage.cacheWrite, { ...attrs, direction: 'input' });
     m?.tokens.add(usage.output, { ...attrs, direction: 'output' });
@@ -2554,6 +2580,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       resetAt?: string;
       detail?: Record<string, unknown>;
       outcome?: 'error' | 'timeout';
+      /** The model answered with nothing. That is about this prompt, so it never changes the owner's selection. */
+      empty?: boolean;
     };
 
     let total: ModelUsage = { input: 0, output: 0 };
@@ -2592,7 +2620,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
         if (callerLeft(res)) return deny(res, ctx, route, 499, 'caller_left');
-        if (i > 0 && throttled(ctx)) {
+        // The tokens of empty answers count for the calls after this one: they do not keep the next model from answering it.
+        const admitted = failures.some((f) => f.empty);
+        if (i > 0 && !admitted && throttled(ctx)) {
           return deny(res, ctx, route, 429, 'throttled');
         }
 
@@ -2674,7 +2704,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
-        if (throttled(ctx)) {
+        if (!admitted && throttled(ctx)) {
           return deny(res, ctx, route, 429, 'throttled');
         }
 
@@ -2689,9 +2719,32 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const stop = stoppable(another ? left / 2 : left);
         // With nothing to change to, a slow model keeps all its time.
         const stream = another ? { silenceMs: opts.modelSilenceMs ?? MODEL_SILENCE_MS } : {};
-        const done = await complete({ stream, entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages), retryBusy: retryOnce(ctx, route, candidate, entry) });
+        const done = await complete({ stream, entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages), retryBusy: retryOnce(ctx, route, candidate, entry), empty: askAgainWhenEmpty(ctx, route, candidate, entry, work, upstreamBody.messages, requestId) });
         stop.done();
-        if (!done.ok) hold.release();
+        const { usage, action, usd, any } = held.counted();
+        const finishReason = done.ok ? (done.result.stopReason ?? done.result.finishReason) : done.kind === 'upstream' ? (done.error.detail.stopReason ?? done.emptyStop) : undefined;
+        // E5: one row for all that was asked of this model, also when its answers were empty and the call failed.
+        if (done.ok || any) {
+          recordUsage(ctx, route, {
+            usage,
+            usd,
+            model: candidate,
+            price,
+            request: parsed,
+            requestId,
+            action,
+            hold,
+            dailyTokenCap: entry.dailyTokenCap,
+            extra: {
+              provider: entry.provider,
+              upstreamModel: entry.id,
+              ...catalogEntryLedgerMeta(entry),
+              ...(selection.requested ? { requestedModel: selection.requested } : {}),
+              ...(finishReason ? { finishReason } : {}),
+              ...workMeta(work),
+            },
+          }, res);
+        } else hold.release();
 
         if (!done.ok && done.kind === 'upstream' && isSubscriptionEntry(entry)) {
           // M5(6), (7): a re-consent or a plan limit is not a model failure. The connection is skipped for every agent; this
@@ -2746,38 +2799,25 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           m?.requests.add(1, { route: route.id, outcome: e.code, agent: ctx.run.agentId });
           console.error(`[gatekeeper-egress] models ${candidate} via ${entry.provider}: ${e.code} ${e.upstreamStatus ?? ''} ${e.message}`);
           countModelError(e.upstreamStatus, e.status);
-          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, status: e.upstreamStatus, upstreamStatus: e.upstreamStatus, requestId });
+          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, status: e.upstreamStatus, upstreamStatus: e.upstreamStatus, requestId, ...(finishReason ? { finishReason } : {}) });
           failures.push({
             status: e.status,
             body: { error: e.code, message: redactSecrets(e.message, secretValues), ...(e.upstreamStatus ? { upstreamStatus: e.upstreamStatus } : {}) },
             reason: e.code,
             outcome,
+            ...(finishReason ? { empty: true } : {}),
           });
+          // M2: what one provider's safety filter stopped is never tried at another model.
+          if (e.detail.blocked) {
+            markOutcome(res, outcome);
+            return send(res, e.status, failures.at(-1)!.body);
+          }
           continue;
         }
 
         const { result } = done;
         m?.requests.add(1, { route: route.id, outcome: '200' });
         m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
-
-        const { usage, action } = held.counted();
-        recordUsage(ctx, route, {
-          usage,
-          model: candidate,
-          price,
-          request: parsed,
-          requestId,
-          action,
-          hold,
-          dailyTokenCap: entry.dailyTokenCap,
-          extra: {
-            provider: entry.provider,
-            upstreamModel: entry.id,
-            ...catalogEntryLedgerMeta(entry),
-            ...(selection.requested ? { requestedModel: selection.requested } : {}),
-            ...workMeta(work),
-          },
-        }, res);
 
         if (callerLeft(res)) return;
 
@@ -2800,6 +2840,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
               },
               reason: 'malformed_tool_syntax',
             });
+            if (result.finishReason === 'content_filter') return send(res, 422, failures.at(-1)!.body);
             continue;
           }
         }
@@ -2861,11 +2902,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const firstFailure = failures[lead];
         const firstFailureReason = firstFailure?.reason;
 
-        if (firstFailure?.isSkip) {
+        if (firstFailure?.isSkip || firstFailure?.empty) {
           // M5(6), (7), (8): candidate 0 (`fromModel`) was skipped for a subscription limit window, needs-re-consent, or
           // per-agent daily cap, which is temporary. Only MODEL_FAILOVER is written; the policy route (which writes
           // `POLICY_UPDATED` and sets `currentModel`) is never called, even if a later candidate failed ordinarily before
-          // `toModel` succeeded, so the owner's selection stays as it is.
+          // `toModel` succeeded, so the owner's selection stays as it is. An empty answer is as temporary (GAP-576).
           ledger(ctx, route, {
             type: 'action',
             action: 'MODEL_FAILOVER',
@@ -2876,7 +2917,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             ...(firstFailure.connection ? { connection: firstFailure.connection } : {}),
             ...(firstFailure.resetAt ? { resetAt: firstFailure.resetAt } : {}),
           });
-          for (const extraSkip of skippedEntries.slice(1)) {
+          for (const extraSkip of skippedEntries.slice(firstFailure.isSkip ? 1 : 0)) {
             ledger(ctx, route, {
               type: 'action',
               action: 'MODEL_FAILOVER',
@@ -3026,7 +3067,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         ...holds.pending(payerOf(ctx)),
         selectedModelIsZeroPrice: isZeroPrice(price),
       }).inGoodStanding;
-    if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && retryAffordable && !throttled(ctx)) {
+    if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && reply.finishReason !== 'content_filter' && retryAffordable && !throttled(ctx)) {
       // AP3.3: one more turn with the notice; metered, inside the budget and throttle, and held to AP1 like any answer.
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
       const held = heldCall(ctx, price, { route, res, model, entry, work });
@@ -3040,12 +3081,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       } else {
         const retryId = randomUUID();
         const r2 = again.result;
-        const { usage: u2, action } = held.counted();
+        const { usage: u2, action, usd } = held.counted();
         recordUsage(
           ctx,
           route,
           {
             usage: u2,
+            usd,
             model,
             price,
             request: retryBody,
@@ -3069,7 +3111,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       replies.remember(ctx.run.runId, reply.content, grounded ? undefined : NO_TOOLS_FOOTNOTE);
       // A helper call without tools (summarise, extract) is not the turn's answer and uses up nothing.
       if (toolsOffered) replies.answered(ctx.run.runId, readMark);
-      ledger(ctx, route, { type: 'action', action: grounded ? 'MODEL_REPLY' : 'UNGROUNDED_REPLY', model, requestId, replySha256: replySha256(reply.content) });
+      ledger(ctx, route, { type: 'action', action: grounded ? 'MODEL_REPLY' : 'UNGROUNDED_REPLY', model, requestId, replySha256: replySha256(reply.content), finishReason: reply.stopReason ?? reply.finishReason });
     }
 
     const body = {
@@ -3280,7 +3322,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
     // A 401 here is the add-on refusing the agent. No stored credential failed, so it is not RUNTIME_AUTH_FAILURE.
     ledger(ctx, route, { type: 'action', action: 'EGRESS', ...what, ...(answered !== undefined ? { status: answered } : {}), ...(status !== answered ? { reason: status === 504 ? 'upstream_timeout' : status === 499 ? 'caller_left' : 'upstream_unreachable' } : {}) });
-    if (answered !== undefined && answered >= 200 && answered < 300 && isReadMethod(req.method)) replies.sawDataRead(ctx.run.runId);
+    sawAnswer(ctx, route, req.method, answered);
   }
 
   /** The gated values in use, by how many requests: each is known for masking and echo checks only while one is under way. */
@@ -3295,7 +3337,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     secretValues.add(value);
     try {
       const status = await forward(req, res, route, rest, raw, formatCredential(route, value));
-      if (status >= 200 && status < 300 && isReadMethod(req.method)) replies.sawDataRead(ctx.run.runId);
+      sawAnswer(ctx, route, req.method, status);
       ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });
     } finally {
       const left = (gatedInUse.get(value) ?? 0) - 1;
@@ -4013,7 +4055,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (ci?.kind === 'start' && status >= 200 && status < 300) ledger(ctx, route, { type: 'action', action: 'CI_JOB_STARTED', repository: ci.job.repository, workflow: ci.job.workflow, ref: ci.job.ref });
       if (app) ledger(ctx, route, { type: 'action', action: 'GITHUB_APP_KEY_USED', org: app.org });
       // AP3.2: a successful read consults the system; a write, or anything on the Discord route, does not.
-      if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
+      sawAnswer(ctx, route, req.method, status);
       ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });
       if (status === 401) evictCredential(route, ctx);
     } catch (err) {

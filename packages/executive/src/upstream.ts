@@ -77,9 +77,22 @@ async function readAll(res: Response, heard: () => void, lastEvent?: RegExp): Pr
   }
 }
 
-/** The error for an answer with a failure status. */
-export function refused(res: Response, message: string): ModelUpstreamError {
-  const detail = { retryAfterMs: retryAfterMs(res.headers.get('retry-after')) };
+/** Compared in small letters and without separators, since providers write the same code in several ways. */
+const BLOCK_CODES = new Set(['contentfilter', 'contentpolicyviolation', 'responsibleaipolicyviolation', 'safety', 'prohibitedcontent', 'modelarmor', 'cyberpolicy', 'moderationblocked', 'invalidprompt']);
+/** Claude's whole message for a block, here and through Bedrock: it has no code of its own. */
+const BLOCK_MESSAGE = 'Output blocked by content filtering policy';
+
+/** M2: whether a provider's error says its safety filter refused the request. Read from its codes, or from a message that is exactly the known one; never from a part of a text. */
+export function blockedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { message?: unknown; code?: unknown; type?: unknown; status?: unknown; innererror?: { code?: unknown } | null };
+  if (typeof e.message === 'string' && e.message.trim().replace(/\.$/, '') === BLOCK_MESSAGE) return true;
+  return [e.code, e.type, e.status, e.innererror?.code].some((v) => typeof v === 'string' && BLOCK_CODES.has(v.toLowerCase().replace(/[^a-z0-9]/g, '')));
+}
+
+/** The error for an answer with a failure status. `error` is the provider's own error object. */
+export function refused(res: Response, message: string, error?: unknown): ModelUpstreamError {
+  const detail = { retryAfterMs: retryAfterMs(res.headers.get('retry-after')), ...(blockedError(error) ? { blocked: true } : {}) };
   if (res.status === 429) return new ModelUpstreamError(429, 'upstream_throttled', message, res.status, detail);
   return new ModelUpstreamError(502, 'upstream_error', message, res.status, detail);
 }

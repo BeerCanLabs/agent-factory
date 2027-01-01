@@ -4,7 +4,7 @@
  * Everything after this (tokens, cost, thinking, tool calls) reads the rebuilt answer exactly as it reads a plain one.
  */
 import { ModelUpstreamError } from './models.js';
-import { callProvider, type UpstreamCallOptions } from './upstream.js';
+import { blockedError, callProvider, type UpstreamCallOptions } from './upstream.js';
 
 export type StreamFormat = 'anthropic' | 'openai' | 'gemini';
 type Json = Record<string, any>;
@@ -40,7 +40,7 @@ function failedInside(error: Json, answered: boolean): ModelUpstreamError {
   const named = [error.code, error.status, error.type];
   const status = named.find((v): v is number => typeof v === 'number') ?? named.map((v) => (typeof v === 'string' && Object.hasOwn(ERROR_STATUS, v) ? ERROR_STATUS[v] : undefined)).find((v) => v !== undefined);
   const message = String(error.message ?? error.type ?? 'the provider failed while it was answering').slice(0, 500);
-  return new ModelUpstreamError(status === 429 ? 429 : 502, status === 429 ? 'upstream_throttled' : 'upstream_error', message, status, { mayBeBilled: answered });
+  return new ModelUpstreamError(status === 429 ? 429 : 502, status === 429 ? 'upstream_throttled' : 'upstream_error', message, status, { mayBeBilled: answered, ...(blockedError(error) ? { blocked: true } : {}) });
 }
 
 function anthropic(list: Json[]): Json | undefined {
@@ -124,11 +124,11 @@ function gemini(list: Json[]): Json | undefined {
   const parts: Json[] = [];
   let candidate: Json | undefined;
   let usageMetadata: Json | undefined;
-  let refused = false;
+  let refused: Json | undefined;
   const onlyText = (p: Json | undefined): p is Json => typeof p?.text === 'string' && !p.functionCall;
   for (const e of list) {
     usageMetadata = over(usageMetadata, e.usageMetadata);
-    if (e.promptFeedback?.blockReason) refused = true;
+    if (e.promptFeedback?.blockReason) refused = e.promptFeedback;
     const c = e.candidates?.[0];
     if (!c) continue;
     candidate = over(candidate, c);
@@ -140,7 +140,7 @@ function gemini(list: Json[]): Json | undefined {
     }
   }
   if (!candidate?.finishReason && !refused) return undefined;
-  return { ...(candidate ? { candidates: [{ ...candidate, content: { ...candidate.content, parts } }] } : {}), ...(usageMetadata ? { usageMetadata } : {}) };
+  return { ...(candidate ? { candidates: [{ ...candidate, content: { ...candidate.content, parts } }] } : {}), ...(refused ? { promptFeedback: refused } : {}), ...(usageMetadata ? { usageMetadata } : {}) };
 }
 
 /** The whole JSON answer a finished stream describes. A stream that stopped early or failed throws. */

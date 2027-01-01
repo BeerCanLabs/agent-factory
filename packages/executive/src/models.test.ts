@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ModelUpstreamError, bedrockConverse, formatModelDisplayLabel, fromConverse, parseChatRequest, parseModelCatalog, toConverse, type CatalogEntry, type ChatRequest } from './models.js';
+import { ModelUpstreamError, anthropicMessages, bedrockConverse, finishOf, formatModelDisplayLabel, fromConverse, openAiCompatible, parseChatRequest, parseModelCatalog, toConverse, vertexGemini, type CatalogEntry, type ChatRequest, type ModelAdapter } from './models.js';
 import { signV4 } from './sigv4.js';
 
 describe('model catalog and translation', () => {
@@ -116,13 +116,48 @@ describe('Converse response mapping', () => {
     assert.equal(reason('content_filtered'), 'content_filter');
     assert.equal(reason('something_new'), 'stop');
     assert.equal(reason(undefined), 'stop');
+    assert.equal(reason('refusal'), 'content_filter');
+  });
+
+  it('GAP-576 names how an answer ended where the factory has no word for it, and never passes text on', () => {
+    const empty = { content: '', toolCalls: [] };
+    const names = { STOP: 'stop', SAFETY: 'content_filter' };
+    assert.deepEqual(finishOf('STOP', names, empty), { finishReason: 'stop' });
+    assert.deepEqual(finishOf('SAFETY', names, empty), { finishReason: 'content_filter', stopReason: 'safety' });
+    assert.deepEqual(finishOf('MALFORMED_FUNCTION_CALL', names, empty), { finishReason: 'stop', stopReason: 'malformed_function_call' });
+    assert.deepEqual(finishOf('function_call_filter: MALFORMED_FUNCTION_CALL', names, empty).stopReason, 'function_call_filter_malformed_function_call');
+    assert.deepEqual(finishOf('see "the" <text>', names, empty).stopReason, 'unreadable');
+    assert.deepEqual(finishOf('constructor', names, empty).stopReason, 'constructor');
+    assert.deepEqual(finishOf(undefined, names, empty), { finishReason: 'stop', stopReason: 'missing' });
+    assert.deepEqual(finishOf(undefined, names, { content: 'hi', toolCalls: [] }), { finishReason: 'stop' });
+    assert.deepEqual(finishOf('OTHER', names, { content: '', toolCalls: [{}] }), { finishReason: 'tool_calls' });
+  });
+
+  it('GAP-576 an answer that is no answer is told from a plain stop at every provider', async () => {
+    const give = (body: unknown) => (async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: 200 })) as unknown as typeof fetch;
+    const ask = (adapter: ModelAdapter) => adapter.complete({ provider: 'p', id: 'm', region: 'r' }, { messages: [{ role: 'user', content: 'x' }] });
+    const gemini = (b: unknown) => ask(vertexGemini({ project: 'p', accessToken: async () => 't', fetch: give(b) }));
+    const openai = (b: unknown) => ask(openAiCompatible({ apiKey: async () => 'k', fetch: give(b) }));
+    const anthropic = (b: unknown) => ask(anthropicMessages({ apiKey: async () => 'k', fetch: give(b) }));
+    for (const call of [gemini, openai, anthropic]) for (const b of ['<html>', {}]) assert.equal((await call(b)).stopReason, 'missing');
+    const blocked = await gemini({ promptFeedback: { blockReason: 'SAFETY' } });
+    assert.deepEqual([blocked.finishReason, blocked.stopReason], ['content_filter', 'prompt_blocked']);
+    const odd = await openai({ choices: [{ message: { content: '' }, finish_reason: 'error' }] });
+    assert.deepEqual([odd.finishReason, odd.stopReason], ['error', 'error']);
+    assert.equal((await openai({ choices: [{ message: { content: '' }, finish_reason: 'stop' }] })).stopReason, undefined);
+    assert.equal((await anthropic({ content: [], stop_reason: 'end_turn' })).stopReason, undefined);
+    for (const word of ['end_turn', 'eos', 'EOS_TOKEN']) {
+      const r = await openai({ choices: [{ message: { content: '' }, finish_reason: word }] });
+      assert.deepEqual([r.finishReason, r.stopReason], ['stop', undefined]);
+    }
+    assert.equal((await openai({ choices: [{ message: { content: '' }, finish_reason: 'content_filter: PROHIBITED_CONTENT' }] })).finishReason, 'content_filter');
   });
 
   it('reports no usage unless both counts are numbers, and survives a malformed body', () => {
     assert.equal(fromConverse({ output: { message: { content: [{ text: 'a' }] } } }).usage, null);
     assert.equal(fromConverse({ usage: { inputTokens: '1', outputTokens: 2 } }).usage, null);
-    assert.deepEqual(fromConverse(undefined), { content: '', finishReason: 'stop', usage: null });
-    assert.deepEqual(fromConverse('nope'), { content: '', finishReason: 'stop', usage: null });
+    assert.deepEqual(fromConverse(undefined), { content: '', finishReason: 'stop', stopReason: 'missing', usage: null });
+    assert.deepEqual(fromConverse('nope'), { content: '', finishReason: 'stop', stopReason: 'missing', usage: null });
   });
 
   it('normalizes toolUse.input to a JSON object string for every Bedrock shape (#1403)', () => {
