@@ -107,3 +107,16 @@ export function refused(res: Response, message: string, error?: unknown): ModelU
   if (res.status === 429) return new ModelUpstreamError(429, 'upstream_throttled', message, res.status, detail);
   return new ModelUpstreamError(502, 'upstream_error', message, res.status, detail);
 }
+
+const BAD_REQUESTS: Array<[RegExp, string]> = [
+  [/number of function response parts|tool_use.{0,80}without.{0,20}tool_result|tool_calls.{0,80}must be followed by tool messages|expected toolResult/is, 'tool_results_missing'],
+  [/function (call|response) turn comes/i, 'tool_turn_order'],
+  [/thought.?signature/i, 'thought_signature'],
+  [/function_?declaration|input_?schema|invalid schema/i, 'tool_schema'],
+  [/token count|context.?(length|window)|prompt is too long/i, 'prompt_too_long'],
+];
+
+/** What a provider's 400 was about, as one of a few fixed names: its text can quote the prompt, so the text is never recorded. */
+export function badRequestReason(message: string): string {
+  return BAD_REQUESTS.find(([text]) => text.test(message))?.[1] ?? 'bad_request_other';
+}

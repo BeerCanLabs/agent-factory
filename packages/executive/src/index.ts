@@ -87,5 +87,6 @@ export { detectCloudProviders, listBedrockModels, listVertexModels, resolveAwsRe
 export type { CloudModel, CloudModelAccess, CloudProviderId, CloudProviderInfo } from './cloud-models.js';
 export type { ModelUsage } from './usage.js';
 export { addUsage } from './usage.js';
+export { badRequestReason } from './upstream.js';
 export { EFFORTS, isEffort } from './capabilities.js';
 export type { Effort } from './capabilities.js';

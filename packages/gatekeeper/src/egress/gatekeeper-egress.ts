@@ -9,7 +9,7 @@ import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, workOfCall, type Price, type WorkKind } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, modelForWork, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type EmptyAnswers, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelsByWork, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, badRequestReason, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, modelForWork, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type EmptyAnswers, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelsByWork, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
@@ -2799,7 +2799,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           m?.requests.add(1, { route: route.id, outcome: e.code, agent: ctx.run.agentId });
           console.error(`[gatekeeper-egress] models ${candidate} via ${entry.provider}: ${e.code} ${e.upstreamStatus ?? ''} ${e.message}`);
           countModelError(e.upstreamStatus, e.status);
-          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, status: e.upstreamStatus, upstreamStatus: e.upstreamStatus, requestId, ...(finishReason ? { finishReason } : {}) });
+          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, status: e.upstreamStatus, upstreamStatus: e.upstreamStatus, requestId, ...(finishReason ? { finishReason } : e.upstreamStatus === 400 ? { reason: badRequestReason(e.message) } : {}) });
           failures.push({
             status: e.status,
             body: { error: e.code, message: redactSecrets(e.message, secretValues), ...(e.upstreamStatus ? { upstreamStatus: e.upstreamStatus } : {}) },
@@ -2985,7 +2985,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       finalRequestId = succeeded.requestId;
 
       const factoryCalls = (finalReply.toolCalls ?? []).filter((tc: any) => injectedToolNames.includes(tc.function?.name));
-      if (factoryCalls.length === 0) {
+      // A caller that offered no tools has no answer for a call the model made up; it gets one here.
+      if (factoryCalls.length === 0 && (toolsOffered || !finalReply.toolCalls?.length)) {
         break;
       }
 
@@ -2996,8 +2997,17 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
       // Execute factory tool calls transparently (§6.9 M2, GAP-210)
       const toolMessages: unknown[] = [];
-      for (const tc of factoryCalls) {
-        if (tc.function?.name === 'factory_get_models') {
+      for (const tc of finalReply.toolCalls) {
+        if (!injectedToolNames.includes(tc.function?.name)) {
+          // Every call needs its result: a provider refuses the whole request when one is missing (GAP-577).
+          toolMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: callerToolNames.includes(tc.function?.name)
+              ? 'error: not run, because it was called together with a factory tool. Call it again if you still need it.'
+              : 'error: this tool is not available. Answer without it.',
+          });
+        } else if (tc.function?.name === 'factory_get_models') {
           const rawInfo = opts.control.getRunModels
             ? await opts.control.getRunModels({ runId: ctx.run.runId, runToken: presentedToken(req) ?? '' })
             : undefined;
@@ -3053,6 +3063,17 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const entry = finalEntry!;
     const price = finalPrice!;
     const requestId = finalRequestId;
+
+    if (!toolsOffered && finalReply.toolCalls?.length) {
+      // The rounds are used up and the model still calls tools. The caller offered none, so only text is an answer to it.
+      if (!finalReply.content?.trim()) {
+        markOutcome(res, 'error');
+        countModelError(undefined, 502);
+        ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model, provider: entry.provider, requestId, finishReason: 'tool_calls' });
+        return send(res, 502, { error: 'empty_model_answer', message: 'the model only called tools, and this call offered none' });
+      }
+      finalReply = { ...finalReply, toolCalls: undefined, finishReason: 'stop' };
+    }
 
     // AP3: a final answer (no tool calls) given with tools offered and no tool result in this turn is ungrounded.
     let reply = finalReply;
