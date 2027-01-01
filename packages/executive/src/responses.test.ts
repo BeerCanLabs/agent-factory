@@ -470,3 +470,11 @@ describe('discovery (M5(4a))', () => {
     );
   });
 });
+
+describe('M2 an xAI subscription refusal', () => {
+  it('is marked as blocked from its 403 text', async () => {
+    const error = 'Content violates usage guidelines. Failed check: SAFETY_CHECK_TYPE_BIO';
+    const { fetch: f } = fake(() => new Response(JSON.stringify({ code: 'x', error }), { status: 403 }));
+    await assert.rejects(adapter(f).complete(xaiEntry, chat()), (e: ModelUpstreamError) => e.detail.blocked === true);
+  });
+});

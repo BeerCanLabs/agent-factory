@@ -81,18 +81,29 @@ async function readAll(res: Response, heard: () => void, lastEvent?: RegExp): Pr
 const BLOCK_CODES = new Set(['contentfilter', 'contentpolicyviolation', 'responsibleaipolicyviolation', 'safety', 'prohibitedcontent', 'modelarmor', 'cyberpolicy', 'moderationblocked', 'invalidprompt']);
 /** Claude's whole message for a block, here and through Bedrock: it has no code of its own. */
 const BLOCK_MESSAGE = 'Output blocked by content filtering policy';
+/** Bedrock puts this before a model's own message. */
+const BEDROCK_WRAPPER = 'The model returned the following errors: ';
+/** xAI's whole answer to a refused request: a 403 whose `error` is this text, with the team, key and model between. */
+const XAI_BLOCK = /^Content violates usage guidelines\.(?: Team: [^\n]*?,)? Failed check: SAFETY_CHECK_[A-Z0-9_]+\.?$/;
 
-/** M2: whether a provider's error says its safety filter refused the request. Read from its codes, or from a message that is exactly the known one; never from a part of a text. */
-export function blockedError(error: unknown): boolean {
+/**
+ * M2: whether a provider's error says its safety filter refused the request. Read from its codes, or from a text that is
+ * the whole of a known one; never from a part of a text. `status` is the HTTP status the error came with.
+ */
+export function blockedError(error: unknown, status?: number): boolean {
+  if (typeof error === 'string') return status === 403 && XAI_BLOCK.test(error.trim());
   if (!error || typeof error !== 'object') return false;
   const e = error as { message?: unknown; code?: unknown; type?: unknown; status?: unknown; innererror?: { code?: unknown } | null };
-  if (typeof e.message === 'string' && e.message.trim().replace(/\.$/, '') === BLOCK_MESSAGE) return true;
+  if (typeof e.message === 'string') {
+    const text = e.message.trim().replace(/\.$/, '');
+    if ((text.startsWith(BEDROCK_WRAPPER) ? text.slice(BEDROCK_WRAPPER.length) : text) === BLOCK_MESSAGE) return true;
+  }
   return [e.code, e.type, e.status, e.innererror?.code].some((v) => typeof v === 'string' && BLOCK_CODES.has(v.toLowerCase().replace(/[^a-z0-9]/g, '')));
 }
 
 /** The error for an answer with a failure status. `error` is the provider's own error object. */
 export function refused(res: Response, message: string, error?: unknown): ModelUpstreamError {
-  const detail = { retryAfterMs: retryAfterMs(res.headers.get('retry-after')), ...(blockedError(error) ? { blocked: true } : {}) };
+  const detail = { retryAfterMs: retryAfterMs(res.headers.get('retry-after')), ...(blockedError(error, res.status) ? { blocked: true } : {}) };
   if (res.status === 429) return new ModelUpstreamError(429, 'upstream_throttled', message, res.status, detail);
   return new ModelUpstreamError(502, 'upstream_error', message, res.status, detail);
 }

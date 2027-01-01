@@ -378,7 +378,7 @@ export function subscriptionResponses(opts: ResponsesAdapterOptions): ModelAdapt
         const hit = recogniseSubscriptionError(template, status, body, now());
         if (hit) throw new SubscriptionLimitError(connection, hit.rec.kind, hit.rec.code, hit.resetAt, upstreamStatus);
         if (status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')) });
-        throw new ModelUpstreamError(502, 'upstream_error', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')), ...(blockedError((body as { error?: unknown } | undefined)?.error) ? { blocked: true } : {}) });
+        throw new ModelUpstreamError(502, 'upstream_error', message, upstreamStatus, { retryAfterMs: retryAfterMs(res.headers.get('retry-after')), ...(blockedError((body as { error?: unknown } | undefined)?.error, upstreamStatus) ? { blocked: true } : {}) });
       };
       if (!res.ok) {
         const parsed = json ?? (() => { try { return JSON.parse(text); } catch { return undefined; } })();
