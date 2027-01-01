@@ -140,7 +140,7 @@ import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-g
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
 import { capacityOf, wireCapacityWarnings } from './capacity.js';
-import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
+import { noteHelperRead, wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { NO_DEFAULT_MODEL, agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type RuntimeRollout, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
 import {
@@ -286,6 +286,8 @@ export type FactoryState = {
   /** #481: told when a run first ends (property-manager `finishRun`), and when the kill switch resumes an agent. */
   onRunEnded?: (run: Run) => void;
   onAgentResumed?: (agentId: string) => void;
+  /** GAP-578: whether a waiting run is no longer needed (helper-wakes), so that it ends without starting. */
+  notNeeded?: (run: Run) => boolean;
   /** #490: an agent's budget was written (every budget route); helper-wakes retries the wakes refused for the budget. */
   onBudgetChanged?: (agentId: string) => void;
   ledger: LedgerStore;
@@ -3277,14 +3279,14 @@ export async function handleRunMcp(state: FactoryState, payload: Record<string, 
       {
         name: 'spawn_subagent',
         title: 'Spawn Subagent',
-        description: 'Start a helper run: an allowed helper id, one of that helper\'s approvedModels (list_subagents) and the task prompt. When the owner chose a model for this agent\'s helpers and that helper may use it, it is used and the one named here is not. Returns the run. When it ends, the factory wakes this agent once (trigger helper-run-ended, input event {parentRunId, helperRunId, subagent, state}). That woken run, or the spawning run, reads the result, and the woken run also its sibling helpers (same parentRunId), with GET /api/v1/runs/:id/subagents/runs/:helperRunId. One wake per helper: an early wake (siblings still running) or a wake that queues behind a run that already read the result must be a cheap no-op. Deploy order: this factory must be live before a skill stops polling for helpers.',
+        description: 'Start a helper run: an allowed helper id, one of that helper\'s approvedModels (list_subagents) and the task prompt. When the owner chose a model for this agent\'s helpers and that helper may use it, it is used and the one named here is not. Returns the run. When it ends, the factory wakes this agent once (trigger helper-run-ended, input event {parentRunId, helperRunId, subagent, state}). That woken run, or the spawning run, reads the result, and the woken run also its sibling helpers (same parentRunId), with GET /api/v1/runs/:id/subagents/runs/:helperRunId. At most one wake per helper: a helper whose end was read (or that was cancelled) by a run that then ends as succeeded with its work done wakes nobody, so a run that leaves the rest to the wake must not read the result first. An early wake (siblings still running) must be a cheap no-op. Deploy order: this factory must be live before a skill stops polling for helpers.',
         inputSchema: { type: 'object', properties: { subagent: { type: 'string' }, model: { type: 'string' }, prompt: { type: 'string' } }, required: ['subagent', 'model', 'prompt'] },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
       {
         name: 'cancel_subagent_run',
         title: 'Cancel Subagent Run',
-        description: 'Stop a helper run this run started (or, in a helper-run-ended wake, a sibling of the helper that ended), so it stops spending. Returns its state; one that already ended is left as it ended. The factory still wakes this agent once for the ended helper.',
+        description: 'Stop a helper run this run started (or, in a helper-run-ended wake, a sibling of the helper that ended), so it stops spending. Returns its state; one that already ended is left as it ended. The factory wakes this agent for that helper only when this run does not end as succeeded with its work done.',
         inputSchema: { type: 'object', properties: { helperRunId: { type: 'string' } }, required: ['helperRunId'] },
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       },
@@ -5058,6 +5060,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (!helper) return json(res, 403, { error: 'not_your_helper_run' });
     const { runId, agentId, state: runState, result, error, startedAt, updatedAt } = helper;
     json(res, 200, { runId, agentId, state: runState, ...(result !== undefined ? { result } : {}), ...(error ? { error } : {}), ...(startedAt ? { startedAt } : {}), updatedAt });
+    // GAP-578: after the answer, so a reader that is already gone does not count.
+    if (!res.destroyed) noteHelperRead(state, run, helper);
     return;
   }
 

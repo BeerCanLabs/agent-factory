@@ -12,26 +12,37 @@
  * any other refusal is final. A budget change also retries the ones refused for the budget (#490). A run that comes
  * back already `FAILED` with no `startedAt` (`runtime.start` threw, #495) is `failed_to_start:<runId>`: final, never
  * `woken`, and not owed, because no event says the runtime can start tasks again. One ledger row per attempt.
+ *
+ * GAP-578: a wake nobody needs starts nothing. When a run is given how a helper ended (it reads the ended run, or cancels
+ * it), that is noted on disk. Once such a run has itself ended `DONE` with its work finished, the helper is handled: its
+ * wake is settled `read` with one ledger row, whether it was still to be made, owed, or waiting in the queue (that run ends
+ * `CANCELLED`, and no compute starts). A reader that failed, was stopped, timed out or ran out of steps handled nothing,
+ * so the wake stays. The run woken then may read the siblings too, and when it ends `DONE` their wakes are settled the
+ * same way, so a crashed parent costs one wake, not one per helper. Every check and its note are one step without a wait.
  */
 import { StateFile } from '@beercanlabs/factory-ledger';
-import { createRun, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
+import { createRun, isTerminal, startQueued, type Run } from '@beercanlabs/factory-property-manager';
 import type { FactoryState } from './app.js';
 import { inProjectOf } from './teams.js';
 
 export const HELPER_RUN_ENDED = 'helper-run-ended';
+type Read = { runId: string; state: string };
 type Entry = {
   parentAgentId: string;
   parentRunId: string;
   subagent: string;
-  status: 'pending' | 'waking' | 'woken' | 'owed' | 'refused';
+  status: 'pending' | 'waking' | 'woken' | 'owed' | 'refused' | 'read';
   wokenRunId?: string;
   refused?: string;
+  /** GAP-578: the runs that were given how the helper ended, and the end state they were given. */
+  reads?: Read[];
   at: number;
 };
 /** Refusals an operator clears (RESUME of a paused or isolated agent, a budget change): the wake stays owed. */
 const OWED = new Set(['agent_paused', 'agent_isolated', 'budget_exceeded']);
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const KEEP_MAX = 5000;
+const SETTLED = new Set<Entry['status']>(['woken', 'refused', 'read']);
 
 /** The helper runs the factory owes (or owed) a wake, by helper run id. On disk when given a file, else in memory. */
 export class HelperWakeLog {
@@ -76,26 +87,35 @@ export class HelperWakeLog {
     const cur = this.entries.get(helperRunId);
     if (cur && cur.status !== 'pending' && cur.status !== 'owed' && !(recovering && cur.status === 'waking')) return false;
     this.assertWritable();
-    this.entries.set(helperRunId, { ...e, status: 'waking', at: Date.now() });
+    this.entries.set(helperRunId, { ...e, ...(cur?.reads ? { reads: cur.reads } : {}), status: 'waking', at: Date.now() });
     this.save();
     return true;
   }
 
-  settle(helperRunId: string, outcome: { wokenRunId: string } | { refused: string }): void {
+  settle(helperRunId: string, outcome: { wokenRunId: string } | { refused: string } | 'read'): void {
     const cur = this.entries.get(helperRunId);
     if (!cur) return;
     this.assertWritable();
-    const status = 'wokenRunId' in outcome ? 'woken' : OWED.has(outcome.refused) ? 'owed' : 'refused';
-    this.entries.set(helperRunId, { ...cur, ...outcome, status, at: Date.now() });
+    const status = outcome === 'read' ? 'read' : 'wokenRunId' in outcome ? 'woken' : OWED.has(outcome.refused) ? 'owed' : 'refused';
+    this.entries.set(helperRunId, { ...cur, ...(outcome === 'read' ? {} : outcome), status, at: Date.now() });
+    this.save();
+  }
+
+  /** Notes who was given the helper's end, in place of what was noted before. */
+  setReads(helperRunId: string, reads: Read[]): void {
+    const cur = this.entries.get(helperRunId);
+    if (!cur) return;
+    this.assertWritable();
+    this.entries.set(helperRunId, { ...cur, reads });
     this.save();
   }
 
   private save(): void {
     const cutoff = Date.now() - KEEP_MS;
-    for (const [k, v] of this.entries) if ((v.status === 'woken' || v.status === 'refused') && v.at < cutoff) this.entries.delete(k);
+    for (const [k, v] of this.entries) if (SETTLED.has(v.status) && v.at < cutoff) this.entries.delete(k);
     for (const [k, v] of this.entries) {
       if (this.entries.size <= KEEP_MAX) break;
-      if (v.status === 'woken' || v.status === 'refused') this.entries.delete(k);
+      if (SETTLED.has(v.status)) this.entries.delete(k);
     }
     this.file?.write(Object.fromEntries(this.entries));
   }
@@ -126,6 +146,74 @@ const woken = (state: FactoryState, parentAgentId: string, helperRunId: string):
 /** #495: `createRun` returns 2xx with the run already `FAILED` when `runtime.start` throws. That run never started. */
 const failedAtStart = (run: Run): boolean => run.state === 'FAILED' && run.startedAt === undefined;
 
+/** GAP-578: one row per helper: who was told of its end, or why nobody was. */
+function wakeRow(state: FactoryState, helperRunId: string, helperState: string, e: Pick<Entry, 'parentAgentId' | 'parentRunId'>, outcome: string, runId?: string): void {
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: e.parentAgentId,
+    type: 'action',
+    action: 'HELPER_RUN_ENDED_WAKE',
+    actor: 'factory:helper-run-ended',
+    parentAgentId: e.parentAgentId,
+    parentRunId: e.parentRunId,
+    ...(runId ? { runId } : {}),
+    mcpName: `helper-run-ended:${helperRunId}:${helperState}:${outcome}`,
+  });
+}
+
+/** A run that ended with its work done. The shared runtime also ends a job whose steps ran out as `DONE`, and says so in `stopped`. */
+const finished = (run: Run | undefined): boolean => run?.state === 'DONE' && !(run.result as { stopped?: unknown } | null | undefined)?.stopped;
+
+/** GAP-578: a run that finished was given how this helper ended, as it is now (a late result replaces `TIMED_OUT`). */
+function handled(state: FactoryState, helper: Run, e: Entry | undefined): boolean {
+  return Array.isArray(e?.reads) && e.reads.some((r) => r.state === helper.state && finished(state.runs.get(r.runId)));
+}
+
+/**
+ * GAP-578: `reader` was given the end of this helper. It counts once `reader` has finished. Never throws: when it cannot
+ * be noted, the wake stays.
+ */
+export function noteHelperRead(state: FactoryState, reader: Run, helper: Run): void {
+  if (!isTerminal(helper.state)) return;
+  const log = helperWakesOf(state);
+  const e = log.get(helper.runId);
+  // The run woken for this helper settles nothing by reading it: its wake has happened.
+  if (!e || e.status === 'read' || e.wokenRunId === reader.runId) return;
+  const reads = Array.isArray(e.reads) ? e.reads : [];
+  if (reads.some((r) => r.runId === reader.runId && r.state === helper.state)) return;
+  // A reader that ended without finishing never counts again.
+  const counts = (r: Read): boolean => {
+    const run = r.runId === reader.runId ? undefined : state.runs.get(r.runId);
+    return Boolean(run) && (!isTerminal(run!.state) || run!.state === 'TIMED_OUT' || finished(run));
+  };
+  try {
+    log.setReads(helper.runId, [...reads.filter(counts), { runId: reader.runId, state: helper.state }]);
+  } catch (err) {
+    console.warn(`[control-plane] not noted that run ${reader.runId} read helper run ${helper.runId}:`, err);
+  }
+}
+
+/** GAP-578: whether this waiting run is the wake of a helper that is handled. The first time, settles the wake as `read`. */
+function wakeNotNeeded(state: FactoryState, run: Run): boolean {
+  if (run.trigger !== HELPER_RUN_ENDED) return false;
+  const id = (run.input as { event?: { helperRunId?: unknown } } | undefined)?.event?.helperRunId;
+  if (typeof id !== 'string') return false;
+  const log = helperWakesOf(state);
+  const e = log.get(id);
+  // Settled, and then the factory stopped before the run ended.
+  if (e?.status === 'read') return true;
+  const helper = state.runs.get(id);
+  if (!e || !helper || !handled(state, helper, e)) return false;
+  log.settle(id, 'read');
+  wakeRow(state, id, helper.state, e, 'read', run.runId);
+  return true;
+}
+
+/** Before anything of the agent can start, also at a start of the factory, whose first look at the runs may end some. */
+export function skipHandledWakes(state: FactoryState): void {
+  state.notNeeded ??= (run) => wakeNotNeeded(state, run);
+}
+
 /** Wakes the parent of a helper run that has ended, at most once per helper. */
 export async function wakeParentOfHelper(state: FactoryState, helper: Run, recovering = false): Promise<void> {
   const { parentAgentId, parentRunId } = helper;
@@ -133,18 +221,7 @@ export async function wakeParentOfHelper(state: FactoryState, helper: Run, recov
   const log = helperWakesOf(state);
   const subagent = subagentOf(helper) || log.get(helper.runId)?.subagent || '';
   if (!log.claim(helper.runId, { parentAgentId, parentRunId, subagent }, recovering)) return;
-  const audit = (outcome: string, runId?: string) =>
-    state.ledger.append({
-      timestamp: new Date().toISOString(),
-      agentId: parentAgentId,
-      type: 'action',
-      action: 'HELPER_RUN_ENDED_WAKE',
-      actor: 'factory:helper-run-ended',
-      parentAgentId,
-      parentRunId,
-      ...(runId ? { runId } : {}),
-      mcpName: `helper-run-ended:${helper.runId}:${helper.state}:${outcome}`,
-    });
+  const audit = (outcome: string, runId?: string) => wakeRow(state, helper.runId, helper.state, { parentAgentId, parentRunId }, outcome, runId);
   // A restart between the claim and the run: the run may already exist (its row may not).
   const prior = recovering ? woken(state, parentAgentId, helper.runId) : undefined;
   if (prior) {
@@ -155,6 +232,11 @@ export async function wakeParentOfHelper(state: FactoryState, helper: Run, recov
       log.settle(helper.runId, { wokenRunId: prior.runId });
       audit('recovered', prior.runId);
     }
+    return;
+  }
+  if (handled(state, helper, log.get(helper.runId))) {
+    log.settle(helper.runId, 'read');
+    audit('read');
     return;
   }
   const parent = state.agents.get(parentAgentId);
@@ -179,6 +261,8 @@ export async function wakeParentOfHelper(state: FactoryState, helper: Run, recov
       refused = err instanceof Error ? err.name || 'error' : 'error';
     }
   }
+  // Handled while the run was being made: settled already, with its row.
+  if (log.get(helper.runId)?.status === 'read') return;
   const started = runId ? state.runs.get(runId) : undefined;
   if (runId && started && failedAtStart(started)) {
     // Final, like any refusal the operator cannot clear. RESUME and a budget change do not retry it.
@@ -214,6 +298,9 @@ export async function resumeHelperWakes(state: FactoryState): Promise<void> {
     const run = state.runs.get(helperRunId);
     if (run && isTerminal(run.state)) await wakeParentOfHelper(state, run, true);
   }
+  // A wake that waited when the factory stopped: nothing else starts it when its parent had ended already.
+  const waiting = state.runs.list({ active: true }).filter((r) => r.state === 'QUEUED' && r.trigger === HELPER_RUN_ENDED);
+  for (const agentId of new Set(waiting.map((r) => r.agentId))) await startQueued(state, agentId);
 }
 
 /** Wires the wake to the end of every run (helpers only act) and finishes what a previous process left. */
@@ -221,6 +308,7 @@ const wired = new WeakSet<FactoryState>();
 export function wireHelperWakes(state: FactoryState): void {
   if (wired.has(state)) return;
   wired.add(state);
+  skipHandledWakes(state);
   const prior = state.onRunEnded;
   state.onRunEnded = (run) => {
     prior?.(run);

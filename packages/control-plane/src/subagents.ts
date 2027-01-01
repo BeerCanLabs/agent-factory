@@ -12,7 +12,7 @@ import { registryOf, SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/f
 import { checkStanding } from '@beercanlabs/factory-budget';
 import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import { removeConfig } from './config-store.js';
-import { helperWakesOf, noteHelperRun } from './helper-wakes.js';
+import { helperWakesOf, noteHelperRead, noteHelperRun } from './helper-wakes.js';
 import { MAX_TURN_CHARS } from './turn-limits.js';
 import {
   approvedModels,
@@ -218,6 +218,7 @@ export async function cancelHelperRun(state: FactoryState, run: Run, helperRunId
   const helper = ownHelperRun(state, run, helperRunId);
   if (!helper) return { status: 403, body: { error: 'not_your_helper_run' } };
   const ended = isTerminal(helper.state) ? helper : await finishRun(state, helper.runId, 'CANCELLED', { actor: `run:${run.agentId}:${run.runId}` });
+  noteHelperRead(state, run, ended);
   return { status: 200, body: { runId: ended.runId, agentId: ended.agentId, state: ended.state, updatedAt: ended.updatedAt } };
 }
 

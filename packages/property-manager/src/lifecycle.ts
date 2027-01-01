@@ -121,6 +121,8 @@ export type PropertyManagerState = {
   onRunEnded?: (run: Run) => void;
   /** #481: told when the kill switch resumes an agent (an event, so owed work can go on without a timer). */
   onAgentResumed?: (agentId: string) => void;
+  /** GAP-578: asked just before a waiting run would start: whether what it was for is done already, so it must not start. */
+  notNeeded?: (run: Run) => boolean;
   /** The model a policy that names none grants (M2): configuration, no code default (GAP-181). */
   defaultModel?: string;
   /**
@@ -420,8 +422,26 @@ function mustWait(state: PropertyManagerState, box: Box): boolean {
   return Boolean(activeRun(state, box.agentId, box.lane)) || isFinishing(state, box);
 }
 
+/**
+ * GAP-578: ends a waiting run that is no longer needed, without compute. Undefined when it is needed, and when that cannot
+ * be told: a run too many is better than one lost. `CANCELLED`, because it did no work and nothing failed; `result.skipped`
+ * says it was the factory's choice, and whoever decided it writes the ledger row. Nothing here waits, so no step gets between.
+ */
+function endIfNotNeeded(state: PropertyManagerState, run: Run): Run | undefined {
+  try {
+    if (!state.notNeeded?.(run)) return undefined;
+  } catch (err) {
+    console.error(`[property-manager] whether run ${run.runId} is still needed: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+  const done = state.runs.update(run.runId, { state: 'CANCELLED', result: { skipped: 'not_needed' } });
+  state.metrics?.runs.add(1, { agent: done.agentId, state: 'CANCELLED', trigger: done.trigger });
+  ended(state, done);
+  return done;
+}
+
 /** Starts what waited and no longer has to, oldest first: one run per lane, or one in all for an agent without lanes. */
-async function startQueued(state: PropertyManagerState, agentId: string): Promise<void> {
+export async function startQueued(state: PropertyManagerState, agentId: string): Promise<void> {
   const agent = state.agents.get(agentId);
   if (!agent || agent.ephemeral || agent.state === 'PAUSED' || agent.state === 'ISOLATED') return;
   const starts: Promise<unknown>[] = [];
@@ -821,6 +841,8 @@ const startsInFlight = new Set<string>();
 
 async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<string, string>): Promise<Run> {
   const agent = state.agents.get(run.agentId)!;
+  const skipped = endIfNotNeeded(state, run);
+  if (skipped) return skipped;
   // #345: transition to STARTING synchronously before any async secret binding so activeRun() immediately blocks concurrent wakes.
   let cur = state.runs.update(run.runId, { state: 'STARTING' });
   startsInFlight.add(run.runId);
@@ -1097,6 +1119,9 @@ export async function finishRun(
       }
 
       if (terminal === 'FAILED') await breakCrashLoop(state, done.agentId);
+
+      // GAP-578: before the next line counts what waits, so an agent with nothing left to do goes to sleep.
+      for (const waiting of state.runs.list({ agentId: done.agentId, active: true })) if (waiting.state === 'QUEUED') endIfNotNeeded(state, waiting);
 
       // #345: skip SLEEPING/offline transitions when a queued non-smoke run is immediately taking over, so Discord
       // activeTurns for a queued interactive wake are never wiped mid-handoff.

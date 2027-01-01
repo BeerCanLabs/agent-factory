@@ -30,7 +30,7 @@ export type { Run, RunStage, RunStages, RunState, RunStore } from './runs.js';
 export { pollQueueOnce, startQueuePollers } from './queues.js';
 export type { AwsCli, CreateRun, QueueAgent } from './queues.js';
 export {
-  SYSTEM, activeRun, applyKillSwitch, cancelRuns, liveRuns, mailboxOfRun, blockRun, bumpSecretGeneration, checkHealth, createRun, deliverToMailbox, finishRun, nextFromMailbox, restoreMailboxes, haltUnhealthy, reconcileRuns, resetAgent,
+  SYSTEM, activeRun, applyKillSwitch, cancelRuns, liveRuns, mailboxOfRun, blockRun, bumpSecretGeneration, checkHealth, createRun, deliverToMailbox, finishRun, nextFromMailbox, restoreMailboxes, haltUnhealthy, reconcileRuns, resetAgent, startQueued,
   routeEvents, scheduleTimeout, markRunReady, secretGeneration, unblockRun,
 } from './lifecycle.js';
 export type { CreateRunOptions, PropertyManagerPolicies, PropertyManagerState, SecretGenerationState, MailboxMessage, MailboxQueue, Outcome } from './lifecycle.js';
