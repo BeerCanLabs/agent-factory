@@ -783,7 +783,7 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       assert.ok(!smoked.some((x) => x.endsWith('good')), 'not before the running deploys have ended');
       held.forEach((end) => end());
       await until(() => state.runtimeRollout!.done);
-      assert.deepEqual(smoked.filter((x) => x.endsWith('bad')), ['su-1@bad', 'su-2@bad', 'su-3@bad']);
+      assert.deepEqual(smoked.filter((x) => x.endsWith('bad')).sort(), ['su-1@bad', 'su-2@bad', 'su-3@bad']); // two at once, in either order
       for (const id of ids) assert.deepEqual([state.agents.get(id)!.deployedRuntime?.image, state.agents.get(id)!.artifact], [good.image, good.image], id);
       const rows = (id: string) => ledger.query().filter((e) => e.agentId === id && e.action === 'AGENT_DEPLOYED').map((e) => e.commit);
       assert.deepEqual(rows('su-2'), [bad.commit, good.commit]);
