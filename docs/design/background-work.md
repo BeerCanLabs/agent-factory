@@ -23,7 +23,7 @@ Background work runs **inside the agent's own run**, on a worker thread:
   person sent (not scheduled, helper, smoke, factory-built or voice turns, and only where a result can be posted). The
   default guidance tells it to delegate anything beyond a quick answer and reply briefly that it is on it.
 - The task is the same turn again with the task as its message and its own larger step budget (12 model rounds against
-  the chat turn's 6). It starts once the turn's "on it" has been delivered, and its answer is posted to the conversation
+  the chat turn's 6; a run nobody is chatting with has 40). It starts once the turn's "on it" has been delivered, and its answer is posted to the conversation
   the request came from (Discord channel, Buzz room/thread, console turn, or DM).
 - Meanwhile the run keeps reading its mailbox, so the agent can answer quick questions, report what is still running,
   or take another request. A task never starts tasks. At most `maxConcurrent` (default 2) run and `maxQueued` (default

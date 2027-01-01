@@ -33,6 +33,10 @@ from runtime.workspace import WORKSPACE_MAX_ROUNDS, workspace_tools
 from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
 MAX_ROUNDS = 6
+# A run nobody is chatting with (an API wake, webhook, schedule, another agent, a helper) does its whole job in one turn. The
+# agent's budget and the factory's run time limit still bound it.
+JOB_MAX_ROUNDS = 40
+STEP_LIMIT = "step_limit"
 # The OpenAI finish_reason the gatekeeper-egress reports when the model provider's safety filter blocked the answer.
 CONTENT_FILTER = "content_filter"
 # The one limit on a turn's text, and the number the factory refuses above (`MAX_TURN_CHARS` in the control plane's
@@ -162,6 +166,16 @@ def is_helper_payload(payload: dict) -> bool:
     """A spawn_subagent run: the factory sets input.subagent. Ordinary turns and smoke are not helpers."""
     sub = payload.get("subagent") if isinstance(payload, dict) else None
     return isinstance(sub, str) and bool(sub.strip())
+
+
+def is_job(payload: dict) -> bool:
+    """A run that is not a chat turn with a person. The factory alone sets the signs of one: a turn id, a reply address or an
+    audience. A schedule is a job even when its answer goes to a channel."""
+    if is_scheduled_payload(payload) or payload.get("scheduleId") or is_helper_payload(payload):
+        return True
+    if payload.get("turnId") or payload.get("replyTo") or payload.get("audience"):
+        return False
+    return str(caller_of(payload).get("channel") or "").lower() != "voice"
 
 
 def capped_helper_reply(text: str) -> str:
@@ -1010,7 +1024,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     used: list[str] = list(frame.get("used") or []) if frame is not None and isinstance(frame.get("used"), list) else []
     classifications: list[dict] = []
     turn_handoffs: list[dict] = []
-    rounds = max_rounds or MAX_ROUNDS
+    rounds = max_rounds or (JOB_MAX_ROUNDS if is_job(payload) else MAX_ROUNDS)
     if any(name.startswith("workspace_") and name in server_names for name in tools):
         rounds = max(rounds, WORKSPACE_MAX_ROUNDS)
     if client_names or frame is not None:
@@ -1112,6 +1126,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     else:
         reply = "I could not finish that within the steps I am allowed."
         real_answer = False
+        if not payload.get("backgroundTask"):
+            factory.stopped = STEP_LIMIT
     factory.last_classifications = classifications
     reply = strip_tools_used(reply)
     if any(not h.get("ok") for h in turn_handoffs):
@@ -1347,6 +1363,7 @@ def main(factory: Factory | None = None) -> int:
     is_smoke = False
     is_helper = False
     keep_reply = False
+    stopped = None
     try:
         payload = factory.input()
         is_smoke = payload.get("factoryKind") == "smoke"
@@ -1355,7 +1372,9 @@ def main(factory: Factory | None = None) -> int:
         is_background = is_scheduled_payload(payload)
         warm = 0 if (is_smoke or is_background) else int(config.get("warmDownSeconds") or 0)
         with turn_under_way(factory, warm):
+            factory.stopped = None
             last_reply = handle(factory, soul, mind, tools, payload)
+            stopped = factory.stopped if is_job(payload) else None
         turns += 1
         # A conversational agent stays warm to answer follow-ups without a cold start; the idle window is the factory's.
         # #961, RT6: the factory stops a run `warmDownSeconds` (plus a short grace) after it last heard a turn was under
@@ -1432,7 +1451,10 @@ def main(factory: Factory | None = None) -> int:
         output["legacyMemory"] = legacy  # #552: an import, or a failure to import, is in the run's result, never silent
     if not is_smoke and last_reply is not None and episodic.is_silent_reply(last_reply):
         output["silent"] = True
-    if is_smoke and last_reply is not None:
+    if stopped:
+        # The job is not finished, and what it said instead is no answer to it: a caller reads the reason, never an apology.
+        output["stopped"] = stopped
+    elif is_smoke and last_reply is not None:
         output["reply"] = last_reply
     elif is_helper and last_reply is not None:
         # Parent skills (sdlc-reviewer 1.3.0 _reply_text) read result.reply. Smoke already
