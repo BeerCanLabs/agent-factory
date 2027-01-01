@@ -2985,8 +2985,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       finalRequestId = succeeded.requestId;
 
       const factoryCalls = (finalReply.toolCalls ?? []).filter((tc: any) => injectedToolNames.includes(tc.function?.name));
-      // A caller that offered no tools has no answer for a call the model made up; it gets one here.
-      if (factoryCalls.length === 0 && (toolsOffered || !finalReply.toolCalls?.length)) {
+      // A caller that offered no tools has no answer for a call the model made up; it gets one here. Text beside it is the answer already.
+      if (factoryCalls.length === 0 && (toolsOffered || !finalReply.toolCalls?.length || finalReply.content?.trim())) {
         break;
       }
 
@@ -3065,7 +3065,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const requestId = finalRequestId;
 
     if (!toolsOffered && finalReply.toolCalls?.length) {
-      // The rounds are used up and the model still calls tools. The caller offered none, so only text is an answer to it.
+      // The model still calls tools in its last answer. The caller offered none, so only text is an answer to it.
       if (!finalReply.content?.trim()) {
         markOutcome(res, 'error');
         countModelError(undefined, 502);

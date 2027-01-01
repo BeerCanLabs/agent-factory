@@ -133,6 +133,13 @@ describe('M2 every tool call gets its result (GAP-577)', { concurrency: false },
     assert.deepEqual([sent.length, actions()], [3, ['MODEL_REPLY']]);
   });
 
+  it('text beside a call that is not offered is the answer at once, so no later round can lose it', async () => {
+    answers = [[OK, UNOFFERED], [UNOFFERED]];
+    const r = await chat();
+    assert.deepEqual([r.status, r.json.choices[0].message, r.json.choices[0].finish_reason], [200, { role: 'assistant', content: 'ok' }, 'stop']);
+    assert.deepEqual([sent.length, actions()], [1, ['MODEL_REPLY']]);
+  });
+
   it('an agent with tools can go on after the last round: every call it got can be answered', async () => {
     answers = [[MODELS, call('work')]];
     const r = await chat(TOOLS);
