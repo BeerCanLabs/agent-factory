@@ -21,7 +21,7 @@ from pathlib import Path
 from memory import ARCHETYPE_PERSONAL_ASSISTANT, episodic
 from runtime import background, client_tools
 from runtime.dm_preference import GET_PREFERRED_DM_TOOL_NAME, SET_PREFERRED_DM_TOOL_NAME, preferred_dm_tools
-from runtime.factory import Factory, FactoryError
+from runtime.factory import JOB_KEY, Factory, FactoryError
 from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_turn, is_scheduled_payload, open_mind
 from runtime.privacy import PRIVACY_TOOL_NAMES, is_owner_caller, privacy_tools
 from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases, pending_note, relay_tools
@@ -169,13 +169,8 @@ def is_helper_payload(payload: dict) -> bool:
 
 
 def is_job(payload: dict) -> bool:
-    """A run that is not a chat turn with a person. The factory alone sets the signs of one: a turn id, a reply address or an
-    audience. A schedule is a job even when its answer goes to a channel."""
-    if is_scheduled_payload(payload) or payload.get("scheduleId") or is_helper_payload(payload):
-        return True
-    if payload.get("turnId") or payload.get("replyTo") or payload.get("audience"):
-        return False
-    return str(caller_of(payload).get("channel") or "").lower() != "voice"
+    """A run that is not a chat turn with a person. The factory decides it (`with_job`); nothing a sender wrote counts."""
+    return payload.get(JOB_KEY) is True
 
 
 def capped_helper_reply(text: str) -> str:
@@ -1221,7 +1216,7 @@ def handle(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payl
         # factory's own words; the decider's notes stay out of the model's view. Any other decision the factory applies.
         if not (isinstance(payload.get("requestKey"), str) and isinstance(payload.get("event"), dict)):
             return None  # a decision for an action the agent asked for: the factory applies it, the loop has nothing to say
-        return converse(factory, soul, mind, tools, {"message": str(payload.get("message") or ""), "event": payload["event"]})
+        return converse(factory, soul, mind, tools, {"message": str(payload.get("message") or ""), "event": payload["event"], JOB_KEY: is_job(payload)})
     if kind == "smoke":
         if payload.get("smoke") == "skill" or payload.get("action"):
             action = str(payload.get("action") or "")

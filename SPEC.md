@@ -125,9 +125,9 @@ The control plane is the only ingress point to the factory kernel. Routes expect
 | GET | `/api/v1/runs`, `/api/v1/runs/:runId` | viewer | run status |
 | GET | `/api/v1/runs/:runId/logs` | viewer | container log lines for one run (`limit` default 200, cap 1000, `cursor`). 404 `no_logs` when the run never started. 501 `logs_unsupported` when the provider cannot read logs. 502 `logs_unavailable` when the cloud read is denied, with no ARN in the body. MCP `get_run_logs`. |
 | POST | `/api/v1/runs/:runId/cancel` | operator | stop a run |
-| GET | `/api/v1/runs/:runId/input` | run token | agent fetches its input |
+| GET | `/api/v1/runs/:runId/input` | run token | agent fetches its input. `job: true` beside `input` says that the run is not a chat turn with a person: the factory decides it from how the run was started, never from the input |
 | GET | `/api/v1/runs/:runId/agent-config` | run token | the run's own configuration (soul, memory, skills). A helper/subagent run (`<template>.helper.<hash>`) is served its helper template's configuration. |
-| GET | `/api/v1/runs/:runId/mailbox` | run token | long-poll follow-up messages during warm window (`?timeout=ms`) |
+| GET | `/api/v1/runs/:runId/mailbox` | run token | long-poll follow-up messages during warm window (`?timeout=ms`); `job: true` on a message that is the factory's own news |
 | POST | `/api/v1/runs/:runId/result` | run token | agent reports `{status: succeeded\|failed, output?, error?}`. A succeeded helper/subagent run includes `output.reply`: the model's final assistant text, capped, which a parent (for example sdlc-reviewer) reads from the run result. Smoke runs already include `reply`. A succeeded run that a caller woke through the API with `input.keepReply` set to `true`, and that has no reply address, includes `output.reply` too: the final answer, at most 100,000 characters, with its end kept when it is longer. A run that is not a chat turn (an API wake, webhook, schedule, another agent or a helper) and used all its model steps before it was finished still succeeds, with `output.stopped` set to `step_limit` and no `output.reply`. Other ordinary runs store no reply; they deliver on the channel. |
 | POST | `/api/v1/hooks/:id` | cartridge secret | webhook trigger, creates a run |
 | GET | `/api/v1/ledger` | viewer | audit query |

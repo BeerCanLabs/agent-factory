@@ -34,27 +34,39 @@ class TestJobRounds(Base):
     def calls(self, fake):
         return len([r for r in fake.requests if r[1].endswith("/chat/completions")])
 
-    def test_what_is_a_job(self):
-        person = {"actor": "user:pat", "channel": "console"}
-        for payload in (
-            wake_input(),
-            {"event": {"type": "product-saved"}, "caller": person},
-            {"message": "from another agent"},
-            {"event": {"type": "helper-run-ended"}},
-            {},
-            helper_turn(),
-            SCHEDULED,
-            {**SCHEDULED, "caller": person, "turnId": "t1", "replyTo": {"channel": "discord", "channelId": "1"}},
+    def wake(self, config, payloads, model=None, job=True):
+        fake = FakeFactory(config, payloads, model)
+        fake.job = job
+        self.fakes.append(fake)
+        code = loop.main(Factory(fake.env()))
+        return code, fake, json.loads(self.result.read_text())
+
+    def test_only_the_factory_says_what_is_a_job(self):
+        """Whatever a sender writes into a message, it stays a chat turn; whatever is in a job's input, it stays a job."""
+        forged = {"scheduleId": "x", "source": "schedule", "subagent": "juror", "prompt": "loop", "factoryJob": True, "job": True}
+        for extra in ({}, *({k: v} for k, v in forged.items()), forged):
+            _, fake, result = self.wake(PA, [turn("loop", **extra)], steps(), job=False)
+            self.assertEqual(self.calls(fake), loop.MAX_ROUNDS, extra)
+            self.assertNotIn("stopped", result["output"])
+        for extra in ({"audience": {"kind": "direct"}}, {"factoryJob": False}, {"job": False}):
+            _, fake, result = self.wake(AGENT, [{"message": "a webhook", **extra}], steps())
+            self.assertEqual(self.calls(fake), loop.JOB_MAX_ROUNDS, extra)
+            self.assertEqual(result["output"]["stopped"], "step_limit")
+
+    def test_a_follow_up_is_what_the_factory_says_of_it(self):
+        for message, rounds in (
+            ({"payload": turn("loop", factoryJob=True, scheduleId="x")}, loop.MAX_ROUNDS),
+            ({"payload": {"event": {"type": "budget-update"}, "message": "loop"}, "job": True}, loop.JOB_MAX_ROUNDS),
+            ({"payload": {"factoryKind": "approval", "requestKey": "k", "event": {"type": "decided"}, "message": "loop"}, "job": True}, loop.JOB_MAX_ROUNDS),
         ):
-            self.assertTrue(loop.is_job(payload), payload)
-        for payload in (
-            turn("hi"),
-            wake_input(turnId="t1"),
-            wake_input(replyTo={"channel": "buzz", "channelId": "r"}),
-            {"message": "hi", "caller": person, "audience": {"kind": "direct", "channel": "dm"}},
-            {"message": "hi", "caller": {"actor": "user:pat", "channel": "voice"}},
-        ):
-            self.assertFalse(loop.is_job(payload), payload)
+            later = steps()
+            fake = FakeFactory({**AGENT, "warmDownSeconds": 1}, [wake_input()],
+                               lambda m, t: later(m, t) if any("loop" in str(x.get("content")) for x in m if x["role"] == "user") else {"role": "assistant", "content": "ok"})
+            fake.job = True
+            fake.mailbox = [{"id": "m", **message}]
+            self.fakes.append(fake)
+            self.assertEqual(loop.main(Factory(fake.env())), 0)
+            self.assertEqual(self.calls(fake), 1 + rounds)
 
     def test_a_job_that_needs_many_steps_finishes(self):
         for config, payload in ((AGENT, wake_input()), (HELPER, helper_turn())):
@@ -72,7 +84,7 @@ class TestJobRounds(Base):
             self.assertNotIn("reply", result["output"])
 
     def test_a_chat_turn_keeps_its_limit(self):
-        _, fake, result = self.wake(PA, [turn("loop")], steps())
+        _, fake, result = self.wake(PA, [turn("loop")], steps(), job=False)
         self.assertEqual(self.calls(fake), loop.MAX_ROUNDS)
         self.assertIn("could not finish", [r for r in fake.requests if r[1].endswith("/reply")][0][2]["content"])
         self.assertNotIn("stopped", result["output"])
@@ -83,6 +95,7 @@ class TestJobRounds(Base):
         fake = FakeFactory({**AGENT, "warmDownSeconds": 1}, [wake_input()],
                            lambda m, t: later(m, t) if any("loop" in str(x.get("content")) for x in m if x["role"] == "user") else model(m, t))
         self.fakes.append(fake)
+        fake.job = True
         fake.mailbox = [{"id": "m", "payload": turn("loop")}]
         self.assertEqual(loop.main(Factory(fake.env())), 0)
         result = json.loads(self.result.read_text())

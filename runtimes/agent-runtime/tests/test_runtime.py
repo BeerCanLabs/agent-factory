@@ -47,6 +47,7 @@ class FakeFactory:
         self.config, self.payloads, self.model = config, list(payloads), model or (lambda messages, tools: {"role": "assistant", "content": "ok"})
         self.requests: list[tuple[str, str, dict | None, str]] = []
         self.headers_received: list[dict[str, str]] = []
+        self.job = False  # what the factory says of the run, beside its input
         self.mailbox: list[dict] = []
         self.notes: list[str] = []
         self.extra_routes: dict = {}
@@ -100,7 +101,7 @@ class FakeFactory:
                 if path == f"/api/v1/runs/{RUN}/agent-config":
                     return self._send(200, outer.config) if outer.config else self._send(404, {"error": "no_agent_configuration"})
                 if path == f"/api/v1/runs/{RUN}/input":
-                    return self._send(200, {"runId": RUN, "input": outer.payloads.pop(0) if outer.payloads else {}})
+                    return self._send(200, {"runId": RUN, "input": outer.payloads.pop(0) if outer.payloads else {}, **({"job": True} if outer.job else {})})
                 if path == "/models/v1/chat/completions":
                     return self._send(200, {"choices": [{"message": outer.model(said(body["messages"], outer.notes), body.get("tools"))}]})
                 if path == f"/api/v1/runs/{RUN}/reply":

@@ -79,6 +79,8 @@ export type Run = {
   teamId?: string;
   /** RT9: set on the runs of an agent that serves teams. Runs of one lane take turns; runs of different lanes do not wait. Set by the factory. */
   lane?: string;
+  /** RT1 (GAP-575): not a chat turn with a person, so the runtime gives it a job's steps. Decided by the factory, never read from input. */
+  job?: boolean;
   /** RT3 (GAP-545): which wake started this run, so the same one sent again finds it. Never shown. */
   wakeKey?: { id: string; requestSha256: string };
 };

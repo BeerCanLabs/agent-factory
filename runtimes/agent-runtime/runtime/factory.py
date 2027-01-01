@@ -86,6 +86,16 @@ def ride_through(call: Callable[[], Any], what: str, again: Callable[[FactoryErr
             wait = min(wait * 2, RETRY_MAX_WAIT)
 
 
+JOB_KEY = "factoryJob"
+
+
+def with_job(payload: dict, said: object) -> dict:
+    """The payload with the factory's word on whether it is a job. That word comes beside the payload, never in it: whoever
+    wrote the payload may have put anything there."""
+    own = {k: v for k, v in payload.items() if k != JOB_KEY}
+    return {**own, JOB_KEY: True} if isinstance(said, dict) and said.get("job") is True else own
+
+
 class Factory:
     def __init__(self, env: dict[str, str] | None = None):
         env = dict(os.environ if env is None else env)
@@ -149,7 +159,7 @@ class Factory:
     def input(self) -> dict:
         got = ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/input", timeout=30), "input")
         payload = (got or {}).get("input")
-        return payload if isinstance(payload, dict) else {"message": payload} if payload else {}
+        return with_job(payload if isinstance(payload, dict) else {"message": payload} if payload else {}, got)
 
     def complete(self, messages: list[dict], tools: list[dict] | None = None, background: bool = False) -> dict:
         """One model call through the factory model API (M1). The factory decides which model answers (M2); a call for a
@@ -260,7 +270,10 @@ class Factory:
 
     def next_message(self, wait_ms: int) -> dict | None:
         got = ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15), "messages")
-        return (got or {}).get("message")
+        message = (got or {}).get("message")
+        if isinstance(message, dict) and isinstance(message.get("payload"), dict):
+            message = {**message, "payload": with_job(message["payload"], message)}
+        return message
 
     def heartbeat(self, busy: bool = False) -> None:
         """`busy`: background work is running, so the factory keeps the run open past its idle window (bounded by the

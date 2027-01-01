@@ -658,10 +658,11 @@ describe('control plane', { concurrency: false }, () => {
       const res = await request(port, '/api/v1/hooks/echo-agent', {
         method: 'POST',
         headers: { 'x-factory-secret': 'whsec' },
-        body: { event: 'push', factoryKind: 'approval', turnId: 't', replyTo: { channel: 'discord', channelId: '1' }, caller: { actor: 'x' } },
+        body: { event: 'push', factoryKind: 'approval', turnId: 't', replyTo: { channel: 'discord', channelId: '1' }, audience: { kind: 'direct' }, caller: { actor: 'x' } },
       });
       assert.equal(res.status, 202, JSON.stringify(res.json));
-      assert.deepEqual(state.runs.get((res.json as RunBody).runId)?.input, { event: 'push' });
+      assert.equal(state.runs.get((res.json as RunBody).runId)?.job, true);
+      assert.deepEqual(state.runs.get((res.json as RunBody).runId)?.input, { event: 'push', audience: { kind: 'direct' } });
     });
 
     it('lists and fetches runs for viewers', async () => {
