@@ -534,7 +534,7 @@ Content-Type: application/json
 - **An Agent That Is Being Deployed Already:** It keeps its place in the rollout until that deploy and the one onto the new runtime have ended.
 - **A Deploy That Does Not End:** The rollout goes on without that agent after 30 minutes. It stays in `remaining` even when `done` is true, and the next start of the control plane tries it again.
 - **Progress:** `GET /api/v1/runtime` shows it as `rollout`: `remaining` are the agents not finished yet, `retry` those of them waiting for their second try, and `done`.
-- **Restarts:** The rollout is stored in `<registryDir>/_rollout.json`. A control plane that restarts goes on with the agents that remain (`RUNTIME_ROLLOUT_RESUMED`), as long as the pinned runtime is still the same. An agent that was paused stays paused. If the file cannot be read, the factory starts without it and says so in its log.
+- **Restarts:** The rollout is stored in `<registryDir>/_rollout.json`. A control plane that restarts goes on with the agents that remain (`RUNTIME_ROLLOUT_RESUMED`), as long as the pinned runtime is still the same. An agent that was paused stays paused. One whose deploy was cut off is always deployed again, and is not `upToDate` until then. If the file cannot be read, the factory starts without it and says so in its log.
 - **Helper Runs:** A helper (subagent) run is not an agent. The rollout leaves it alone, and the next one starts on the new runtime.
 - **Waiting for the Result:** With `wait: true` the call answers when the rollout is over, with `{ ok: true, runtime, pin, agents, results: [{ id, status: "updated" | "smoke_failed" }] }`.
 

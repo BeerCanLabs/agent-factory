@@ -8,7 +8,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
@@ -28,6 +28,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { createFactoryServer, type FactoryState } from './app.js';
+import { recoverInterruptedDeploys } from './apply.js';
 import { IdentityLinkStore } from './identity-links.js';
 import { loadSkills, skillRegistry } from './skills.js';
 import { configOf } from './config-store.js';
@@ -380,11 +381,14 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     const preStayVersions = (await state.configs!.history('repo-stay')).length;
     computeRegistered.length = 0;
 
+    let cutOff: AgentRecord | undefined;
     // Configure state.smokeHandler to fail smoke during conversion
     state.smokeHandler = async ({ agent }) => {
       if (agent.id === 'repo-stay') {
         // AS7: while the conversion waits, an add-on adds its team and an admin changes the limit.
         state.policies.set('repo-stay', { ...state.policies.get('repo-stay'), teams: ['fleet-shop'], tokensPerMinute: 7 });
+        registryOf(state).save(agent);
+        cutOff = JSON.parse(readFileSync(join(state.registryDir!, 'repo-stay.json'), 'utf8'));
         return { ok: false, error: 'simulated activation smoke failure for repo-stay' };
       }
       return { ok: true };
@@ -420,6 +424,14 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
       assert.equal(stayAgent.offeredVersion, '1.2.0');
       assert.equal(stayAgent.releaseNotes, 'repo-stay release notes stay on a failed conversion');
       assert.equal(stayAgent.updateAvailable, true);
+
+      // A restart during that smoke check finds the repository agent again, and registers its image again.
+      recoverInterruptedDeploys({ agents: new Map([['repo-stay', cutOff!]]), ledger: new MemoryLedger() } as unknown as FactoryState, { reapply: false });
+      assert.deepEqual(
+        [cutOff!.createdFrom, cutOff!.repo, cutOff!.commit, cutOff!.deployedCommit, cutOff!.artifact, cutOff!.state, cutOff!.computeUncertain, 'pendingConfig' in cutOff!],
+        [undefined, 'https://github.com/BeerCanLabs/repo-stay', REPO_COMMIT, REPO_COMMIT, 'repo-image:v1', 'SLEEPING', true, false],
+      );
+      assert.deepEqual([stayAgent.lastGood, stayAgent.computeUncertain], [undefined, undefined]);
 
       // Verify compute registration rolled back to previous artifact
       const lastCompute = computeRegistered.filter((c) => c.agentId === 'repo-stay').at(-1);

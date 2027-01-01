@@ -75,20 +75,22 @@ export type DeployResult = 'deployed' | 'refused' | 'failed';
 
 /** Called before the record names the new version: what the agent runs now, until the deploy has ended. */
 export function keepLastGood(agent: AgentRecord): void {
-  const { artifact, deployedCommit, deployedSkills, deployedRuntime, deployedWorkspace } = agent;
-  agent.lastGood = structuredClone({ artifact, deployedCommit, deployedSkills, deployedRuntime, deployedWorkspace });
+  if (agent.lastGood) return; // a conversion kept it already, from before it changed the source
+  const { artifact, deployedCommit, deployedSkills, deployedRuntime, deployedWorkspace, createdFrom, repo, commit } = agent;
+  agent.lastGood = structuredClone({ artifact, deployedCommit, deployedSkills, deployedRuntime, deployedWorkspace, createdFrom, repo, commit });
 }
 
 /** Puts back what the agent ran before a deploy that did not succeed. */
 export function restoreLastGood(agent: AgentRecord): void {
   if (!agent.lastGood) return;
-  for (const key of ['deployedCommit', 'deployedSkills', 'deployedRuntime', 'deployedWorkspace'] as const) delete agent[key];
+  for (const key of ['deployedCommit', 'deployedSkills', 'deployedRuntime', 'deployedWorkspace', 'createdFrom', 'repo', 'commit'] as const) delete agent[key];
   Object.assign(agent, agent.lastGood);
   delete agent.lastGood;
+  delete (agent as { pendingConfig?: unknown }).pendingConfig; // of a conversion that was cut off
 }
 
 /** A pause or isolation set while a deploy ran: the agent's state is `DEPLOYING` from the start, so anything else was set since. */
-const stoppedDuring = (agent: AgentRecord): boolean => agent.state === 'PAUSED' || agent.state === 'ISOLATED';
+export const stoppedDuring = (agent: AgentRecord): boolean => agent.state === 'PAUSED' || agent.state === 'ISOLATED';
 
 function row(state: FactoryState, agentId: string, action: string, actor: string, commit?: string, requestId?: string): void {
   state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action, actor, ...(commit ? { commit } : {}), ...(requestId ? { requestId } : {}) });
@@ -203,6 +205,8 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     return 'refused';
   }
   const imageUri = outcome.imageUri;
+  /** Registers the image the agent ran before again; set while the compute may name the new one. */
+  let registerPrevious: (() => Promise<void>) | undefined;
   try {
     // Still deploying: a save from here on must not lose the pause it started from (`held`).
     const held = agent.admission?.held;
@@ -213,8 +217,6 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     console.log(`[control-plane] Registering compute for ${agentId} with ${imageUri}...`);
     // SK4: the Landlord names where the skills manifest is; what the cartridge does with it is the cartridge's.
     const launchEnv = skills.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
-    await dp.registerCompute(agentId, imageUri, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, launchEnv, { workspace: Boolean(workspace) });
-
     keepLastGood(agent);
     const prevArtifact = agent.artifact;
     const prevDeployedCommit = agent.deployedCommit;
@@ -225,6 +227,17 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     const prevLaunchEnv = agent.deployedSkills?.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
 
     const prevWorkspace = agent.deployedWorkspace;
+    registerPrevious = async () => {
+      if (!prevDeployedCommit || !prevArtifact) return;
+      try {
+        await dp.registerCompute(agentId, prevArtifact, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, prevLaunchEnv, { workspace: Boolean(prevWorkspace) });
+        delete agent.computeUncertain;
+      } catch (rbErr) {
+        console.error(`[control-plane] Rollback registerCompute failed for ${agentId}:`, rbErr);
+      }
+    };
+    agent.computeUncertain = true;
+    await dp.registerCompute(agentId, imageUri, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, launchEnv, { workspace: Boolean(workspace) });
     agent.artifact = imageUri;
     if (workspace) agent.deployedWorkspace = workspace;
     else delete agent.deployedWorkspace;
@@ -237,11 +250,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     if (!smokeRes.ok) {
       console.error(`[control-plane] Activation smoke failed for ${agentId}@${commit}: ${smokeRes.error}`);
       if (prevDeployedCommit && prevArtifact) {
-        try {
-          await dp.registerCompute(agentId, prevArtifact, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, prevLaunchEnv, { workspace: Boolean(prevWorkspace) });
-        } catch (rbErr) {
-          console.error(`[control-plane] Rollback registerCompute failed for ${agentId}:`, rbErr);
-        }
+        await registerPrevious();
         agent.artifact = prevArtifact;
         agent.deployedCommit = prevDeployedCommit;
         agent.deployedSkills = prevDeployedSkills;
@@ -260,6 +269,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
         delete agent.deployedSkills;
         delete agent.deployedRuntime;
         delete agent.deployedWorkspace;
+        delete agent.computeUncertain;
       }
       if (!stoppedDuring(agent)) {
         if (!job.isApply) agent.state = 'ERROR';
@@ -289,6 +299,8 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
         image: sharedRuntime.image,
       };
     }
+    registerPrevious = undefined;
+    delete agent.computeUncertain;
     agent.provider = 'cloud';
     // SK6: an agent paused because it ran a skill is resumed once the image no longer has it.
     const resumed = agent.pausedForSkill !== undefined && !agent.deployedSkills.some((s) => s.id === agent.pausedForSkill);
@@ -305,6 +317,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     return 'deployed';
   } catch (err) {
     console.error(`[control-plane] Deploy failed for ${agentId}:`, err);
+    await registerPrevious?.();
     restoreLastGood(agent);
     // An apply that fails after a good build leaves the agent as it was: its image and compute are still in place.
     // The deploy route keeps `ERROR`.
@@ -396,11 +409,11 @@ export function applyConfig(
         (agent.deployedRuntime.repo === state.sharedRuntime!.repo &&
           agent.deployedRuntime.commit === state.sharedRuntime!.commit &&
           agent.deployedRuntime.image === state.sharedRuntime!.image));
-    if (sameSkills(agent.deployedSkills ?? [], built.skills) && runtimeMatches && agent.deployedWorkspace === workspaceImageFor(state, agentId)) {
+    if (!agent.computeUncertain && sameSkills(agent.deployedSkills ?? [], built.skills) && runtimeMatches && agent.deployedWorkspace === workspaceImageFor(state, agentId)) {
       return { status: 'unchanged', reason: 'image_matches' };
     }
   } else {
-    if (sameSkills(agent.deployedSkills ?? [], built.skills)) {
+    if (!agent.computeUncertain && sameSkills(agent.deployedSkills ?? [], built.skills)) {
       return { status: 'unchanged', reason: 'image_matches' };
     }
   }
@@ -472,6 +485,8 @@ export function recoverInterruptedDeploys(state: FactoryState, opts: { reapply?:
     if ((agent.state !== 'DEPLOYING' && !agent.lastGood) || isDeploying(state, agent.id)) continue;
     if (agent.state === 'RETIRED_PENDING_PURGE' || agent.state === 'PURGED') continue;
     restoreLastGood(agent);
+    // What the compute names is not known: the apply below registers it again even when the record matches.
+    if (agent.deployedCommit) agent.computeUncertain = true;
     const commit = agent.admission?.commit;
     if (!stoppedDuring(agent)) agent.state = agent.deployedCommit ? agent.admission?.held ?? 'SLEEPING' : 'ERROR';
     agent.admission = interruptedAdmission(commit ?? agent.deployedCommit ?? 'unknown');

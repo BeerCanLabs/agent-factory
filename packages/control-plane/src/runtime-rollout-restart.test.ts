@@ -50,7 +50,8 @@ async function start(dir: string, ends?: (id: string) => Promise<boolean>, atOnc
     deployProvider: {
       rolloutsAtOnce: atOnce,
       provisionIdentity: async () => ({ identity: 'i' }),
-      registerCompute: async (id: string) => {
+      registerCompute: async (id: string, image: string) => {
+        if (image !== state.sharedRuntime?.image) return; // the image from before, put back after a failure
         deploys.push(id);
         running.most = Math.max(running.most, ++running.now);
         if (!ends) await new Promise(() => {});
@@ -166,6 +167,30 @@ describe('RT1 a runtime rollout and a restart (GAP-574)', () => {
       assert.equal(images.at(-1), OLD.image);
     }));
   }
+
+  it('an interrupted deploy is always registered again, also when the record already matches the pin', inDir(async (dir) => {
+    await fleet(dir, [deployed('ada'), deployed('bob')]);
+    const one = await start(dir, async (id) => (id === 'bob' ? new Promise<boolean>(() => {}) : true));
+    let smoking = 0;
+    one.state.smokeHandler = () => (smoking++, new Promise(() => {}));
+    void one.restart();
+    await until(() => smoking === 1 && one.deploys.length === 2);
+    // ada is saved in its smoke check; bob's file is the one from before its compute was registered.
+    registryOf(one.state).save(one.state.agents.get('ada')!);
+    assert.equal(loadDynamicRegistry(one.state.registryDir!).find((a) => a.id === 'bob')!.lastGood, undefined);
+    // Meanwhile an admin sets the old runtime again, which is what both records name.
+    saveSharedRuntime(one.state.registryDir, OLD);
+    saveRuntimeRollout(one.state.registryDir, { ...OLD, actor: 'token:admin', startedAt: 't', remaining: ['ada', 'bob'], retry: [], total: 2, done: false });
+    const two = await start(dir, quick);
+    const registered = new Map<string, string>();
+    two.state.deployProvider!.registerCompute = async (id, image) => void registered.set(id, image);
+    await two.restart();
+    assert.deepEqual(Object.fromEntries(registered), { ada: OLD.image, bob: OLD.image });
+    for (const a of two.state.agents.values()) assert.deepEqual([a.state, a.deployedRuntime, a.computeUncertain], ['SLEEPING', OLD, undefined], a.id);
+    const three = await start(dir, quick);
+    await three.restart();
+    assert.deepEqual(three.deploys, [], 'once');
+  }));
 
   it('goes on without an agent whose deploy never ends, and the next start deploys it', inDir(async (dir) => {
     await fleet(dir, [record('new'), deployed('ada')]);

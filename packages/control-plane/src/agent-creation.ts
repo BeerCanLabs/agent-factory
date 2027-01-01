@@ -67,7 +67,7 @@ import {
   type FactoryState,
 } from './app.js';
 import { clearCartridgeReleaseMetadata } from './updates.js';
-import { applyConfig, applyQueued, buildSkillsFor, deployEnded, isDeploying, keepLastGood, restoreLastGood, runDeploy, type QueuedResult } from './apply.js';
+import { applyConfig, applyQueued, buildSkillsFor, deployEnded, isDeploying, keepLastGood, restoreLastGood, runDeploy, stoppedDuring, type QueuedResult } from './apply.js';
 import { changeReason, configOf, ledgerVersion, ownersOf, parseOwners, recordConfig, removeConfig } from './config-store.js';
 import { ownerContactsFor, principalAliasesFor } from './owner-contacts.js';
 import { allowedSubagents } from './subagents.js';
@@ -1076,8 +1076,20 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
   const prevLaunchEnv = prevDeployedSkills?.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
   agent.state = 'DEPLOYING';
   registryOf(state).save(agent);
+  /** Registers the image the agent ran before again; set while the compute may name the new one. */
+  let registerPrevious: (() => Promise<void>) | undefined;
   try {
     const { identity, executionIdentity } = await dp.provisionIdentity(agent.id, [], { memoryPrefix: ownMindPrefix(state.agents.values(), agent) });
+    registerPrevious = async () => {
+      if (!prevDeployedCommit || !prevArtifact) return;
+      try {
+        await dp.registerCompute(agent.id, prevArtifact, [], identity, executionIdentity, agent.memoryPrefix ?? agent.id, prevLaunchEnv);
+        delete agent.computeUncertain;
+      } catch (rbErr) {
+        console.error(`[control-plane] Rollback registerCompute failed for ${agent.id}:`, rbErr);
+      }
+    };
+    agent.computeUncertain = true;
     await dp.registerCompute(agent.id, pin.image, [], identity, executionIdentity, agent.memoryPrefix ?? agent.id);
     keepLastGood(agent);
     agent.artifact = pin.image;
@@ -1090,32 +1102,31 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
     if (!smokeRes.ok) {
       console.error(`[control-plane] Activation smoke failed for configured ${agent.id}@${pin.commit}: ${smokeRes.error}`);
       if (prevDeployedCommit && prevArtifact) {
-        try {
-          await dp.registerCompute(agent.id, prevArtifact, [], identity, executionIdentity, agent.memoryPrefix ?? agent.id, prevLaunchEnv);
-        } catch (rbErr) {
-          console.error(`[control-plane] Rollback registerCompute failed for ${agent.id}:`, rbErr);
-        }
+        await registerPrevious();
         agent.artifact = prevArtifact;
         agent.deployedCommit = prevDeployedCommit;
         agent.deployedSkills = prevDeployedSkills;
         agent.deployedRuntime = prevDeployedRuntime;
         agent.repo = prevRepo;
         agent.commit = prevCommit;
-        agent.state = previous;
+        if (!stoppedDuring(agent)) agent.state = previous;
       } else {
         agent.artifact = '';
         delete agent.deployedCommit;
         delete agent.deployedSkills;
         delete agent.deployedRuntime;
-        agent.state = 'ERROR';
+        delete agent.computeUncertain;
+        if (!stoppedDuring(agent)) agent.state = 'ERROR';
       }
       delete agent.lastGood;
       registryOf(state).save(agent);
       return json(res, 502, { error: 'smoke_failed', message: smokeRes.error });
     }
 
+    registerPrevious = undefined;
+    delete agent.computeUncertain;
     delete agent.lastGood;
-    agent.state = 'SLEEPING';
+    if (!stoppedDuring(agent)) agent.state = 'SLEEPING'; // a pause or isolation set meanwhile stays
     agent.repo = pin.repo;
     agent.commit = pin.commit;
     agent.deployedCommit = pin.commit;
@@ -1125,8 +1136,9 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'AGENT_DEPLOYED', actor, commit: pin.commit });
     json(res, 200, { ...agent, smoke: smokeRes });
   } catch (err) {
+    await registerPrevious?.();
     restoreLastGood(agent);
-    agent.state = previous;
+    if (!stoppedDuring(agent)) agent.state = previous;
     registryOf(state).save(agent);
     console.error(`[control-plane] deploy of ${agent.id} failed: ${err instanceof Error ? err.message : String(err)}`);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'AGENT_DEPLOY_FAILED', actor, commit: pin.commit });
@@ -1154,7 +1166,8 @@ function runtimeAgents(state: FactoryState) {
         deployedRuntime &&
         deployedRuntime.repo === state.sharedRuntime.repo &&
         deployedRuntime.commit === state.sharedRuntime.commit &&
-        deployedRuntime.image === state.sharedRuntime.image
+        deployedRuntime.image === state.sharedRuntime.image &&
+        !a.computeUncertain
       );
       agents.push({ id: a.id, name: a.name, state: a.state, deployedRuntime, upToDate });
     }
@@ -1236,7 +1249,7 @@ async function rollOutTo(state: FactoryState, rollout: RuntimeRollout, agentId: 
     await recordConfig(state, now.id, { actor, reason: 'runtime-upgrade' });
   }
   // `deployedCommit` changes only when a deploy succeeds; the rest may have been saved while its smoke check ran.
-  if (applied) return now.deployedCommit === rollout.commit && now.deployedRuntime?.commit === rollout.commit && now.deployedRuntime.image === rollout.image ? 'done' : 'failed';
+  if (applied) return now.deployedCommit === rollout.commit && now.deployedRuntime?.commit === rollout.commit && now.deployedRuntime.image === rollout.image && !now.computeUncertain ? 'done' : 'failed';
   return result === 'failed' || result === 'refused' ? 'failed' : 'done';
 }
 
@@ -1644,7 +1657,11 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
   const prevAdmission = agent.admission ? structuredClone(agent.admission) : undefined;
   const policyChanges = new PolicyChanges(state);
 
+  // A pause or isolation set while this runs stays.
+  const stoppedMeanwhile = () => stoppedDuring(agent) && agent.state !== prevState;
+
   const restoreAgent = () => {
+    delete agent.lastGood;
     delete (agent as any).pendingConfig;
     if (prevCreatedFrom === undefined) delete agent.createdFrom; else agent.createdFrom = prevCreatedFrom;
     agent.repo = prevRepo;
@@ -1655,7 +1672,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     if (prevDeployedSkills === undefined) delete agent.deployedSkills; else agent.deployedSkills = prevDeployedSkills;
     if (prevDeployedRuntime === undefined) delete agent.deployedRuntime; else agent.deployedRuntime = prevDeployedRuntime;
     agent.artifact = prevArtifact;
-    agent.state = prevState;
+    if (!stoppedMeanwhile()) agent.state = prevState;
     if (prevRoles === undefined) delete agent.roles; else agent.roles = prevRoles;
     if (prevSkillIds === undefined) delete agent.skillIds; else agent.skillIds = prevSkillIds;
     if (prevSkillRoutes === undefined) delete agent.skillRoutes; else agent.skillRoutes = prevSkillRoutes;
@@ -1679,6 +1696,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
   }
 
   try {
+    keepLastGood(agent);
     agent.createdFrom = 'configuration';
     agent.repo = pin.repo;
     agent.commit = pin.commit;
@@ -1693,6 +1711,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
 
     if (validatedSkills.length === 0) {
       const { identity, executionIdentity } = await dp.provisionIdentity(agent.id, agent.requires, { memoryPrefix: ownMindPrefix(state.agents.values(), agent) });
+      agent.computeUncertain = true;
       await dp.registerCompute(agent.id, pin.image, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agent.id);
       agent.artifact = pin.image;
       agent.deployedCommit = pin.commit;
@@ -1712,6 +1731,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
               agent.memoryPrefix ?? agent.id,
               prevDeployedSkills?.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined,
             );
+            delete agent.computeUncertain;
           } catch (rbErr) {
             console.error(`[control-plane] Rollback registerCompute failed for ${agent.id}:`, rbErr);
           }
@@ -1801,7 +1821,9 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     // A converted agent runs the pinned runtime. Leftover cartridge release fields (installed version,
     // offered release, notes) are not its source of versions and must not keep pointing at the old repo.
     clearCartridgeReleaseMetadata(agent);
-    agent.state = 'SLEEPING';
+    delete agent.computeUncertain;
+    delete agent.lastGood;
+    if (!stoppedMeanwhile()) agent.state = 'SLEEPING';
     registryOf(state).save(agent);
 
     ledgerVersion(state, stored, principal.actor);
@@ -1832,6 +1854,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     return true;
   } catch (err: any) {
     if (prevArtifact) {
+      agent.computeUncertain = true;
       try {
         const { identity, executionIdentity } = await dp.provisionIdentity(agent.id, agent.requires, { memoryPrefix: ownMindPrefix(state.agents.values(), agent) });
         await dp.registerCompute(
@@ -1843,6 +1866,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
           agent.memoryPrefix ?? agent.id,
           prevDeployedSkills?.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined,
         );
+        delete agent.computeUncertain;
       } catch (rbErr) {
         console.error(`[control-plane] Rollback registerCompute failed for ${agent.id}:`, rbErr);
       }
