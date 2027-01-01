@@ -146,6 +146,11 @@ describe('Converse response mapping', () => {
     assert.deepEqual([odd.finishReason, odd.stopReason], ['error', 'error']);
     assert.equal((await openai({ choices: [{ message: { content: '' }, finish_reason: 'stop' }] })).stopReason, undefined);
     assert.equal((await anthropic({ content: [], stop_reason: 'end_turn' })).stopReason, undefined);
+    for (const word of ['end_turn', 'eos', 'EOS_TOKEN']) {
+      const r = await openai({ choices: [{ message: { content: '' }, finish_reason: word }] });
+      assert.deepEqual([r.finishReason, r.stopReason], ['stop', undefined]);
+    }
+    assert.equal((await openai({ choices: [{ message: { content: '' }, finish_reason: 'content_filter: PROHIBITED_CONTENT' }] })).finishReason, 'content_filter');
   });
 
   it('reports no usage unless both counts are numbers, and survives a malformed body', () => {

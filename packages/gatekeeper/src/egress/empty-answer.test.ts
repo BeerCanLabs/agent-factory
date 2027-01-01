@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type net from 'node:net';
 import { RunTokens } from '@beercanlabs/factory-auth';
-import { vertexGemini } from '@beercanlabs/factory-executive';
+import { fromConverse, ModelUpstreamError, openAiCompatible, vertexGemini, type ChatResult } from '@beercanlabs/factory-executive';
 import { createGatekeeperEgress, type ControlClient, type RunContext } from './gatekeeper-egress.js';
 
 const tokens = new RunTokens('empty-answer-test-run-token-key-01234567');
@@ -30,6 +30,8 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
   let asked: string[] = [];
   let switched = 0;
   let pause = 1;
+  /** Stands in for the adapter of a model when set. */
+  let instead: Record<string, Array<() => ChatResult | Promise<ChatResult>>> = {};
   let ctx: RunContext;
   let token = '';
   let gk: http.Server;
@@ -56,12 +58,22 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
       const chunks = Array.isArray(next) ? next : [next];
       return new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
     }) as typeof fetch;
+    const gemini = vertexGemini({ project: 'p', accessToken: async () => 't', fetch: fakeFetch });
     const price = { inputPerMTok: 1, outputPerMTok: 10, longPrompt: { overInputTokens: 2500, inputPerMTok: 100, outputPerMTok: 100 } };
     gk = createGatekeeperEgress({
       routes: [{ id: 'models', kind: 'models' }, { id: 'svc', kind: 'http', upstream: `http://127.0.0.1:${upstream}` }],
       prices: {}, defaultModel: 'm1',
       modelCatalog: { m1: { provider: 'vertex-gemini', id: 'v1', price }, m2: { provider: 'vertex-gemini', id: 'v2', price } },
-      modelAdapters: { 'vertex-gemini': vertexGemini({ project: 'p', accessToken: async () => 't', fetch: fakeFetch }) },
+      modelAdapters: {
+        'vertex-gemini': {
+          async complete(entry, req, call) {
+            const own = instead[entry.id];
+            if (!own?.length) return gemini.complete(entry, req, call);
+            asked.push(entry.id);
+            return (own.length > 1 ? own.shift()! : own[0])();
+          },
+        },
+      },
       runTokens: tokens, control, providers: [], contextTtlMs: 0, modelDeadlineMs: 1000, busyRetryWaitMs: () => pause,
     });
     port = await listen(gk);
@@ -74,6 +86,7 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
   beforeEach(async () => {
     rows.length = 0;
     answers = {};
+    instead = {};
     asked = [];
     switched = 0;
     pause = 1;
@@ -235,5 +248,93 @@ describe('M2 E5 an empty model answer is not a success (GAP-576)', { concurrency
     const talk = await chat();
     for (const r of [job, talk]) assert.deepEqual([r.status, r.json.choices[0].finish_reason], [200, 'content_filter']);
     assert.equal(asked.length, 2);
+  });
+
+  const broken = () => { throw new ModelUpstreamError(500, 'upstream_error', 'x', 500); };
+  const late = () => { throw new ModelUpstreamError(504, 'upstream_timeout', 'x', undefined, { mayBeBilled: true }); };
+  const mute = (finishReason: string, stopReason?: string): ChatResult => ({ content: '', finishReason, ...(stopReason ? { stopReason } : {}), usage: { input: 1000, output: 0 } });
+  const openai = (body: unknown, status = 200) => () =>
+    openAiCompatible({ apiKey: async () => 'k', fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch }).complete({ provider: 'p', id: 'm', region: 'r' }, { messages: [{ role: 'user', content: 'x' }] });
+
+  for (const [name, answer] of [
+    ['a prompt Gemini blocked', () => answers.v1 = [BLOCKED]],
+    ['a blocked prompt that also has a candidate', () => answers.v1 = [{ ...BLOCKED, ...ended('OTHER') }]],
+    ['Model Armor', () => answers.v1 = [ended('MODEL_ARMOR')]],
+    ['a Gemini safety stop', () => answers.v1 = [ended('SAFETY')]],
+    ['a Bedrock guardrail', () => instead.v1 = [() => fromConverse({ output: { message: { content: [] } }, stopReason: 'guardrail_intervened', usage: { inputTokens: 1, outputTokens: 0 } })]],
+    ['an OpenAI-format filter', () => instead.v1 = [openai({ choices: [{ message: { content: null }, finish_reason: 'content_filter' }] })]],
+    ['an OpenAI-format filter in other words', () => instead.v1 = [openai({ choices: [{ message: { content: null }, finish_reason: 'SAFETY' }] })]],
+    ['a block with thinking', () => instead.v1 = [() => ({ ...mute('content_filter'), reasoning: 'hm' })]],
+    ['a block after a broken answer', () => answers.v1 = [MALFORMED, BLOCKED]],
+  ] as const) {
+    it(`${name} is never sent to the secondary model`, async () => {
+      withSecondary();
+      answer();
+      const job = await chat();
+      assert.deepEqual([job.status, job.json.error], [502, 'empty_model_answer']);
+      assert.match(job.json.message, /safety filter/);
+      answer();
+      ctx.run.work = 'conversation';
+      const talk = await chat();
+      assert.deepEqual([talk.status, talk.json.model, talk.json.choices[0].finish_reason, talk.json.choices[0].message.content], [200, 'm1', 'content_filter', '']);
+      assert.deepEqual([asked.includes('v2'), switched], [false, 0]);
+      assert.equal(asked.length, name.includes('after') ? 4 : 2);
+    });
+  }
+
+  it('a request the provider refuses with a filter code goes to no other model, in a job or a conversation', async () => {
+    withSecondary();
+    instead.v1 = [openai({ error: { code: 'content_filter', message: 'blocked' } }, 400)];
+    for (const work of ['other', 'conversation'] as const) {
+      ctx.run.work = work;
+      assert.equal((await chat()).status, 502);
+    }
+    assert.deepEqual([asked, switched], [['v1', 'v1'], 0]);
+  });
+
+  it('a job that ended in silence stays ended when the call that should confirm it fails', async () => {
+    for (const fail of [broken, late, () => mute('content_filter')]) {
+      withSecondary();
+      asked = [];
+      instead.v1 = [() => mute('stop'), fail];
+      const r = await chat();
+      assert.deepEqual([r.status, r.json.model, r.json.choices[0].finish_reason, asked], [200, 'm1', 'stop', ['v1', 'v1']]);
+    }
+    assert.equal(switched, 0);
+  });
+
+  it('a job that ended in silence stays ended when the budget has no room to confirm it', async () => {
+    ctx.policy.budgetUsd = { perRun: 0.09 };
+    answers.v1 = [ended('STOP', { promptTokenCount: 1000, thoughtsTokenCount: 8192, totalTokenCount: 9192 })];
+    assert.equal((await chat()).status, 200);
+    assert.deepEqual([asked.length, llm().length, llm()[0].outputTokens], [1, 1, 8192]);
+  });
+
+  it('a broken answer followed by a failure still changes the model for this call only', async () => {
+    for (const fail of [broken, late]) {
+      withSecondary();
+      asked = [];
+      rows.length = 0;
+      instead.v1 = [() => mute('stop', 'malformed_function_call'), fail];
+      const r = await chat();
+      assert.deepEqual([r.status, r.json.model, asked, switched], [200, 'm2', ['v1', 'v1', 'v2'], 0]);
+      assert.equal(llm().find((x) => x.model === 'm1' && x.requestId === rows.find((y) => y.action === 'MODEL_UPSTREAM_ERROR')?.requestId)?.finishReason, 'malformed_function_call');
+      assert.equal(rows.find((x) => x.action === 'MODEL_UPSTREAM_ERROR')?.finishReason, 'malformed_function_call');
+    }
+  });
+
+  it('an ordinary failure still changes the chosen model', async () => {
+    withSecondary();
+    instead.v1 = [broken];
+    assert.equal((await chat()).json.model, 'm2');
+    assert.equal(switched, 1);
+  });
+
+  it('the tokens of empty answers do not keep the next model from answering, and count for the next call', async () => {
+    withSecondary();
+    ctx.policy.tokensPerMinute = 2500;
+    answers = { v1: [MALFORMED], v2: [CALL] };
+    assert.deepEqual([(await chat()).status, asked.at(-1)], [200, 'v2']);
+    assert.equal((await chat()).status, 429);
   });
 });

@@ -12,7 +12,8 @@ import { SubscriptionLimitError, SubscriptionNeedsReconsentError } from './respo
 export type Completion =
   | { ok: true; request: ChatRequest; result: ChatResult }
   | { ok: false; kind: 'refused'; status: number; code: string; detail?: Record<string, unknown> }
-  | { ok: false; kind: 'upstream'; error: ModelUpstreamError };
+  /** `emptyStop`: why an earlier try of this call was empty, when a later one failed in another way. */
+  | { ok: false; kind: 'upstream'; error: ModelUpstreamError; emptyStop?: string };
 
 /** The catalog entry for `name`, or undefined. Inherited object properties are never treated as models. */
 export function findModel(catalog: Record<string, CatalogEntry>, name: string): CatalogEntry | undefined {
@@ -51,6 +52,7 @@ export const EMPTY_RETRIES = 2;
 /** Why an answer with no text and no tool call ended, or undefined when it holds something or only thinking to repair. */
 function emptyStop(r: ChatResult): string | undefined {
   if (r.content.trim() || r.toolCalls?.length) return undefined;
+  if (r.finishReason === 'content_filter') return r.stopReason ?? r.finishReason;
   if (r.reasoning && !r.stopReason && (r.finishReason === 'stop' || r.finishReason === 'length')) return undefined;
   return r.stopReason ?? r.finishReason;
 }
@@ -147,10 +149,13 @@ export async function complete(args: {
    */
   const answered = async (): Promise<Completion> => {
     let used: ChatResult['usage'] = null;
-    let failed = false;
+    let failed: string | undefined;
+    /** A plain stop that is being asked about once more: it stands when that brings nothing better. */
+    let silent: Completion | undefined;
     for (let tries = 0; ; tries++) {
       const got = await call(req);
-      if (!got.ok || !args.empty) return got;
+      if (!args.empty) return got;
+      if (!got.ok) return silent ?? (failed && got.kind === 'upstream' ? { ...got, emptyStop: failed } : got);
       used = addUsage(used, got.result.usage);
       const stop = emptyStop(got.result);
       const whole: Completion = { ...got, result: { ...got.result, usage: used } };
@@ -161,18 +166,23 @@ export async function complete(args: {
       const ended = stop === 'stop' && !(unattended && failed);
       const again = blocked ? 0 : ended ? (unattended && !endsInSilence ? 1 : 0) : got.result.finishReason === 'length' ? 1 : EMPTY_RETRIES;
       if (tries < again && !args.signal?.aborted) {
-        if (!ended) failed = true;
+        if (ended) silent = whole;
+        else [failed, silent] = [stop, undefined];
         onRetry?.(stop);
         await wait(waitMs?.() ?? 500 + Math.random() * 1000, args.signal);
         if (!args.signal?.aborted) continue;
       }
+      if (blocked && silent) return silent;
       if (ended || (blocked && (!unattended || canDropHistory))) return whole;
-      return { ok: false, kind: 'upstream', error: new ModelUpstreamError(502, 'empty_model_answer', `the model gave neither text nor a tool call (${stop})`, undefined, { stopReason: stop }) };
+      const why = blocked ? `the provider's safety filter blocked this call (${stop}); it is not sent to another model` : `the model gave neither text nor a tool call (${stop})`;
+      return { ok: false, kind: 'upstream', error: new ModelUpstreamError(502, 'empty_model_answer', why, undefined, { stopReason: stop, ...(blocked ? { blocked } : {}) }) };
     }
   };
 
   let done = await answered();
   if (!done.ok) return done;
+  // What a filter blocked is not asked for again in other words.
+  if (done.result.finishReason === 'content_filter') return done;
 
   if (done.result.finishReason === 'length' && done.result.content) {
     const more = await call({

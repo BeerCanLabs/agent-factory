@@ -2620,7 +2620,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
         if (callerLeft(res)) return deny(res, ctx, route, 499, 'caller_left');
-        if (i > 0 && throttled(ctx)) {
+        // The tokens of empty answers count for the calls after this one: they do not keep the next model from answering it.
+        const admitted = failures.some((f) => f.empty);
+        if (i > 0 && !admitted && throttled(ctx)) {
           return deny(res, ctx, route, 429, 'throttled');
         }
 
@@ -2702,7 +2704,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
-        if (throttled(ctx)) {
+        if (!admitted && throttled(ctx)) {
           return deny(res, ctx, route, 429, 'throttled');
         }
 
@@ -2720,7 +2722,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const done = await complete({ stream, entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages), retryBusy: retryOnce(ctx, route, candidate, entry), empty: askAgainWhenEmpty(ctx, route, candidate, entry, work, upstreamBody.messages, requestId) });
         stop.done();
         const { usage, action, usd, any } = held.counted();
-        const finishReason = done.ok ? (done.result.stopReason ?? done.result.finishReason) : done.kind === 'upstream' ? done.error.detail.stopReason : undefined;
+        const finishReason = done.ok ? (done.result.stopReason ?? done.result.finishReason) : done.kind === 'upstream' ? (done.error.detail.stopReason ?? done.emptyStop) : undefined;
         // E5: one row for all that was asked of this model, also when its answers were empty and the call failed.
         if (done.ok || any) {
           recordUsage(ctx, route, {
@@ -2805,6 +2807,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             outcome,
             ...(finishReason ? { empty: true } : {}),
           });
+          // M2: what one provider's safety filter stopped is never tried at another model.
+          if (e.detail.blocked) {
+            markOutcome(res, outcome);
+            return send(res, e.status, failures.at(-1)!.body);
+          }
           continue;
         }
 
@@ -2833,6 +2840,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
               },
               reason: 'malformed_tool_syntax',
             });
+            if (result.finishReason === 'content_filter') return send(res, 422, failures.at(-1)!.body);
             continue;
           }
         }
@@ -3059,7 +3067,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         ...holds.pending(payerOf(ctx)),
         selectedModelIsZeroPrice: isZeroPrice(price),
       }).inGoodStanding;
-    if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && retryAffordable && !throttled(ctx)) {
+    if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && reply.finishReason !== 'content_filter' && retryAffordable && !throttled(ctx)) {
       // AP3.3: one more turn with the notice; metered, inside the budget and throttle, and held to AP1 like any answer.
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
       const held = heldCall(ctx, price, { route, res, model, entry, work });
