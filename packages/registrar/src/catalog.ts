@@ -159,6 +159,11 @@ export type AgentRecord = {
    */
   pausedForSkill?: string;
   /** Outcome of the last admission build of `commit`. */
+  /**
+   * While a deploy's smoke check runs: what the agent ran before, since the fields themselves name the new version already.
+   * Gone when the deploy has ended; a start that finds it puts it back.
+   */
+  lastGood?: Pick<AgentRecord, 'artifact' | 'deployedCommit' | 'deployedSkills' | 'deployedRuntime' | 'deployedWorkspace'>;
   /** `held` is the pause or isolation an apply started from, for a restart that cuts the apply off. */
   admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string; held?: 'PAUSED' | 'ISOLATED' };
   /** Last 10 image builds started for this agent's deploys, newest first (KPF F3, #604). */

@@ -346,7 +346,7 @@ export type FactoryState = {
   runtimeRollout?: RuntimeRollout;
   /** Set when this process stops or hands over: a rollout starts no more agents and leaves them to the next process. */
   stopping?: boolean;
-  /** How long a runtime rollout waits for a deploy it did not start; 30 minutes unless a test says otherwise. */
+  /** For tests: how long a runtime rollout waits for a deploy, or for the rollout it supersedes. */
   rolloutWaitMs?: number;
   /** CF6: refuse to register a new agent id from a repository; new agents are created from a configuration. Set in production. */
   newAgentsFromConfigurationOnly?: boolean;

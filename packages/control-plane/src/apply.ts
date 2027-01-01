@@ -73,6 +73,20 @@ export type DeployJob = {
 
 export type DeployResult = 'deployed' | 'refused' | 'failed';
 
+/** Called before the record names the new version: what the agent runs now, until the deploy has ended. */
+export function keepLastGood(agent: AgentRecord): void {
+  const { artifact, deployedCommit, deployedSkills, deployedRuntime, deployedWorkspace } = agent;
+  agent.lastGood = structuredClone({ artifact, deployedCommit, deployedSkills, deployedRuntime, deployedWorkspace });
+}
+
+/** Puts back what the agent ran before a deploy that did not succeed. */
+export function restoreLastGood(agent: AgentRecord): void {
+  if (!agent.lastGood) return;
+  for (const key of ['deployedCommit', 'deployedSkills', 'deployedRuntime', 'deployedWorkspace'] as const) delete agent[key];
+  Object.assign(agent, agent.lastGood);
+  delete agent.lastGood;
+}
+
 /** A pause or isolation set while a deploy ran: the agent's state is `DEPLOYING` from the start, so anything else was set since. */
 const stoppedDuring = (agent: AgentRecord): boolean => agent.state === 'PAUSED' || agent.state === 'ISOLATED';
 
@@ -159,6 +173,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
   const sharedRuntime = state.sharedRuntime;
   const ended = () => {
     delete agent.admission?.held;
+    delete agent.lastGood;
     registryOf(state).save(agent);
   };
   const withSkills = skills.length > 0 ? ` with ${skills.length} skill(s)` : '';
@@ -200,6 +215,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     const launchEnv = skills.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
     await dp.registerCompute(agentId, imageUri, agent.requires, identity, executionIdentity, agent.memoryPrefix ?? agentId, launchEnv, { workspace: Boolean(workspace) });
 
+    keepLastGood(agent);
     const prevArtifact = agent.artifact;
     const prevDeployedCommit = agent.deployedCommit;
     const prevDeployedSkills = agent.deployedSkills;
@@ -289,6 +305,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
     return 'deployed';
   } catch (err) {
     console.error(`[control-plane] Deploy failed for ${agentId}:`, err);
+    restoreLastGood(agent);
     // An apply that fails after a good build leaves the agent as it was: its image and compute are still in place.
     // The deploy route keeps `ERROR`.
     if (!stoppedDuring(agent)) {
@@ -445,16 +462,18 @@ export function triggerApply(state: FactoryState, agentId: string, actor: string
  * agent `DEPLOYING` with its admission `building`, which `applyConfig` treats as "a deploy is running" forever. At
  * startup, every such agent is recovered: its last good image is still recorded (`deployedCommit` changes only when a
  * deploy succeeds), so it goes back to `SLEEPING`, or to the pause or isolation it had (a never-deployed agent to `ERROR`), the interrupted admission is
- * recorded as refused, a ledger row says so, and its configuration is applied again so it converges on the current
+ * recorded as refused, what it ran before the deploy is put back when its smoke check had begun, a ledger row says so, and its configuration is applied again so it converges on the current
  * shared runtime. Returns the ids recovered.
  */
 export function recoverInterruptedDeploys(state: FactoryState, opts: { reapply?: boolean } = {}): string[] {
   const recovered: string[] = [];
   for (const agent of state.agents.values()) {
-    if (agent.state !== 'DEPLOYING' || isDeploying(state, agent.id)) continue;
+    // `lastGood` too: a person may have paused the agent while its smoke check ran.
+    if ((agent.state !== 'DEPLOYING' && !agent.lastGood) || isDeploying(state, agent.id)) continue;
+    if (agent.state === 'RETIRED_PENDING_PURGE' || agent.state === 'PURGED') continue;
+    restoreLastGood(agent);
     const commit = agent.admission?.commit;
-    const held = agent.admission?.held;
-    agent.state = agent.deployedCommit ? held ?? 'SLEEPING' : 'ERROR';
+    if (!stoppedDuring(agent)) agent.state = agent.deployedCommit ? agent.admission?.held ?? 'SLEEPING' : 'ERROR';
     agent.admission = interruptedAdmission(commit ?? agent.deployedCommit ?? 'unknown');
     registryOf(state).save(agent);
     row(state, agent.id, 'AGENT_DEPLOY_INTERRUPTED', 'system:control-plane', commit);

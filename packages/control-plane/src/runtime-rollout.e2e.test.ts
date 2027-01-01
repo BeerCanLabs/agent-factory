@@ -21,7 +21,7 @@ import { IdentityLinkStore } from './identity-links.js';
 import { loadSkills, recordSkillChecks } from './skills.js';
 import { loadSharedRuntime, saveSharedRuntime, type SharedRuntimePin } from './agent-creation.js';
 import { checkRegistry } from './config-store.js';
-import { applyConfig, runDeploy } from './apply.js';
+import { applyConfig, recoverInterruptedDeploys, runDeploy } from './apply.js';
 import { registryOf } from '@beercanlabs/factory-registrar';
 
 const ADMIN = 'admin-token-runtime-rollout';
@@ -810,6 +810,7 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       await until(() => state.runtimeRollout!.done);
       assert.deepEqual(ids.map((id) => state.agents.get(id)!.deployedCommit), [undefined, good.commit, good.commit]);
       assert.equal(hung, 1, 'no second deploy beside it');
+      assert.deepEqual(stored().remaining, ['hu-1'], 'left for the next start');
       assert.equal(state.agents.get('hu-1')!.state, 'DEPLOYING', 'a restart repeats it');
     } finally {
       state.deployProvider = provider;
@@ -817,7 +818,27 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
     }
   });
 
-  it('17. an agent whose first deploy runs keeps its turn until its queued apply has ended, and that has the one more try', async () => {
+  it('17. the deploy route keeps what the agent ran until its smoke check has passed, so a restart puts it back', async () => {
+    const agent = await neverDeployed('lg-1', 'PENDING_DEPLOY');
+    let end: (() => void) | undefined;
+    state.smokeHandler = async () => (await new Promise<void>((r) => (end = r)), { ok: true });
+    try {
+      const deploying = call('/api/v1/registry/agents/lg-1/deploy', 'POST', ADMIN, {});
+      await until(() => end !== undefined);
+      registryOf(state).save(agent);
+      const onDisk = JSON.parse(readFileSync(join(state.registryDir!, 'lg-1.json'), 'utf8'));
+      const after = { agents: new Map([['lg-1', onDisk]]), ledger: new MemoryLedger() } as unknown as FactoryState;
+      recoverInterruptedDeploys(after, { reapply: false });
+      assert.deepEqual([onDisk.state, onDisk.artifact, onDisk.deployedCommit, onDisk.deployedRuntime, onDisk.lastGood], ['ERROR', IMAGE_1, undefined, undefined, undefined]);
+      end!();
+      assert.equal((await deploying).status, 200);
+      assert.deepEqual([agent.deployedCommit, agent.lastGood], [currentPin().commit, undefined]);
+    } finally {
+      delete state.smokeHandler;
+    }
+  });
+
+  it('18. an agent whose first deploy runs keeps its turn until its queued apply has ended, and that has the one more try', async () => {
     const agent = await neverDeployed('pe-1', 'PENDING_DEPLOY');
     let end: (() => void) | undefined;
     const fails = [false, true, false];
