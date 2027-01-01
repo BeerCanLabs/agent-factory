@@ -594,6 +594,27 @@ describe('applying an agent’s configuration: a skills change rebuilds and rede
       assert.equal(configuredCommit('cut-off'), AGENT_SHA);
     });
 
+    for (const stopped of ['ISOLATED', 'PAUSED'] as const) {
+      it(`an agent that was ${stopped} when its deploy was cut off comes back ${stopped}, on what it ran`, async () => {
+        const id = `was-${stopped.toLowerCase()}`;
+        await deployedAgent(id, { state: stopped });
+        buildMs = 50;
+        let stored: string;
+        try {
+          assert.equal((await call(`/api/v1/registry/agents/${id}/deploy`, 'POST', ADMIN, { commit: FAILED })).status, 202);
+          stored = JSON.stringify(agent(id));
+          await settled(id);
+        } finally {
+          buildMs = 0;
+        }
+        assert.deepEqual([agent(id).state, agent(id).admission?.held], ['SLEEPING', undefined], 'a deploy that succeeds brings it online');
+        state.agents.set(id, JSON.parse(stored));
+        recoverInterruptedDeploys(state);
+        await settled(id);
+        assert.deepEqual([agent(id).state, agent(id).commit, agent(id).deployedCommit, agent(id).admission?.held], [stopped, AGENT_SHA, AGENT_SHA, undefined]);
+      });
+    }
+
     it('a first deploy that fails keeps the commit that was asked for', async () => {
       await deployedAgent('first', { deployedCommit: undefined, artifact: '' });
       refuse = new AdmissionRefusedError('tests_failed', 'tests failed');

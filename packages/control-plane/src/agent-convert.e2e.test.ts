@@ -677,6 +677,26 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     const early = await convertOperator();
     assert.deepEqual([early.status, early.body?.error], [409, 'skill_unavailable']);
     approve();
+
+    // A restart during the conversion of an isolated agent leaves it isolated.
+    repoOperatorAgent.state = 'ISOLATED';
+    let cutOff: AgentRecord | undefined;
+    const smokeBefore = state.smokeHandler;
+    state.smokeHandler = async () => {
+      cutOff = JSON.parse(readFileSync(join(state.registryDir!, 'repo-operator.json'), 'utf8'));
+      return { ok: false, error: 'simulated' };
+    };
+    try {
+      assert.equal((await convertOperator()).status, 502);
+    } finally {
+      state.smokeHandler = smokeBefore;
+    }
+    assert.equal(cutOff!.state, 'DEPLOYING');
+    recoverInterruptedDeploys({ agents: new Map([['repo-operator', cutOff!]]), ledger: new MemoryLedger() } as unknown as FactoryState, { reapply: false });
+    assert.deepEqual([cutOff!.state, cutOff!.commit, cutOff!.deployedCommit], ['ISOLATED', REPO_COMMIT, REPO_COMMIT]);
+    assert.equal(state.agents.get('repo-operator')!.state, 'ISOLATED');
+    repoOperatorAgent.state = 'SLEEPING';
+
     const operatorRes = await convertOperator();
     assert.equal(operatorRes.status, 200, JSON.stringify(operatorRes.body));
     assert.equal(operatorRes.body?.ok, true);

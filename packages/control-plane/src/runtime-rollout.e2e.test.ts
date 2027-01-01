@@ -832,7 +832,18 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       assert.deepEqual([onDisk.state, onDisk.artifact, onDisk.deployedCommit, onDisk.deployedRuntime, onDisk.lastGood], ['ERROR', IMAGE_1, undefined, undefined, undefined]);
       end!();
       assert.equal((await deploying).status, 200);
-      assert.deepEqual([agent.deployedCommit, agent.lastGood], [currentPin().commit, undefined]);
+      assert.deepEqual([agent.deployedCommit, agent.lastGood, agent.admission], [currentPin().commit, undefined, undefined]);
+
+      // Isolated by a person, then deployed by this route, and cut off.
+      agent.state = 'ISOLATED';
+      end = undefined;
+      const again = call('/api/v1/registry/agents/lg-1/deploy', 'POST', ADMIN, {});
+      await until(() => end !== undefined);
+      const isolated = JSON.parse(readFileSync(join(state.registryDir!, 'lg-1.json'), 'utf8'));
+      recoverInterruptedDeploys({ agents: new Map([['lg-1', isolated]]), ledger: new MemoryLedger() } as unknown as FactoryState, { reapply: false });
+      assert.equal(isolated.state, 'ISOLATED');
+      end!();
+      assert.equal((await again).status, 200);
     } finally {
       delete state.smokeHandler;
     }

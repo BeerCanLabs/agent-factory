@@ -1059,7 +1059,7 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
     const previousState = agent.state;
     const source = { repo: pin.repo, commit: pin.commit };
     agent.state = 'DEPLOYING';
-    agent.admission = beginAdmission(pin.commit);
+    agent.admission = beginAdmission(pin.commit, undefined, previousState);
     registryOf(state).save(agent);
     await recordConfig(state, agent.id, { actor, reason: changeReason(req, `deploy of runtime ${pin.commit} with ${built.skills.length} skill(s)`) });
     json(res, 202, agent);
@@ -1074,7 +1074,13 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
   const prevRepo = agent.repo;
   const prevCommit = agent.commit;
   const prevLaunchEnv = prevDeployedSkills?.length ? { [SKILLS_MANIFEST_ENV]: SKILLS_MANIFEST_PATH } : undefined;
+  const prevAdmission = agent.admission;
   agent.state = 'DEPLOYING';
+  agent.admission = beginAdmission(pin.commit, undefined, previous); // a restart finds the pause or isolation in it
+  const admissionEnded = () => {
+    if (prevAdmission) agent.admission = prevAdmission;
+    else delete agent.admission;
+  };
   registryOf(state).save(agent);
   /** Registers the image the agent ran before again; set while the compute may name the new one. */
   let registerPrevious: (() => Promise<void>) | undefined;
@@ -1120,6 +1126,7 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
         if (!stoppedDuring(agent)) agent.state = 'ERROR';
       }
       delete agent.lastGood;
+      admissionEnded();
       registryOf(state).save(agent);
       return json(res, 502, { error: 'smoke_failed', message: smokeRes.error });
     }
@@ -1127,6 +1134,7 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
     registerPrevious = undefined;
     delete agent.computeUncertain;
     delete agent.lastGood;
+    admissionEnded();
     if (!stoppedDuring(agent)) agent.state = 'SLEEPING'; // a pause or isolation set meanwhile stays
     agent.repo = pin.repo;
     agent.commit = pin.commit;
@@ -1139,6 +1147,7 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
   } catch (err) {
     await registerPrevious?.();
     restoreLastGood(agent);
+    admissionEnded();
     if (!stoppedDuring(agent)) agent.state = previous;
     registryOf(state).save(agent);
     console.error(`[control-plane] deploy of ${agent.id} failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -1768,7 +1777,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
       }
 
       agent.state = 'DEPLOYING';
-      agent.admission = beginAdmission(pin.commit);
+      agent.admission = beginAdmission(pin.commit, undefined, prevState);
       registryOf(state).save(agent);
 
       const deployRes = await runDeploy(state, {

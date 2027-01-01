@@ -8295,7 +8295,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     agent.repo = repo;
     agent.commit = commit;
     agent.state = 'DEPLOYING';
-    agent.admission = beginAdmission(commit);
+    agent.admission = beginAdmission(commit, undefined, previousState);
     registryOf(state).save(agent);
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, `deploy of ${commit}`) });
     json(res, 202, agent);
