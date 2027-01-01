@@ -368,6 +368,10 @@ describe('PolicyStore ephemeral policies (E1.4)', () => {
       store.setEphemeral('juror.helper.1', { routes: ['models'], models: ['m'] });
       assert.deepEqual(store.get('juror.helper.1'), { routes: ['models'], models: ['m'] });
       assert.deepEqual(readdirSync(dir), []);
+      // A change while the helper works (a model retired, for one) is not written either, and it still ends with the run.
+      store.set('juror.helper.1', { routes: ['models'] });
+      assert.deepEqual(store.get('juror.helper.1'), { routes: ['models'] });
+      assert.deepEqual(readdirSync(dir), []);
       store.forgetEphemeral('juror.helper.1');
       assert.equal(store.has('juror.helper.1'), false);
       store.set('kept', { routes: [] });

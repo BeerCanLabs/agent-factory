@@ -53,6 +53,21 @@ describe('agent registry store', () => {
     }
   });
 
+  it('E1.4 never writes the record of a helper run', () => {
+    const dir = tmp();
+    try {
+      const registry = new AgentRegistry(dir);
+      const helper = agent({ id: 'juror.helper.0123456789ab', ephemeral: { subagent: 'juror', parentRunId: 'r1' } });
+      registry.save(helper);
+      assert.deepEqual(readdirSync(dir), []);
+      writeFileSync(join(dir, `${helper.id}.json`), '{}');
+      registry.update(helper);
+      assert.equal(readFileSync(join(dir, `${helper.id}.json`), 'utf8'), '{}');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('update rewrites an existing record and never creates one', () => {
     const dir = tmp();
     try {

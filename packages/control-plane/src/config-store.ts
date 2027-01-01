@@ -168,11 +168,12 @@ export function parseOwners(value: unknown): { ok: true; owners: string[] } | { 
 /**
  * Write-through: record the agent's current configuration as a new version when it changed, and ledger it
  * (`CONFIG_VERSIONED`: agent, version, content hash; never the policy). Never fails the caller: the registry and
- * policy files remain authoritative for running agents, so a store failure is logged and ledgered, not raised.
+ * policy files remain authoritative for running agents, so a store failure is logged and ledgered, not raised. A helper
+ * run (`ephemeral`, E1.4) lives in memory only and is never versioned.
  */
 export async function recordConfig(state: FactoryState, agentId: string, change: { actor: string; reason: string }): Promise<ConfigRecord | undefined> {
   const store = state.configs;
-  if (!store || agentId.startsWith('__')) return undefined;
+  if (!store || agentId.startsWith('__') || state.agents.get(agentId)?.ephemeral) return undefined;
   try {
     const { record, created } = await store.put(configOf(state, agentId), { updatedBy: change.actor, reason: change.reason, replaces: [] });
     if (created) ledgerVersion(state, record, change.actor);

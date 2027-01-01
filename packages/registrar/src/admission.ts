@@ -46,8 +46,8 @@ export function pinSource(agent: Pick<AgentRecord, 'repo' | 'commit'>, request: 
 }
 
 /** The record of an admission that has started and not ended. */
-export function beginAdmission(commit: string, now: Date = new Date()): Admission {
-  return { commit, status: 'building', at: now.toISOString() };
+export function beginAdmission(commit: string, now: Date = new Date(), held?: 'PAUSED' | 'ISOLATED'): Admission {
+  return { commit, status: 'building', at: now.toISOString(), ...(held ? { held } : {}) };
 }
 
 /** #346: the record of an admission a control-plane restart cut off; the agent keeps the version it was running. */

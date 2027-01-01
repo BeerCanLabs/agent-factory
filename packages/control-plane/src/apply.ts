@@ -88,17 +88,21 @@ function row(state: FactoryState, agentId: string, action: string, actor: string
  * Agents with a deploy running. The agent's `state` says `DEPLOYING` too, but a pause or isolation set meanwhile replaces
  * it, and a second deploy must not start beside the first, so this is the record of whether one is running.
  */
-const deploying = new WeakMap<FactoryState, Set<string>>();
+const deploying = new WeakMap<FactoryState, Map<string, Promise<void>>>();
 export const isDeploying = (state: FactoryState, agentId: string): boolean => deploying.get(state)?.has(agentId) === true;
+/** Resolves when the deploy of this agent that runs now has ended; at once when there is none. */
+export const deployEnded = async (state: FactoryState, agentId: string): Promise<void> => deploying.get(state)?.get(agentId);
 
 export async function runDeploy(state: FactoryState, job: DeployJob): Promise<DeployResult> {
   let running = deploying.get(state);
-  if (!running) deploying.set(state, (running = new Set()));
-  running.add(job.agent.id);
+  if (!running) deploying.set(state, (running = new Map()));
+  let ended!: () => void;
+  running.set(job.agent.id, new Promise((resolve) => (ended = resolve)));
   try {
     return await deploy(state, job);
   } finally {
     running.delete(job.agent.id);
+    ended();
     // A skills change that arrived while this deploy ran (from either entry point) is applied now, so it is never dropped.
     const next = applyAgain.get(state)?.get(job.agent.id);
     if (next) {
@@ -278,7 +282,7 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
 }
 
 export type ApplyOutcome =
-  | { status: 'started'; done: Promise<void> }
+  | { status: 'started'; done: Promise<DeployResult> }
   | { status: 'pending' }
   | { status: 'unchanged' | 'skipped' | 'failed'; reason: string };
 
@@ -380,15 +384,19 @@ export function applyConfig(
 
   const previousState = agent.state;
   agent.state = 'DEPLOYING';
-  agent.admission = beginAdmission(pin.source.commit);
+  agent.admission = beginAdmission(pin.source.commit, undefined, previousState === 'PAUSED' || previousState === 'ISOLATED' ? previousState : undefined);
   registryOf(state).save(agent);
   row(state, agentId, 'AGENT_CONFIG_APPLY_STARTED', actor, pin.source.commit, requestId);
 
   const done = runDeploy(state, { agent, actor, source: pin.source, skills: built.skills, previousState, isApply: true })
     .then((result) => {
       row(state, agentId, result === 'deployed' ? 'AGENT_CONFIG_APPLIED' : 'AGENT_CONFIG_APPLY_FAILED', actor, pin.source.commit, requestId);
+      return result;
     })
-    .catch((err) => console.error(`[control-plane] apply of ${agentId} failed:`, err));
+    .catch((err): DeployResult => {
+      console.error(`[control-plane] apply of ${agentId} failed:`, err);
+      return 'failed';
+    });
   return { status: 'started', done };
 }
 
@@ -407,7 +415,7 @@ export function triggerApply(state: FactoryState, agentId: string, actor: string
  * #346: a deploy runs in this process's memory, so a control-plane restart mid-deploy kills it and leaves the persisted
  * agent `DEPLOYING` with its admission `building`, which `applyConfig` treats as "a deploy is running" forever. At
  * startup, every such agent is recovered: its last good image is still recorded (`deployedCommit` changes only when a
- * deploy succeeds), so it goes back to `SLEEPING` (a never-deployed agent to `ERROR`), the interrupted admission is
+ * deploy succeeds), so it goes back to `SLEEPING`, or to the pause or isolation it had (a never-deployed agent to `ERROR`), the interrupted admission is
  * recorded as refused, a ledger row says so, and its configuration is applied again so it converges on the current
  * shared runtime. Returns the ids recovered.
  */
@@ -416,7 +424,8 @@ export function recoverInterruptedDeploys(state: FactoryState, opts: { reapply?:
   for (const agent of state.agents.values()) {
     if (agent.state !== 'DEPLOYING' || isDeploying(state, agent.id)) continue;
     const commit = agent.admission?.commit;
-    agent.state = agent.deployedCommit ? 'SLEEPING' : 'ERROR';
+    const held = agent.admission?.status === 'building' ? agent.admission.held : undefined;
+    agent.state = agent.deployedCommit ? held ?? 'SLEEPING' : 'ERROR';
     agent.admission = interruptedAdmission(commit ?? agent.deployedCommit ?? 'unknown');
     registryOf(state).save(agent);
     row(state, agent.id, 'AGENT_DEPLOY_INTERRUPTED', 'system:control-plane', commit);

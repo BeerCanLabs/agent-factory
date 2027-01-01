@@ -534,9 +534,9 @@ export class PolicyStore {
     this.policies.delete(agentId);
   }
 
+  /** A helper run's policy stays in memory when it changes (a model retired while it works, for one). */
   set(agentId: string, policy: AgentPolicy): void {
-    this.files?.write(agentId, policy);
+    if (!this.ephemeralIds.has(agentId)) this.files?.write(agentId, policy);
     this.policies.set(agentId, policy);
-    this.ephemeralIds.delete(agentId);
   }
 }

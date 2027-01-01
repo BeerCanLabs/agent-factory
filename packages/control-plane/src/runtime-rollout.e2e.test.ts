@@ -687,4 +687,61 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       delete state.smokeHandler;
     }
   });
+
+  // #336: agents deployed on the current pin, and a provider that says how many may be rolled out at once.
+  const rollFleet = async (ids: string[], atOnce: number | undefined, smoke: (id: string, attempt: number) => Promise<boolean>) => {
+    for (const id of ids) await neverDeployed(id, 'SLEEPING');
+    const provider = state.deployProvider!;
+    if (atOnce !== undefined) state.deployProvider = { ...provider, rolloutsAtOnce: atOnce } as DeployProvider;
+    const attempts = new Map<string, number>();
+    const order: string[] = [];
+    let running = 0;
+    let most = 0;
+    state.smokeHandler = async ({ agent }) => {
+      const n = (attempts.get(agent.id) ?? 0) + 1;
+      attempts.set(agent.id, n);
+      order.push(agent.id);
+      most = Math.max(most, ++running);
+      try {
+        await new Promise((r) => setTimeout(r, 30));
+        return (await smoke(agent.id, running)) ? { ok: true } : { ok: false, error: 'simulated' };
+      } finally {
+        running--;
+      }
+    };
+    try {
+      const next = otherPin();
+      const put = await call('/api/v1/runtime', 'PUT', ADMIN, { wait: true, repo: 'https://github.com/BeerCanLabs/agent-factory', ...next, agents: ids });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+      return { attempts, order, most, next, results: put.body.results as Array<{ id: string; status: string }> };
+    } finally {
+      state.deployProvider = provider;
+      delete state.smokeHandler;
+    }
+  };
+
+  it('12. #336: never more agents at once than the provider allows, and one when it says nothing', async () => {
+    const six = await rollFleet(['fl-1', 'fl-2', 'fl-3', 'fl-4', 'fl-5', 'fl-6'], 4, async () => true);
+    assert.equal(six.most, 4);
+    assert.ok(six.results.every((r) => r.status === 'updated') && six.results.length === 6, JSON.stringify(six.results));
+    assert.equal((await rollFleet(['one-1', 'one-2', 'one-3'], undefined, async () => true)).most, 1);
+  });
+
+  it('13. #336: an agent whose deploy failed is tried once more at the end, alone; the rest go on', async () => {
+    const beside: number[] = [];
+    const seen = new Set<string>();
+    const out = await rollFleet(['re-1', 're-2', 're-3', 're-4', 're-5'], 2, async (id, running) => {
+      if (id === 're-5' || id === 're-4' || id === 're-3') return true;
+      if (seen.has(id)) beside.push(running);
+      const again = seen.has(id);
+      seen.add(id);
+      return again && id === 're-1';
+    });
+    assert.deepEqual(Object.fromEntries(out.attempts), { 're-1': 2, 're-2': 2, 're-3': 1, 're-4': 1, 're-5': 1 });
+    assert.deepEqual(out.order.slice(-2), ['re-1', 're-2'], 'after all the others');
+    assert.deepEqual(beside, [1, 1], 'alone');
+    assert.deepEqual(out.results.map((r) => [r.id, r.status]), [['re-1', 'updated'], ['re-2', 'smoke_failed'], ['re-3', 'updated'], ['re-4', 'updated'], ['re-5', 'updated']]);
+    const { rollout } = (await call('/api/v1/runtime', 'GET', VIEWER)).body;
+    assert.deepEqual([rollout.done, rollout.remaining, rollout.retry], [true, [], []]);
+  });
 });

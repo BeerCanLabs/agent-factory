@@ -528,7 +528,12 @@ Content-Type: application/json
   - Every candidate image must pass the **Activation Smoke Gate** (`TSK-281`) before compute is switched.
   - On smoke pass: updates `deployedRuntime` and activates the new task definition (`status: "updated"`).
   - On smoke failure: rolls back that specific agent to its previous working image, records `AGENT_SMOKE_FAILED` and `AGENT_DEPLOY_FAILED`, and leaves the agent running its prior runtime (`status: "smoke_failed"`).
-- **Synchronous Rollout Results:** `PUT /api/v1/runtime` awaits all candidate builds and smoke runs and returns `{ ok: true, runtime, pin, agents, results: [{ id, status: "updated" | "smoke_failed" }] }`.
+- **In the Background, a Few at Once (#336):** The call answers `202` at once and the rollout runs in the background. Google Cloud deploys 4 agents at a time, AWS 2 (more were throttled there), any other provider 1. `agents: ["id", …]` limits the rollout to those agents (a canary). While one runs, another `PUT` is refused with `409 rollout_in_progress`.
+- **One More Try:** An agent whose deploy failed is tried once more at the end, alone. One that fails again keeps the runtime it had.
+- **Progress:** `GET /api/v1/runtime` shows it as `rollout`: `remaining` are the agents not finished yet, `retry` those of them waiting for their second try, and `done`.
+- **Restarts:** The rollout is stored in `<registryDir>/_rollout.json`. A control plane that restarts goes on with the agents that remain (`RUNTIME_ROLLOUT_RESUMED`), as long as the pinned runtime is still the same. An agent that was paused stays paused. If the file cannot be read, the factory starts without it and says so in its log.
+- **Helper Runs:** A helper (subagent) run is not an agent. The rollout leaves it alone, and the next one starts on the new runtime.
+- **Waiting for the Result:** With `wait: true` the call answers when the rollout is over, with `{ ok: true, runtime, pin, agents, results: [{ id, status: "updated" | "smoke_failed" }] }`.
 
 ---
 
@@ -733,7 +738,7 @@ To prevent silent loss of capability during in-place conversion (`CF6`, decision
 This is an intentional optimization (`AM1` runtime shim gate, `TSK-283`). When `FACTORY_MEMORY_ARCHETYPE=purpose-built`, `packages/hydrate` skips pulling from and pushing to object storage so stateless task workers start and exit with zero storage latency. If your agent needs persistent episodic memory across wakes, set `memory.archetype` to `personal-assistant` or `team-member`.
 
 ### 6. What happens if a shared runtime upgrade (`PUT /api/v1/runtime`) fails smoke for one agent in the fleet?
-`PUT /api/v1/runtime` isolates failures per agent (`TSK-280`, `TSK-281`). Every configuration agent whose candidate image passes `runActivationSmoke` upgrades to the new runtime (`status: "updated"`). Any agent whose smoke check fails is automatically rolled back to its previous working image and runtime commit (`status: "smoke_failed"`, ledgered as `AGENT_SMOKE_FAILED` and `AGENT_DEPLOY_FAILED`) and remains online without blocking the rest of the fleet.
+`PUT /api/v1/runtime` isolates failures per agent (`TSK-280`, `TSK-281`). Every configuration agent whose candidate image passes `runActivationSmoke` upgrades to the new runtime (`status: "updated"`). Any agent whose smoke check fails, and fails again on one more try at the end, is automatically rolled back to its previous working image and runtime commit (`status: "smoke_failed"`, ledgered as `AGENT_SMOKE_FAILED` and `AGENT_DEPLOY_FAILED`) and remains online without blocking the rest of the fleet.
 
 ### 7. Why was my agent refused with `409 no_default_model`?
 The agent names no model and this factory has no default one (M2). Both ways of adding an agent (`POST /api/v1/agents` and `POST /api/v1/registry/agents`) refuse it and record no agent.

@@ -5,6 +5,7 @@ import { deleteAgentJob, readAgentRunLogs, registerAgentJob } from './cloudrun.j
 
 export function gcpDeployProvider(): DeployProvider {
   return {
+    rolloutsAtOnce: 4,
     async buildImage(agentId: string, source: SourceRef, skills?: BuildSkill[], opts?: BuildOptions): Promise<string> {
       return buildAgentImage(agentId, source, { skills, onBuild: opts?.onBuild });
     },

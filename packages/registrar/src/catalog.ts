@@ -159,7 +159,8 @@ export type AgentRecord = {
    */
   pausedForSkill?: string;
   /** Outcome of the last admission build of `commit`. */
-  admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string };
+  /** `held` is the pause or isolation an apply started from, for a restart that cuts the apply off. */
+  admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string; held?: 'PAUSED' | 'ISOLATED' };
   /** Last 10 image builds started for this agent's deploys, newest first (KPF F3, #604). */
   builds?: AgentBuildRecord[];
   /** Connections the cartridge declares (§6.11 K1): provider plus scopes. A request shown to admins, not a grant. */
