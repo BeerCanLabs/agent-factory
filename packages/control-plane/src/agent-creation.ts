@@ -1080,10 +1080,12 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
   let registerPrevious: (() => Promise<void>) | undefined;
   try {
     const { identity, executionIdentity } = await dp.provisionIdentity(agent.id, [], { memoryPrefix: ownMindPrefix(state.agents.values(), agent) });
+    keepLastGood(agent);
+    const prevWorkspace = agent.deployedWorkspace;
     registerPrevious = async () => {
       if (!prevDeployedCommit || !prevArtifact) return;
       try {
-        await dp.registerCompute(agent.id, prevArtifact, [], identity, executionIdentity, agent.memoryPrefix ?? agent.id, prevLaunchEnv);
+        await dp.registerCompute(agent.id, prevArtifact, [], identity, executionIdentity, agent.memoryPrefix ?? agent.id, prevLaunchEnv, { workspace: Boolean(prevWorkspace) });
         delete agent.computeUncertain;
       } catch (rbErr) {
         console.error(`[control-plane] Rollback registerCompute failed for ${agent.id}:`, rbErr);
@@ -1091,7 +1093,6 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
     };
     agent.computeUncertain = true;
     await dp.registerCompute(agent.id, pin.image, [], identity, executionIdentity, agent.memoryPrefix ?? agent.id);
-    keepLastGood(agent);
     agent.artifact = pin.image;
     agent.deployedCommit = pin.commit;
     agent.deployedSkills = [];

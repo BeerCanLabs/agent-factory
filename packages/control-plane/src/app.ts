@@ -156,7 +156,7 @@ import { handleConfigImport } from './config-import.js';
 import { accountableLeadOf, changeReason, configOf, explicitOwnerAuthField, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
 import { backfillMissingSkillPackages, effectiveAgentSkillActionHolds, handleSkills, resumeSkillChecks } from './skills.js';
 import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js';
-import { buildSkillsFor, isDeploying, runDeploy, triggerApply } from './apply.js';
+import { buildSkillsFor, isDeploying, keepLastGood, runDeploy, triggerApply } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
@@ -8290,6 +8290,8 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
 
     const source: SourceRef = { repo, commit };
     const previousState = agent.state;
+    // Before the source is re-pinned: a deploy that fails or is cut off must not leave its commit behind.
+    if (agent.deployedCommit) keepLastGood(agent);
     agent.repo = repo;
     agent.commit = commit;
     agent.state = 'DEPLOYING';
@@ -8298,7 +8300,10 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, `deploy of ${commit}`) });
     json(res, 202, agent);
 
-    void runDeploy(state, { agent, actor: principal.actor, source, skills: built.skills, previousState, isApply: false });
+    void runDeploy(state, { agent, actor: principal.actor, source, skills: built.skills, previousState, isApply: false }).then((result) =>
+      // The configuration named the new commit from the start.
+      result !== 'deployed' && agent.commit !== commit ? recordConfig(state, agentId, { actor: principal.actor, reason: `deploy of ${commit} did not succeed` }) : undefined,
+    );
     return;
   }
 
