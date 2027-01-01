@@ -12,6 +12,8 @@ import { readdirSync } from 'node:fs';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
+import { migrateConfigs } from './config-store.js';
 
 // E1.4 (#295): an allowed agent starts a stripped-down, ephemeral helper run pinned to an approved model.
 const MODELS_332 = ['grok-4', 'claude-sonnet'];
@@ -212,4 +214,27 @@ describe('spawn_subagent (E1.4)', { concurrency: false }, () => {
     await finishRun(state, run.runId, 'DONE', { actor: 'test' });
   });
 
+  it('GAP-573: a helper that works during a runtime rollout is left out of it and nothing of it is stored', async () => {
+    const pinned = state.sharedRuntime;
+    state.configs = await VersionedConfigStore.open(new FileConfigBackend(join(registryDir, 'config')));
+    try {
+      const r = await spawn('reviewer', { subagent: 'juror', model: 'grok-4', prompt: 'x' });
+      const id = state.runs.get(r.body.runId)!.agentId;
+      const put = await call(port, '/api/v1/runtime', 'PUT', ADMIN, { wait: true, repo: 'BeerCanLabs/agent-factory', commit: 'b'.repeat(40), image: `runtime@sha256:${'b'.repeat(64)}` });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+      assert.deepEqual(put.body.results, []);
+      assert.deepEqual((await call(port, '/api/v1/runtime', 'GET', ADMIN)).body.agents, []);
+      assert.equal(state.agents.get(id)!.commit, 'a'.repeat(40), 'it goes on as it started');
+      await migrateConfigs(state, state.agents.keys());
+      assert.equal(state.configs.current(id), undefined);
+      assert.ok(state.configs.current('reviewer'), 'an agent is still recorded');
+      assert.ok(!readdirSync(registryDir).some((f) => f.includes('.helper.')), 'no registry record');
+      assert.ok(!state.ledger.query().some((e) => e.agentId === id && e.action === 'CONFIG_VERSIONED'));
+      await finishRun(state, r.body.runId, 'DONE', { actor: 'test' });
+      assert.equal(state.agents.has(id), false);
+    } finally {
+      state.sharedRuntime = pinned;
+      delete (state as any).configs;
+    }
+  });
 });

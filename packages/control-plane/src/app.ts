@@ -141,7 +141,7 @@ import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
 import { capacityOf, wireCapacityWarnings } from './capacity.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
-import { NO_DEFAULT_MODEL, agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
+import { NO_DEFAULT_MODEL, agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type RuntimeRollout, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
 import {
   applyApprovedPrivacyChange,
@@ -342,8 +342,12 @@ export type FactoryState = {
   sharedRuntime?: SharedRuntimePin;
   /** RT10: the image of an agent with a workspace (FACTORY_WORKSPACE_IMAGE), built from the same commit as the shared runtime. */
   workspaceImage?: string;
-  /** #336: the runtime rollout running in the background (PUT /api/v1/runtime), if any. */
-  runtimeRollout?: { commit: string; startedAt: string; remaining: string[]; done: boolean };
+  /** #336: the last runtime rollout (PUT /api/v1/runtime), stored beside the pin so that a restart goes on with it. */
+  runtimeRollout?: RuntimeRollout;
+  /** Set when this process stops or hands over: a rollout starts no more agents and leaves them to the next process. */
+  stopping?: boolean;
+  /** How long a runtime rollout waits for a deploy it did not start; 30 minutes unless a test says otherwise. */
+  rolloutWaitMs?: number;
   /** CF6: refuse to register a new agent id from a repository; new agents are created from a configuration. Set in production. */
   newAgentsFromConfigurationOnly?: boolean;
   /** L2: ids an operator admits from source (house staff); the refusal above does not apply to them. From FACTORY_REPOSITORY_AGENT_IDS. */

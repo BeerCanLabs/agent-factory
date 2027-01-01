@@ -48,7 +48,7 @@ export async function installOfferedUpdate(state: FactoryState, agent: AgentReco
 
   const previousState = agent.state;
   agent.state = 'DEPLOYING';
-  agent.admission = beginAdmission(commit);
+  agent.admission = beginAdmission(commit, undefined, previousState);
   // Fields of an update staged before this rule; nothing reads them as deployed any more.
   delete agent.pendingDrain;
   delete agent.stagedCommit;

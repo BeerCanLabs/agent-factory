@@ -421,3 +421,44 @@ describe('AM7 unread messages across a restart', () => {
     }
   });
 });
+
+describe('GAP-573 and GAP-574 a restart during a runtime rollout', () => {
+  it('goes on with the agents that remain, and removes what helper runs left in the registry', async () => {
+    const dir = tempDir();
+    try {
+      const pin = { repo: 'https://github.com/BeerCanLabs/agent-factory', commit: 'b'.repeat(40), image: `runtime@sha256:${'b'.repeat(64)}` };
+      const record = (id: string, more: object) => ({
+        id, name: id, role: 'Worker', state: 'SLEEPING', provider: 'cloud', artifact: '', requires: [], ungated: [], gated: [], triggers: [], dir: `/tmp/${id}`,
+        repo: pin.repo, commit: 'a'.repeat(40), createdFrom: 'configuration', ...more,
+      });
+      const helper = 'juror.helper.0123456789ab';
+      const file = (name: string, value: object) => (mkdirSync(join(dir, name, '..'), { recursive: true }), writeFileSync(join(dir, name), JSON.stringify(value)));
+      file('registry/_runtime.json', pin);
+      file('registry/_rollout.json', { ...pin, actor: 'token:admin', startedAt: new Date().toISOString(), remaining: ['ada'], retry: [], total: 1, done: false });
+      file('registry/ada.json', record('ada', {}));
+      file(`registry/${helper}.json`, record(helper, { role: 'Helper', ephemeral: { subagent: 'juror', parentRunId: 'r1' } }));
+      file('registry/subagents/juror.json', { id: 'juror', prompt: 'p', egress: { github: { readOnly: true } }, kind: 'subagent', registeredBy: 'a', registeredAt: 't', approvedModels: [] });
+      const b = await boot(dir);
+      assert.equal(await b.listening, true, b.log());
+      let now: any;
+      for (let i = 0; i < 100 && !now?.rollout?.done; i++, await sleep(50)) now = (await b.get('/api/v1/runtime')).body;
+      assert.deepEqual([now.rollout?.done, now.rollout?.remaining], [true, []], b.log());
+      assert.deepEqual(now.agents.map((a: { id: string }) => a.id), ['ada']);
+      assert.equal(JSON.parse(readFileSync(join(dir, 'registry', 'ada.json'), 'utf8')).commit, pin.commit, 'ada was given the pin');
+      assert.equal(existsSync(join(dir, 'registry', `${helper}.json`)), false);
+      const rows = (await b.get('/api/v1/ledger')).body as Array<{ agentId: string; action: string }>;
+      assert.deepEqual(rows.filter((r) => r.agentId === helper).map((r) => r.action), ['HELPER_LEFTOVER_REMOVED']);
+      await b.stop();
+
+      // A rollout that cannot be read stops nothing and is reported.
+      writeFileSync(join(dir, 'registry', '_rollout.json'), '{ damaged');
+      const again = await boot(dir);
+      assert.equal(await again.listening, true, again.log());
+      assert.equal((await again.get('/api/v1/runtime')).body.rollout, null);
+      assert.match(again.log(), /the stored runtime rollout cannot be read/);
+      await again.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

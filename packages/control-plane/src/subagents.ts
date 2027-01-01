@@ -8,9 +8,10 @@ import { validateSubagent } from '@beercanlabs/factory-contract';
 import { SubagentStore, type SubagentRecord } from '@beercanlabs/factory-registrar';
 import { randomBytes } from 'node:crypto';
 import { createRun, finishRun, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
-import { SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { registryOf, SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkStanding } from '@beercanlabs/factory-budget';
 import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
+import { removeConfig } from './config-store.js';
 import { helperWakesOf, noteHelperRun } from './helper-wakes.js';
 import { MAX_TURN_CHARS } from './turn-limits.js';
 import {
@@ -34,6 +35,42 @@ function storeOf(state: FactoryState): SubagentStore {
 export function subagentsOf(state: FactoryState): Map<string, SubagentRecord> {
   state.subagents ??= storeOf(state).load();
   return state.subagents;
+}
+
+/** The id `spawnSubagent` gives a helper run. */
+const HELPER_RUN = /^(.+)\.helper\.[0-9a-f]{12}$/;
+
+/**
+ * GAP-573, on start: a helper run lives in memory only (E1.4), but a runtime rollout used to save the ones working at
+ * that moment, and a restart loaded them as agents. Each is removed with its configuration and policy, one
+ * `HELPER_LEFTOVER_REMOVED` row each (and `CONFIG_REMOVED` for a configuration). A record is a leftover only when it is marked as a helper run, its id is the one
+ * such a run gets, its helper is or was registered, it was never deployed and no run of it is active; anything else is
+ * kept. No agent a person created carries the mark. Idempotent: a second start finds nothing.
+ */
+export async function removeHelperLeftovers(state: FactoryState): Promise<string[]> {
+  const actor = 'system:helper-cleanup';
+  const removed: string[] = [];
+  const wasRegistered = (id: string) => subagentsOf(state).has(id) || state.ledger.seen('SUBAGENT_REGISTERED', id);
+  for (const agent of [...state.agents.values()]) {
+    const helper = agent.ephemeral?.subagent;
+    if (!helper || HELPER_RUN.exec(agent.id)?.[1] !== helper || agent.createdFrom !== 'configuration' || agent.role !== 'Helper') continue;
+    if (agent.deployedCommit || agent.deployedRuntime || !wasRegistered(helper)) continue;
+    if (state.runs.list({ agentId: agent.id, active: true }).length) continue;
+    // The row first: a start cut off in between says it again and ends the work, rather than removing without a record.
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'HELPER_LEFTOVER_REMOVED', actor });
+    try {
+      await removeConfig(state, agent.id, { actor, reason: 'left over from a helper run (GAP-573)' });
+    } catch (err) {
+      console.error(`[control-plane] leftover of helper run ${agent.id} not removed: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    state.policies.archive([agent.id]);
+    registryOf(state).remove(agent.id);
+    state.agents.delete(agent.id);
+    removed.push(agent.id);
+  }
+  if (removed.length) console.log(`[control-plane] removed what helper runs left in the registry: ${removed.join(', ')}`);
+  return removed;
 }
 
 /** E1.3 (#294): the registered helpers an agent's admin-set policy allows it, by id; none without an allow-list entry. */

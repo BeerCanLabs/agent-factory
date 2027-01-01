@@ -27,6 +27,7 @@ import { CheckStateLog, DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
+import { removeHelperLeftovers } from './subagents.js';
 import { grantExistingAgentsOnce } from './action-grants.js';
 import { reconcileAddons } from './addons.js';
 import { endSignIns } from './connections.js';
@@ -68,7 +69,7 @@ import { AwsComputeSource, AwsCostSource } from './aws/accountant.js';
 import { dataExportLocationFromEnv } from './aws/data-export.js';
 import { GcpComputeSource, GcpCostSource } from './gcp/accountant.js';
 import { ModelStore } from './models.js';
-import { loadSharedRuntime } from './agent-creation.js';
+import { loadSharedRuntime, resumeRuntimeRollout } from './agent-creation.js';
 import { migrateConfigurationReleaseMetadata } from './updates.js';
 import { startTransferSweeper } from './transfers.js';
 import { stdoutAuthRequestLog } from './auth-method.js';
@@ -679,6 +680,12 @@ const configOpened = await configOpening;
 if ('store' in configOpened) state.configs = configOpened.store;
 else console.error(`[control-plane] configuration store unavailable: ${configOpened.err instanceof Error ? configOpened.err.message : String(configOpened.err)}`);
 startupMark('config-store');
+// GAP-573: helper runs an earlier release saved as agents go first, so nothing below takes them for agents.
+try {
+  await removeHelperLeftovers(state);
+} catch (err) {
+  console.error(`[control-plane] leftovers of helper runs not removed: ${err instanceof Error ? err.message : String(err)}`);
+}
 // GAP-060: archive policies and remove configuration records of ids that are not agents, before migration can copy
 // them. Refused (nothing touched) unless the registry was read in full and the known agents look complete.
 try {
@@ -688,7 +695,7 @@ try {
 }
 if (state.configs) {
   try {
-    const migrated = await migrateConfigs(state, [...dynamicAgents.map((a) => a.id), ...state.policies.ids()]);
+    const migrated = await migrateConfigs(state, [...dynamicAgents.map((a) => a.id).filter((id) => state.agents.has(id)), ...state.policies.ids()]);
     console.log(`[control-plane] configuration store ${state.configs.description}: ${state.configs.agentIds().length} agents, ${migrated.length} migrated`);
   } catch (err) {
     console.error(`[control-plane] configuration migration failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -720,7 +727,7 @@ try {
   console.error(`[control-plane] systems store initialization failed: ${err instanceof Error ? err.message : String(err)}`);
 }
 
-recoverInterruptedDeploys(state);
+const recoveredDeploys = recoverInterruptedDeploys(state);
 await reconcileRuns(state);
 await reconcileAddons(state);
 startupMark('reconciled');
@@ -837,7 +844,7 @@ const shipLast = async () => {
 const lastSignIns = () => endSignIns(state, 5000);
 const lastEvents = () => bus?.close().catch(() => undefined);
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
-  process.once(sig, () => void lastSignIns().then(shipLast).catch(checkpointFailed).then(releaseLease).catch(() => undefined).then(lastEvents).catch(() => undefined).finally(() => process.exit(0)));
+  process.once(sig, () => void (state.stopping = true, lastSignIns()).then(shipLast).catch(checkpointFailed).then(releaseLease).catch(() => undefined).then(lastEvents).catch(() => undefined).finally(() => process.exit(0)));
 }
 
 const busSink = busSinkFromEnv(process.env, awsCli);
@@ -913,6 +920,8 @@ server.listen(PORT, '0.0.0.0', () => {
   ahead?.done();
   startupMark('listening');
   console.log(`[control-plane] startup (ms since process start): ${startupMarks.join(', ')}`);
+  // GAP-574: only now, because an activation smoke run calls back here.
+  void resumeRuntimeRollout(state, recoveredDeploys).catch((err) => console.error(`[control-plane] runtime rollout not resumed: ${err instanceof Error ? err.message : String(err)}`));
   void archiveRuns();
   setInterval(archiveRuns, 86_400_000).unref();
 });
@@ -921,6 +930,7 @@ server.listen(PORT, '0.0.0.0', () => {
 // exiting instead would make the platform start this release again beside its successor.
 handOver = () => {
   handOver = undefined;
+  state.stopping = true;
   void (async () => {
     const lateRow = (err: unknown) => {
       if (!(err instanceof LedgerFencedError)) throw err;

@@ -6,6 +6,9 @@ import { deleteAgentEcrImages } from './ecr.js';
 
 export function awsDeployProvider(): DeployProvider {
   return {
+    // #336: the SDK clients retry a throttled call only their default two times, and with those defaults a whole fleet at once
+    // still ended in "Rate exceeded".
+    rolloutsAtOnce: 2,
     async buildImage(agentId: string, source: SourceRef, skills?: BuildSkill[], opts?: BuildOptions): Promise<string> {
       return buildAgentImage(agentId, source, { skills, onBuild: opts?.onBuild });
     },

@@ -687,4 +687,162 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       delete state.smokeHandler;
     }
   });
+
+  // #336: agents deployed on the current pin, and a provider that says how many may be rolled out at once.
+  const rollFleet = async (ids: string[], atOnce: number | undefined, smoke: (id: string, attempt: number) => Promise<boolean>) => {
+    for (const id of ids) await neverDeployed(id, 'SLEEPING');
+    const provider = state.deployProvider!;
+    if (atOnce !== undefined) state.deployProvider = { ...provider, rolloutsAtOnce: atOnce } as DeployProvider;
+    const attempts = new Map<string, number>();
+    const order: string[] = [];
+    let running = 0;
+    let most = 0;
+    state.smokeHandler = async ({ agent }) => {
+      const n = (attempts.get(agent.id) ?? 0) + 1;
+      attempts.set(agent.id, n);
+      order.push(agent.id);
+      most = Math.max(most, ++running);
+      try {
+        await new Promise((r) => setTimeout(r, 30));
+        return (await smoke(agent.id, running)) ? { ok: true } : { ok: false, error: 'simulated' };
+      } finally {
+        running--;
+      }
+    };
+    try {
+      const next = otherPin();
+      const put = await call('/api/v1/runtime', 'PUT', ADMIN, { wait: true, repo: 'https://github.com/BeerCanLabs/agent-factory', ...next, agents: ids });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+      return { attempts, order, most, next, results: put.body.results as Array<{ id: string; status: string }> };
+    } finally {
+      state.deployProvider = provider;
+      delete state.smokeHandler;
+    }
+  };
+
+  it('12. #336: never more agents at once than the provider allows, and one when it says nothing', async () => {
+    const six = await rollFleet(['fl-1', 'fl-2', 'fl-3', 'fl-4', 'fl-5', 'fl-6'], 4, async () => true);
+    assert.equal(six.most, 4);
+    assert.ok(six.results.every((r) => r.status === 'updated') && six.results.length === 6, JSON.stringify(six.results));
+    assert.equal((await rollFleet(['one-1', 'one-2', 'one-3'], undefined, async () => true)).most, 1);
+  });
+
+  it('13. #336: an agent whose deploy failed is tried once more at the end, alone; the rest go on', async () => {
+    const beside: number[] = [];
+    const seen = new Set<string>();
+    const out = await rollFleet(['re-1', 're-2', 're-3', 're-4', 're-5'], 2, async (id, running) => {
+      if (id === 're-5' || id === 're-4' || id === 're-3') return true;
+      if (seen.has(id)) beside.push(running);
+      const again = seen.has(id);
+      seen.add(id);
+      return again && id === 're-1';
+    });
+    assert.deepEqual(Object.fromEntries(out.attempts), { 're-1': 2, 're-2': 2, 're-3': 1, 're-4': 1, 're-5': 1 });
+    assert.deepEqual(out.order.slice(-2), ['re-1', 're-2'], 'after all the others');
+    assert.deepEqual(beside, [1, 1], 'alone');
+    assert.deepEqual(out.results.map((r) => [r.id, r.status]), [['re-1', 'updated'], ['re-2', 'smoke_failed'], ['re-3', 'updated'], ['re-4', 'updated'], ['re-5', 'updated']]);
+    const { rollout } = (await call('/api/v1/runtime', 'GET', VIEWER)).body;
+    assert.deepEqual([rollout.done, rollout.remaining, rollout.retry], [true, [], []]);
+  });
+
+  it('14. #336: when most agents failed it is the runtime, and none is tried again', async () => {
+    const out = await rollFleet(['mo-1', 'mo-2', 'mo-3', 'mo-4'], 2, async (id) => id === 'mo-4');
+    assert.deepEqual(Object.fromEntries(out.attempts), { 'mo-1': 1, 'mo-2': 1, 'mo-3': 1, 'mo-4': 1 });
+    assert.deepEqual([state.runtimeRollout!.done, state.runtimeRollout!.remaining, state.runtimeRollout!.retry], [true, [], []]);
+  });
+
+  const repo = 'https://github.com/BeerCanLabs/agent-factory';
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 500 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(done());
+  };
+  const stored = () => JSON.parse(readFileSync(join(state.registryDir!, '_rollout.json'), 'utf8')) as { commit: string; remaining: string[]; done: boolean };
+
+  it('15. another pin supersedes a rollout that runs: its deploys end, it starts no more, and every agent gets the new pin', async () => {
+    const ids = ['su-1', 'su-2', 'su-3', 'su-4', 'su-5'];
+    for (const id of ids) await neverDeployed(id, 'SLEEPING');
+    const provider = state.deployProvider!;
+    state.deployProvider = { ...provider, rolloutsAtOnce: 2 } as DeployProvider;
+    const bad = otherPin();
+    const held: Array<() => void> = [];
+    const smoked: string[] = [];
+    state.smokeHandler = async ({ agent }) => {
+      smoked.push(`${agent.id}@${agent.deployedRuntime?.commit === bad.commit ? 'bad' : 'good'}`);
+      if (agent.deployedRuntime?.commit === bad.commit && agent.id !== 'su-1') await new Promise<void>((r) => held.push(r));
+      return { ok: true };
+    };
+    try {
+      assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { repo, ...bad, agents: ids })).status, 202);
+      await until(() => held.length === 2); // su-1 is on the bad runtime, su-2 and su-3 are on their way
+      assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { repo, ...bad, agents: ids })).status, 409, 'the same pin');
+      const good = otherPin();
+      assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { repo, ...good, agents: ids })).status, 202);
+      assert.deepEqual([stored().commit, stored().remaining], [good.commit, ids], 'a restart would go on with the new one');
+      assert.deepEqual([loadSharedRuntime(state.registryDir)?.commit, state.runtimeRollout!.commit], [good.commit, good.commit]);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.ok(!smoked.some((x) => x.endsWith('good')), 'not before the running deploys have ended');
+      held.forEach((end) => end());
+      await until(() => state.runtimeRollout!.done);
+      assert.deepEqual(smoked.filter((x) => x.endsWith('bad')), ['su-1@bad', 'su-2@bad', 'su-3@bad']);
+      for (const id of ids) assert.deepEqual([state.agents.get(id)!.deployedRuntime?.image, state.agents.get(id)!.artifact], [good.image, good.image], id);
+      const rows = (id: string) => ledger.query().filter((e) => e.agentId === id && e.action === 'AGENT_DEPLOYED').map((e) => e.commit);
+      assert.deepEqual(rows('su-2'), [bad.commit, good.commit]);
+      assert.ok(ledger.query().some((e) => e.action === 'RUNTIME_ROLLOUT_SUPERSEDED' && e.commit === bad.commit));
+      assert.deepEqual([stored().commit, stored().done], [good.commit, true]);
+    } finally {
+      state.deployProvider = provider;
+      delete state.smokeHandler;
+    }
+  });
+
+  it('16. a deploy that never returns does not keep another pin from the rest', async () => {
+    const ids = ['hu-1', 'hu-2', 'hu-3'];
+    for (const id of ids) await neverDeployed(id, 'SLEEPING');
+    const provider = state.deployProvider!;
+    let hung = 0;
+    state.rolloutWaitMs = 60;
+    state.deployProvider = { ...provider, registerCompute: (id: string) => (id === 'hu-1' ? (hung++, new Promise<void>(() => {})) : Promise.resolve()) } as DeployProvider;
+    try {
+      assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { repo, ...otherPin(), agents: ids })).status, 202);
+      await until(() => hung === 1);
+      const good = otherPin();
+      assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { repo, ...good, agents: ids })).status, 202);
+      await until(() => state.runtimeRollout!.done);
+      assert.deepEqual(ids.map((id) => state.agents.get(id)!.deployedCommit), [undefined, good.commit, good.commit]);
+      assert.equal(hung, 1, 'no second deploy beside it');
+      assert.equal(state.agents.get('hu-1')!.state, 'DEPLOYING', 'a restart repeats it');
+    } finally {
+      state.deployProvider = provider;
+      delete state.rolloutWaitMs;
+    }
+  });
+
+  it('17. an agent whose first deploy runs keeps its turn until its queued apply has ended, and that has the one more try', async () => {
+    const agent = await neverDeployed('pe-1', 'PENDING_DEPLOY');
+    let end: (() => void) | undefined;
+    const fails = [false, true, false];
+    let n = 0;
+    state.smokeHandler = async () => {
+      const mine = n++;
+      if (mine === 0) await new Promise<void>((r) => (end = r));
+      return fails[mine] ? { ok: false, error: 'simulated' } : { ok: true };
+    };
+    try {
+      const was = currentPin();
+      const deploying = call('/api/v1/registry/agents/pe-1/deploy', 'POST', ADMIN, {});
+      await until(() => end !== undefined);
+      const next = otherPin();
+      assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { repo, ...next, agents: ['pe-1'] })).status, 202);
+      await until(() => ledger.query().some((e) => e.agentId === 'pe-1' && e.action === 'RUNTIME_ROLLOUT_QUEUED'));
+      assert.deepEqual([stored().remaining, stored().done], [['pe-1'], false]);
+      end!();
+      assert.equal((await deploying).status, 200);
+      await until(() => state.runtimeRollout!.done);
+      assert.equal(n, 3, 'the first deploy, the queued one that fails, and its one more try');
+      assert.notEqual(was.commit, next.commit);
+      assert.equal(agent.deployedCommit, next.commit);
+    } finally {
+      delete state.smokeHandler;
+    }
+  });
 });

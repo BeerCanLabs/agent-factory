@@ -323,6 +323,8 @@ export type ComputeOptions = { workspace?: boolean };
  * landing-zone reference code.
  */
 export type DeployProvider = {
+  /** How many agents a runtime rollout may deploy at once here (#336); one when not given. */
+  rolloutsAtOnce?: number;
   /**
    * Admission build (L3): check out exactly `source.commit`, refuse a repository without tests, run the agent's
    * own tests, build the image, and push it tagged `imageTagFor(agentId, commit, skills)`, never a mutable tag (L4).
