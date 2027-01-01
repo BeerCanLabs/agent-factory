@@ -21,7 +21,7 @@ import { IdentityLinkStore } from './identity-links.js';
 import { loadSkills, recordSkillChecks } from './skills.js';
 import { loadSharedRuntime, saveSharedRuntime, type SharedRuntimePin } from './agent-creation.js';
 import { checkRegistry } from './config-store.js';
-import { applyConfig, runDeploy } from './apply.js';
+import { applyConfig, recoverInterruptedDeploys, runDeploy } from './apply.js';
 import { registryOf } from '@beercanlabs/factory-registrar';
 
 const ADMIN = 'admin-token-runtime-rollout';
@@ -783,7 +783,7 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       assert.ok(!smoked.some((x) => x.endsWith('good')), 'not before the running deploys have ended');
       held.forEach((end) => end());
       await until(() => state.runtimeRollout!.done);
-      assert.deepEqual(smoked.filter((x) => x.endsWith('bad')), ['su-1@bad', 'su-2@bad', 'su-3@bad']);
+      assert.deepEqual(smoked.filter((x) => x.endsWith('bad')).sort(), ['su-1@bad', 'su-2@bad', 'su-3@bad']); // two at once, in either order
       for (const id of ids) assert.deepEqual([state.agents.get(id)!.deployedRuntime?.image, state.agents.get(id)!.artifact], [good.image, good.image], id);
       const rows = (id: string) => ledger.query().filter((e) => e.agentId === id && e.action === 'AGENT_DEPLOYED').map((e) => e.commit);
       assert.deepEqual(rows('su-2'), [bad.commit, good.commit]);
@@ -810,6 +810,7 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       await until(() => state.runtimeRollout!.done);
       assert.deepEqual(ids.map((id) => state.agents.get(id)!.deployedCommit), [undefined, good.commit, good.commit]);
       assert.equal(hung, 1, 'no second deploy beside it');
+      assert.deepEqual(stored().remaining, ['hu-1'], 'left for the next start');
       assert.equal(state.agents.get('hu-1')!.state, 'DEPLOYING', 'a restart repeats it');
     } finally {
       state.deployProvider = provider;
@@ -817,7 +818,38 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
     }
   });
 
-  it('17. an agent whose first deploy runs keeps its turn until its queued apply has ended, and that has the one more try', async () => {
+  it('17. the deploy route keeps what the agent ran until its smoke check has passed, so a restart puts it back', async () => {
+    const agent = await neverDeployed('lg-1', 'PENDING_DEPLOY');
+    let end: (() => void) | undefined;
+    state.smokeHandler = async () => (await new Promise<void>((r) => (end = r)), { ok: true });
+    try {
+      const deploying = call('/api/v1/registry/agents/lg-1/deploy', 'POST', ADMIN, {});
+      await until(() => end !== undefined);
+      registryOf(state).save(agent);
+      const onDisk = JSON.parse(readFileSync(join(state.registryDir!, 'lg-1.json'), 'utf8'));
+      const after = { agents: new Map([['lg-1', onDisk]]), ledger: new MemoryLedger() } as unknown as FactoryState;
+      recoverInterruptedDeploys(after, { reapply: false });
+      assert.deepEqual([onDisk.state, onDisk.artifact, onDisk.deployedCommit, onDisk.deployedRuntime, onDisk.lastGood], ['ERROR', IMAGE_1, undefined, undefined, undefined]);
+      end!();
+      assert.equal((await deploying).status, 200);
+      assert.deepEqual([agent.deployedCommit, agent.lastGood, agent.admission], [currentPin().commit, undefined, undefined]);
+
+      // Isolated by a person, then deployed by this route, and cut off.
+      agent.state = 'ISOLATED';
+      end = undefined;
+      const again = call('/api/v1/registry/agents/lg-1/deploy', 'POST', ADMIN, {});
+      await until(() => end !== undefined);
+      const isolated = JSON.parse(readFileSync(join(state.registryDir!, 'lg-1.json'), 'utf8'));
+      recoverInterruptedDeploys({ agents: new Map([['lg-1', isolated]]), ledger: new MemoryLedger() } as unknown as FactoryState, { reapply: false });
+      assert.equal(isolated.state, 'ISOLATED');
+      end!();
+      assert.equal((await again).status, 200);
+    } finally {
+      delete state.smokeHandler;
+    }
+  });
+
+  it('18. an agent whose first deploy runs keeps its turn until its queued apply has ended, and that has the one more try', async () => {
     const agent = await neverDeployed('pe-1', 'PENDING_DEPLOY');
     let end: (() => void) | undefined;
     const fails = [false, true, false];
@@ -843,6 +875,71 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       assert.equal(agent.deployedCommit, next.commit);
     } finally {
       delete state.smokeHandler;
+    }
+  });
+
+  const lastImage = (id: string) => computeRegistered.filter((c) => c.agentId === id).at(-1)?.imageUri;
+  const shown = async (id: string) => ((await call('/api/v1/runtime', 'GET', VIEWER)).body.agents as Array<{ id: string; upToDate: boolean }>).find((a) => a.id === id)!.upToDate;
+
+  it('19. a smoke check that throws puts the previous image back; when that fails too, the next apply deploys again', async () => {
+    const agent = await neverDeployed('th-1', 'SLEEPING');
+    const good = otherPin();
+    assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { wait: true, repo, ...good, agents: ['th-1'] })).status, 200);
+    const provider = state.deployProvider!;
+    state.smokeHandler = async () => {
+      throw new Error('simulated throw');
+    };
+    try {
+      assert.equal((await call('/api/v1/runtime', 'PUT', ADMIN, { wait: true, repo, ...otherPin(), agents: ['th-1'] })).status, 200);
+      assert.deepEqual([lastImage('th-1'), agent.artifact, agent.deployedRuntime?.image, agent.computeUncertain], [good.image, good.image, good.image, undefined]);
+
+      // The same with a cloud that refuses to take the previous image back.
+      const bad = otherPin().image === good.image ? currentPin() : otherPin();
+      state.deployProvider = {
+        ...provider,
+        registerCompute: async (id: string, image: string, ...rest: never[]) => {
+          if (image === good.image) throw new Error('refused');
+          await (provider.registerCompute as (...a: unknown[]) => Promise<void>)(id, image, ...rest);
+        },
+      } as DeployProvider;
+      await applyConfigEnd('th-1');
+      assert.deepEqual([lastImage('th-1'), agent.artifact, agent.computeUncertain], [bad.image, good.image, true]);
+    } finally {
+      state.deployProvider = provider;
+      delete state.smokeHandler;
+    }
+    // Back to the pin the record names: not taken as done, although everything on the record matches it.
+    state.sharedRuntime = { ...state.sharedRuntime!, ...good };
+    assert.equal(await shown('th-1'), false);
+    await applyConfigEnd('th-1');
+    assert.deepEqual([lastImage('th-1'), agent.computeUncertain, await shown('th-1')], [good.image, undefined, true]);
+  });
+  const applyConfigEnd = async (id: string) => {
+    const out = applyConfig(state, id, 'token:admin', 'test');
+    assert.equal(out.status, 'started');
+    if (out.status === 'started') await out.done;
+  };
+
+  it('20. the deploy route puts the previous image back when its smoke check throws, and keeps an isolation set meanwhile', async () => {
+    const agent = await neverDeployed('dr-1', 'PENDING_DEPLOY');
+    const good = currentPin().image;
+    assert.equal((await call('/api/v1/registry/agents/dr-1/deploy', 'POST', ADMIN, {})).status, 200);
+    state.sharedRuntime = { ...state.sharedRuntime!, ...otherPin() };
+    const deploy = async (smoke: () => Promise<{ ok: boolean; error?: string }>) => {
+      state.smokeHandler = smoke as never;
+      try {
+        return (await call('/api/v1/registry/agents/dr-1/deploy', 'POST', ADMIN, {})).status;
+      } finally {
+        delete state.smokeHandler;
+      }
+    };
+    assert.equal(await deploy(async () => { throw new Error('simulated throw'); }), 502);
+    assert.deepEqual([lastImage('dr-1'), agent.artifact, agent.state], [good, good, 'SLEEPING']);
+    for (const ok of [false, true]) {
+      agent.state = 'SLEEPING';
+      assert.equal(await deploy(async () => ((agent.state = 'ISOLATED'), ok ? { ok } : { ok, error: 'simulated' })), ok ? 200 : 502);
+      assert.equal(agent.state, 'ISOLATED');
+      assert.equal(lastImage('dr-1'), ok ? currentPin().image : good);
     }
   });
 });

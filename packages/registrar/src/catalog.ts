@@ -158,8 +158,17 @@ export type AgentRecord = {
    * without that skill resumes it; an agent paused for any other reason is never resumed by a skill change.
    */
   pausedForSkill?: string;
-  /** Outcome of the last admission build of `commit`. */
-  /** `held` is the pause or isolation an apply started from, for a restart that cuts the apply off. */
+  /**
+   * While a deploy's smoke check runs: what the agent ran before, since the fields themselves name the new version already.
+   * Gone when the deploy has ended; a start that finds it puts it back.
+   */
+  lastGood?: Pick<AgentRecord, 'artifact' | 'deployedCommit' | 'deployedSkills' | 'deployedRuntime' | 'deployedWorkspace' | 'createdFrom' | 'repo' | 'commit'>;
+  /**
+   * The registered compute may name another image than `artifact`: a deploy is under way, or was cut off, or could not put
+   * the old image back. Until a deploy or its rollback has ended well, an apply always deploys and the runtime is not up to date.
+   */
+  computeUncertain?: true;
+  /** Outcome of the last admission build of `commit`. `held` is the pause or isolation an apply started from, for a restart that cuts the apply off. */
   admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string; held?: 'PAUSED' | 'ISOLATED' };
   /** Last 10 image builds started for this agent's deploys, newest first (KPF F3, #604). */
   builds?: AgentBuildRecord[];

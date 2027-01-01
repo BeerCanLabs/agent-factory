@@ -15,7 +15,7 @@ import { VersionedConfigStore, type ConfigBackend, type ConfigRecord } from '@be
 import { createFactoryServer, type FactoryState } from './app.js';
 import { AdmissionRefusedError, imageTagFor, MemoryRunStore, noopRuntime, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildSkill, type DeployProvider, type SourceRef } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { applyConfig } from './apply.js';
+import { applyConfig, recoverInterruptedDeploys } from './apply.js';
 import { loadSkills, recordSkillChecks } from './skills.js';
 
 const ADMIN = 'apply-admin-token';
@@ -530,6 +530,127 @@ describe('applying an agent’s configuration: a skills change rebuilds and rede
         registerFails = false;
       }
       assert.equal(agent('iris').state, 'ERROR');
+    });
+  });
+
+  describe('a restart never deploys a commit whose deploy failed (TSK-748)', () => {
+    const FAILED = 'd'.repeat(40);
+    const UPDATE = 'e'.repeat(40);
+    const configuredCommit = (id: string) => state.configs!.current(id)?.source?.commit;
+    const quiet = () => {
+      refuse = undefined;
+      registerFails = false;
+      delete state.smokeHandler;
+    };
+
+    for (const [how, fail] of Object.entries({
+      refused: () => void (refuse = new AdmissionRefusedError('tests_failed', 'tests failed')),
+      'failed to register': () => void (registerFails = true),
+      'failed its smoke check': () => void (state.smokeHandler = async () => ({ ok: false, error: 'simulated' })),
+    })) {
+      it(`one that was ${how}: the source is put back, and a later update that is cut off goes back to what ran`, async () => {
+        const id = `left-${how.split(' ').at(-1)}`;
+        await deployedAgent(id);
+        fail();
+        try {
+          assert.equal((await call(`/api/v1/registry/agents/${id}/deploy`, 'POST', ADMIN, { commit: FAILED })).status, 202);
+          await settled(id);
+        } finally {
+          quiet();
+        }
+        assert.deepEqual([agent(id).commit, agent(id).deployedCommit, agent(id).lastGood, configuredCommit(id)], [AGENT_SHA, AGENT_SHA, undefined, AGENT_SHA]);
+
+        // What an update leaves on the record when the process ends.
+        Object.assign(agent(id), { state: 'DEPLOYING', admission: { commit: UPDATE, status: 'building', at: 't' } });
+        builds.length = 0;
+        recoverInterruptedDeploys(state);
+        await settled(id);
+        assert.deepEqual(builds.filter((b) => b.agentId === id).map((b) => b.source.commit), [AGENT_SHA]);
+        assert.deepEqual([agent(id).commit, agent(id).deployedCommit, agent(id).state, agent(id).computeUncertain], [AGENT_SHA, AGENT_SHA, 'SLEEPING', undefined]);
+      });
+    }
+
+    it('one that was cut off itself, and one an earlier release left on the record', async () => {
+      await deployedAgent('cut-off');
+      buildMs = 50;
+      let stored: string;
+      try {
+        assert.equal((await call('/api/v1/registry/agents/cut-off/deploy', 'POST', ADMIN, { commit: FAILED })).status, 202);
+        stored = JSON.stringify(agent('cut-off'));
+        await settled('cut-off');
+      } finally {
+        buildMs = 0;
+      }
+      assert.equal(agent('cut-off').deployedCommit, FAILED);
+      state.agents.set('cut-off', JSON.parse(stored));
+      await deployedAgent('left-over', { commit: FAILED, state: 'DEPLOYING', admission: { commit: UPDATE, status: 'building', at: 't' } });
+      builds.length = 0;
+      recoverInterruptedDeploys(state);
+      for (const id of ['cut-off', 'left-over']) {
+        await settled(id);
+        assert.deepEqual([agent(id).commit, agent(id).deployedCommit, agent(id).state], [AGENT_SHA, AGENT_SHA, 'SLEEPING'], id);
+      }
+      assert.deepEqual(builds.map((b) => b.source.commit), [AGENT_SHA, AGENT_SHA]);
+      assert.equal(configuredCommit('cut-off'), AGENT_SHA);
+    });
+
+    for (const stopped of ['ISOLATED', 'PAUSED'] as const) {
+      it(`an agent that was ${stopped} when its deploy was cut off comes back ${stopped}, on what it ran`, async () => {
+        const id = `was-${stopped.toLowerCase()}`;
+        await deployedAgent(id, { state: stopped });
+        buildMs = 50;
+        let stored: string;
+        try {
+          assert.equal((await call(`/api/v1/registry/agents/${id}/deploy`, 'POST', ADMIN, { commit: FAILED })).status, 202);
+          stored = JSON.stringify(agent(id));
+          await settled(id);
+        } finally {
+          buildMs = 0;
+        }
+        assert.deepEqual([agent(id).state, agent(id).admission?.held], ['SLEEPING', undefined], 'a deploy that succeeds brings it online');
+        state.agents.set(id, JSON.parse(stored));
+        recoverInterruptedDeploys(state);
+        await settled(id);
+        assert.deepEqual([agent(id).state, agent(id).commit, agent(id).deployedCommit, agent(id).admission?.held], [stopped, AGENT_SHA, AGENT_SHA, undefined]);
+      });
+    }
+
+    it('a first deploy that fails keeps the commit that was asked for', async () => {
+      await deployedAgent('first', { deployedCommit: undefined, artifact: '' });
+      refuse = new AdmissionRefusedError('tests_failed', 'tests failed');
+      try {
+        await call('/api/v1/registry/agents/first/deploy', 'POST', ADMIN, { commit: FAILED });
+        await settled('first');
+      } finally {
+        quiet();
+      }
+      assert.deepEqual([agent('first').commit, agent('first').state], [FAILED, 'ERROR']);
+    });
+
+    it('an agent whose rollback failed is registered again once per start, and keeps its pause', async () => {
+      await deployedAgent('unsure', { computeUncertain: true });
+      await deployedAgent('unsure-paused', { computeUncertain: true, state: 'PAUSED' });
+      await deployedAgent('sure');
+      const both = ['unsure', 'unsure-paused'];
+      builds.length = registered.length = 0;
+      registerFails = true;
+      try {
+        assert.deepEqual(recoverInterruptedDeploys(state).filter((id) => id.includes('sure')), both);
+        for (const id of both) await settled(id);
+      } finally {
+        registerFails = false;
+      }
+      assert.deepEqual(builds.map((b) => b.agentId), both, 'one attempt each');
+      assert.deepEqual(both.map((id) => agent(id).computeUncertain), [true, true]);
+
+      recoverInterruptedDeploys(state); // the next start
+      for (const id of both) await settled(id);
+      assert.deepEqual(builds.map((b) => b.agentId), [...both, ...both]);
+      assert.deepEqual(both.map((id) => [agent(id).state, agent(id).computeUncertain]), [['SLEEPING', undefined], ['PAUSED', undefined]]);
+      for (const id of both) assert.equal(actions('AGENT_DEPLOY_INTERRUPTED', id).length, 0);
+      builds.length = 0;
+      recoverInterruptedDeploys(state);
+      assert.deepEqual(builds, []);
     });
   });
 });

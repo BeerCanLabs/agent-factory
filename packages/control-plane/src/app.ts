@@ -156,7 +156,7 @@ import { handleConfigImport } from './config-import.js';
 import { accountableLeadOf, changeReason, configOf, explicitOwnerAuthField, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
 import { backfillMissingSkillPackages, effectiveAgentSkillActionHolds, handleSkills, resumeSkillChecks } from './skills.js';
 import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js';
-import { buildSkillsFor, isDeploying, runDeploy, triggerApply } from './apply.js';
+import { buildSkillsFor, isDeploying, keepLastGood, runDeploy, triggerApply } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
@@ -346,7 +346,7 @@ export type FactoryState = {
   runtimeRollout?: RuntimeRollout;
   /** Set when this process stops or hands over: a rollout starts no more agents and leaves them to the next process. */
   stopping?: boolean;
-  /** How long a runtime rollout waits for a deploy it did not start; 30 minutes unless a test says otherwise. */
+  /** For tests: how long a runtime rollout waits for a deploy, or for the rollout it supersedes. */
   rolloutWaitMs?: number;
   /** CF6: refuse to register a new agent id from a repository; new agents are created from a configuration. Set in production. */
   newAgentsFromConfigurationOnly?: boolean;
@@ -8290,15 +8290,20 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
 
     const source: SourceRef = { repo, commit };
     const previousState = agent.state;
+    // Before the source is re-pinned: a deploy that fails or is cut off must not leave its commit behind.
+    if (agent.deployedCommit) keepLastGood(agent);
     agent.repo = repo;
     agent.commit = commit;
     agent.state = 'DEPLOYING';
-    agent.admission = beginAdmission(commit);
+    agent.admission = beginAdmission(commit, undefined, previousState);
     registryOf(state).save(agent);
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, `deploy of ${commit}`) });
     json(res, 202, agent);
 
-    void runDeploy(state, { agent, actor: principal.actor, source, skills: built.skills, previousState, isApply: false });
+    void runDeploy(state, { agent, actor: principal.actor, source, skills: built.skills, previousState, isApply: false }).then((result) =>
+      // The configuration named the new commit from the start.
+      result !== 'deployed' && agent.commit !== commit ? recordConfig(state, agentId, { actor: principal.actor, reason: `deploy of ${commit} did not succeed` }) : undefined,
+    );
     return;
   }
 
