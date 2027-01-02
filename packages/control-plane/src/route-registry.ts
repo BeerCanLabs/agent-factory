@@ -1306,6 +1306,15 @@ const GitHubRepoSetupReadyResponseSchema: JsonSchemaObject = jsonSchema.object({
   missing: jsonSchema.array(jsonSchema.string({ enum: ['client_secret', 'permission', 'org'] })),
 }, { required: ['ready'] });
 
+const GitHubRepoSetupAppsResponseSchema: JsonSchemaObject = jsonSchema.object({
+  repo: jsonSchema.string(),
+  apps: jsonSchema.array(jsonSchema.object({
+    agentId: jsonSchema.string(),
+    app: { ...jsonSchema.string({ description: 'The GitHub App\'s slug, or null' }), type: ['string', 'null'] } as JsonSchemaObject,
+    installed: { ...jsonSchema.boolean({ description: 'Whether the app is on this repo. Null: GitHub did not answer' }), type: ['boolean', 'null'] } as JsonSchemaObject,
+  }, { required: ['agentId', 'app', 'installed'] })),
+}, { required: ['repo', 'apps'] });
+
 const AgentPolicyQuerySchema: JsonSchemaObject = jsonSchema.object({
   include: jsonSchema.string({ description: 'Set to "revision" to get the policy revision in the body (it is always in the ETag header)', enum: ['revision'] }),
 });
@@ -6104,6 +6113,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "agents.wake",
     querySchema: jsonSchema.object({ org: jsonSchema.string({ description: 'GitHub organization' }) }, { required: ['org'] }),
     responseSchema: GitHubRepoSetupReadyResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_github_repo_setup_apps",
+    method: "GET",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/repo-setup/apps",
+    summary: "Which of the add-on agents' GitHub Apps are on one repo",
+    description: "Query repo. Same caller as the start route. Read with each app's own key; answers for this repo only, may be a few seconds old, and writes nothing. 429 when one person asks too often.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    querySchema: jsonSchema.object({ repo: jsonSchema.string({ description: 'The repo, as organization/name' }) }, { required: ['repo'] }),
+    responseSchema: GitHubRepoSetupAppsResponseSchema,
     statusCodes: [200],
   },
   {

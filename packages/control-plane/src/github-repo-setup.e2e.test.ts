@@ -346,6 +346,48 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.equal((await ready()).status, 403, 'an add-on that was removed');
   });
 
+  const apps = (repo = 'acme/widget-shop', who = 'pat', agent = 'flo') => api('GET', `keymaster/agents/${agent}/github-app/repo-setup/apps?repo=${encodeURIComponent(repo)}`, undefined, who);
+  const flags = (b: any) => b.apps.map((a: any) => a.installed);
+
+  it('says which apps are on one repo, to who may start, and nothing of another repo', async () => {
+    gh.add('acme/apps-one');
+    gh.add('acme/secret-other', { apps: new Set([101, 102, 103]) });
+    const before = rows('GITHUB_REPO_SETUP_STARTED').length + state.ledger.query({}).length;
+    const r = await apps('acme/apps-one');
+    assert.deepEqual([r.status, r.headers.get('cache-control')], [200, 'no-store']);
+    assert.deepEqual(r.body, { repo: 'acme/apps-one', apps: FLEET.map((id, i) => ({ agentId: id, app: `${id}-app`, installed: i === 0 })) });
+    assert.equal(gh.calls.every((c) => c.method === 'GET' && c.path === '/repos/acme/apps-one/installation'), true);
+    assert.equal(state.ledger.query({}).length, before, 'nothing is written');
+    gh.repos.get('acme/apps-one')!.apps.add(102);
+    assert.deepEqual(flags((await apps('acme/apps-one')).body), [true, false, false], 'kept for a few seconds');
+    assert.equal(gh.calls.length, 3);
+    assert.deepEqual(flags((await apps('acme/not-there')).body), [false, false, false]);
+    assert.deepEqual(flags((await apps('elsewhere/x')).body), [false, false, false], 'an organization the apps are not chosen for');
+    gh.on = (c) => (c.path === '/repos/acme/apps-down/installation' ? { status: 502 } : undefined);
+    assert.deepEqual(flags((await apps('acme/apps-down')).body), [null, null, null]);
+    gh.on = () => 'drop';
+    assert.deepEqual(flags((await apps('acme/apps-gone')).body), [null, null, null]);
+  });
+
+  it('the apps on a repo are refused as start is, for a bad repo name, and when asked too often', async () => {
+    tokens.run = await state.runTokens!.mint({ runId: state.runs.create({ agentId: 'flo', state: 'WORKING', actor: 'user:pat', trigger: 'test' }).runId, agentId: 'flo' });
+    for (const [who, agent] of [['other', 'flo'], ['cli', 'flo'], ['admin', 'flo'], ['vic', 'flo'], ['run', 'flo'], ['nobody', 'flo'], ['pat', 'archie']] as const) {
+      const [a, s] = [await apps('acme/widget-shop', who, agent), await start({}, who, agent)];
+      assert.deepEqual([a.status, a.body], [s.status, s.body], `${who} ${agent}`);
+      assert.ok(a.status === 401 || a.status === 403);
+    }
+    for (const repo of ['', 'acme', 'acme/a/b', 'acme/..', 'acme/x?y']) {
+      const bad = await apps(repo);
+      assert.deepEqual([bad.status, bad.body.error], [400, 'bad_input'], repo);
+    }
+    assert.equal(gh.calls.length, 0);
+    for (let i = 0; i < 30; i++) assert.equal((await apps('acme/often', 'sam')).status, 200);
+    const over = await apps('acme/often', 'sam');
+    assert.deepEqual([over.status, over.body.error], [429, 'rate_limited']);
+    assert.ok(Number(over.headers.get('retry-after')) > 0);
+    assert.equal((await apps('acme/often')).status, 200, 'another person is not held up');
+  });
+
   it('is off until an admin has approved the system, and serves the add-on it names', async () => {
     const systems = state.systems!;
     const real = systems.getConnectionProvider.bind(systems);

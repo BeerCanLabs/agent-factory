@@ -3,6 +3,7 @@
  * created first when that is asked. After this the agents use only their own apps.
  *
  *   GET  /api/v1/keymaster/agents/:agentId/github-app/repo-setup?org=     agents.wake: { ready } or { ready:false, missing }
+ *   GET  /api/v1/keymaster/agents/:agentId/github-app/repo-setup/apps?repo=   agents.wake: { repo, apps: [{ agentId, app, installed }] }
  *   POST /api/v1/keymaster/agents/:agentId/github-app/repo-setup/start    agents.wake: → { authorizeUrl, state }
  *   POST /api/v1/keymaster/github-app/repo-setup/finish                   agents.wake: { code, state } → what was done
  *
@@ -32,6 +33,12 @@ const CLIENT_REFUSED = new Set(['incorrect_client_credentials', 'invalid_client'
 const CREATE_TIMEOUT_MS = 20_000;
 /** Repos a finish is working on now. One process writes for the factory at a time (LG1), so memory is enough. */
 const working = new Set<string>();
+/** What was read of one repo is answered again for this long, so that a page may ask every 5 seconds. */
+const APPS_CACHE_MS = 4_000;
+/** Reads of the apps on a repo that one person may ask for in a minute. */
+const APPS_PER_MINUTE = 30;
+type AppOnRepo = { agentId: string; app: string | null; installed: boolean | null };
+const appReads = new WeakMap<FactoryState, { repos: Map<string, { at: number; apps: Promise<AppOnRepo[]> }>; asks: Map<string, number[]> }>();
 
 const REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
 const TOPIC = /^[a-z0-9][a-z0-9-]{0,49}$/;
@@ -84,13 +91,18 @@ async function asPerson(state: FactoryState, token: string, method: string, path
 
 type Installation = { id: number; client_id?: string; permissions?: Record<string, string>; suspended_at?: string | null };
 
-/** An agent's GitHub App on the organization, read with the app's own key. Undefined when it is not there. */
-async function installationOf(state: FactoryState, agentId: string, org: string): Promise<{ installation: Installation; auth: string } | undefined> {
+/** The agent's app signing in as itself for this organization. Undefined when it has no app for it. */
+async function appAuth(state: FactoryState, agentId: string, org: string): Promise<string | undefined> {
   if (!chosenOrgs(state, agentId).some((o) => o.toLowerCase() === org.toLowerCase())) return undefined;
   const names = githubAppSecretNames(agentId, ownerApp(state, agentId, org)?.owner);
   const [appId, pem] = await Promise.all([readSecretCached(state, names.id), readSecretCached(state, names.privateKey)]);
-  if (!appId || !pem) return undefined;
-  const auth = `Bearer ${appJwt(appId, pem)}`;
+  return appId && pem ? `Bearer ${appJwt(appId, pem)}` : undefined;
+}
+
+/** An agent's GitHub App on the organization, read with the app's own key. Undefined when it is not there. */
+async function installationOf(state: FactoryState, agentId: string, org: string): Promise<{ installation: Installation; auth: string } | undefined> {
+  const auth = await appAuth(state, agentId, org);
+  if (!auth) return undefined;
   const r = await github(state, 'GET', `/orgs/${encodeURIComponent(org)}/installation`, auth);
   if (r.status === 404) return undefined;
   if (r.status !== 200 || typeof r.body?.id !== 'number') throw new Refusal('github_unavailable');
@@ -258,6 +270,43 @@ async function revoke(state: FactoryState, client: OAuthClient, token: string): 
   return (await end()) || end();
 }
 
+// ---- which apps are on one repo -----------------------------------------------------------------
+
+/** Read with the app's own key, about this repo only. Null: GitHub, or the store of the key, did not answer. */
+async function appOnRepo(state: FactoryState, agentId: string, repo: string): Promise<AppOnRepo> {
+  const org = repo.split('/')[0]!;
+  let app: string | null = null;
+  try {
+    const owner = ownerApp(state, agentId, org)?.owner;
+    app = (await readSecretCached(state, githubAppSecretNames(agentId, owner).slug)) || null;
+    const auth = await appAuth(state, agentId, org);
+    if (!auth) return { agentId, app, installed: false };
+    const r = await github(state, 'GET', `/repos/${repo}/installation`, auth);
+    // A redirect is a repo that has moved: the app is not on this name.
+    if (r.status === 404 || r.status === 301) return { agentId, app, installed: false };
+    return { agentId, app, installed: r.status === 200 ? !r.body?.suspended_at : null };
+  } catch (err) {
+    if (!(err instanceof Refusal)) console.warn(`[github-repo-setup] the GitHub App of ${agentId} was not looked up (${thrownCause(err)})`);
+    return { agentId, app, installed: null };
+  }
+}
+
+/** The answer for a repo, or the seconds this person has to wait. Nothing is written. */
+function appsOnRepo(state: FactoryState, actor: string, repo: string, agents: string[]): Promise<AppOnRepo[]> | number {
+  const now = Date.now();
+  const reads = appReads.get(state) ?? { repos: new Map(), asks: new Map<string, number[]>() };
+  appReads.set(state, reads);
+  const asks = (reads.asks.get(actor) ?? []).filter((at) => at > now - 60_000);
+  reads.asks.set(actor, asks);
+  if (asks.length >= APPS_PER_MINUTE) return Math.ceil((asks[0]! + 60_000 - now) / 1000);
+  asks.push(now);
+  for (const [k, v] of reads.repos) if (v.at <= now - APPS_CACHE_MS) reads.repos.delete(k);
+  const key = `${repo.toLowerCase()} ${agents.join(',')}`;
+  const known = reads.repos.get(key) ?? { at: now, apps: Promise.all(agents.map((a) => appOnRepo(state, a, repo))) };
+  reads.repos.set(key, known);
+  return known.apps;
+}
+
 // ---- the request --------------------------------------------------------------------------------
 
 /** The checked request, or what is wrong with it. */
@@ -285,13 +334,14 @@ function admitted(state: FactoryState, req: http.IncomingMessage, def: UserOAuth
   return Boolean(def?.forAddon) && principal.actor.startsWith('user:') && !principal.onBehalfOf && signedInThrough(state, req, def!.forAddon!.name);
 }
 
-/** Handles the three routes. Returns false when the path is not one of them. */
+/** Handles the four routes. Returns false when the path is not one of them. */
 export async function handleGitHubRepoSetup(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
-  const on = path.match(/^\/api\/v1\/keymaster\/agents\/([a-z0-9-]+)\/github-app\/repo-setup(\/start)?$/);
+  const on = path.match(/^\/api\/v1\/keymaster\/agents\/([a-z0-9-]+)\/github-app\/repo-setup(\/start|\/apps)?$/);
   const isReady = Boolean(on && !on[2] && req.method === 'GET');
-  const isStart = Boolean(on?.[2] && req.method === 'POST');
+  const isStart = Boolean(on?.[2] === '/start' && req.method === 'POST');
+  const isApps = Boolean(on?.[2] === '/apps' && req.method === 'GET');
   const isFinish = path === '/api/v1/keymaster/github-app/repo-setup/finish' && req.method === 'POST';
-  if (!isReady && !isStart && !isFinish) return false;
+  if (!isReady && !isStart && !isApps && !isFinish) return false;
   res.setHeader('Cache-Control', 'no-store');
   const no = (status: number, error: string, more: object = {}): true => (json(res, status, { error, ...more }), true);
   const def = signInProvider(state);
@@ -310,6 +360,17 @@ export async function handleGitHubRepoSetup(state: FactoryState, req: http.Incom
       if (!OWNER.test(org)) return no(400, 'bad_input', { message: 'org is a GitHub organization' });
       const missing = await missingFor(state, client, agentId, org);
       return json(res, 200, missing.length ? { ready: false, missing } : { ready: true }), true;
+    }
+    if (isApps) {
+      const agents = def.forAddon.agents.filter((a) => state.agents.has(a));
+      const asked = parseAsk(state, def.forAddon.agents, { repo: new URL(req.url ?? '/', 'http://factory.local').searchParams.get('repo'), apps: agents });
+      if (typeof asked === 'string') return no(400, 'bad_input', { message: asked });
+      const apps = appsOnRepo(state, principal.actor, asked.repo, asked.apps);
+      if (typeof apps === 'number') {
+        res.setHeader('Retry-After', String(apps));
+        return no(429, 'rate_limited', { retryAfterSeconds: apps });
+      }
+      return json(res, 200, { repo: asked.repo, apps: await apps }), true;
     }
     const body = await readJson(req).catch((): Record<string, unknown> => ({}));
     const ask = parseAsk(state, def.forAddon.agents, body);
