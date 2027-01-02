@@ -36,7 +36,7 @@ const working = new Set<string>();
 /** What was read of one repo is answered again for this long, so that a page may ask every 5 seconds. */
 const APPS_CACHE_MS = 4_000;
 /** Reads of the apps on a repo that one person may ask for in a minute. */
-const APPS_PER_MINUTE = 30;
+const APPS_PER_MINUTE = 60; // A page that waits for five repos asks this often.
 type AppOnRepo = { agentId: string; app: string | null; installed: boolean | null };
 const appReads = new WeakMap<FactoryState, { repos: Map<string, { at: number; apps: Promise<AppOnRepo[]> }>; asks: Map<string, number[]> }>();
 

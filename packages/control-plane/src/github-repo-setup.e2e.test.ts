@@ -381,7 +381,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
       assert.deepEqual([bad.status, bad.body.error], [400, 'bad_input'], repo);
     }
     assert.equal(gh.calls.length, 0);
-    for (let i = 0; i < 30; i++) assert.equal((await apps('acme/often', 'sam')).status, 200);
+    for (let i = 0; i < 60; i++) assert.equal((await apps('acme/often', 'sam')).status, 200);
     const over = await apps('acme/often', 'sam');
     assert.deepEqual([over.status, over.body.error], [429, 'rate_limited']);
     assert.ok(Number(over.headers.get('retry-after')) > 0);
