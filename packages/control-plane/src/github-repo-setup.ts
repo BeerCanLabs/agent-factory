@@ -124,9 +124,9 @@ async function missingFor(state: FactoryState, def: UserOAuthProvider, org: stri
 const isAdmin = (r: Repo) => r.permissions?.admin === true;
 
 /** One request being carried out. `out` is what is answered, also when it stops half way. */
-type Work = { state: FactoryState; token: string; ask: Ask; files?: RepoFile[]; agentId: string; actor: string; out: Outcome };
+type Work = { state: FactoryState; token: string; ask: Ask; files?: RepoFile[]; /** The repo is the one the factory recorded for this request, not only marked like it. */ made?: boolean; agentId: string; actor: string; out: Outcome };
 const as = (w: Work, method: string, path: string, body?: unknown, timeoutMs?: number) => asPerson(w.state, w.token, method, path, body, timeoutMs);
-const row = (w: Omit<Work, 'token' | 'out' | 'files'>, action: string, more: object = {}) =>
+const row = (w: Omit<Work, 'token' | 'out' | 'files' | 'made'>, action: string, more: object = {}) =>
   void w.state.ledger.append({ timestamp: new Date().toISOString(), agentId: w.agentId, type: 'action', action, actor: w.actor, provider: GITHUB_SIGN_IN, repo: w.ask.repo, apps: w.ask.apps, ...more });
 
 async function setUp(w: Work): Promise<void> {
@@ -151,6 +151,9 @@ async function setUp(w: Work): Promise<void> {
       const set = await as(w, 'PUT', `/repos/${ask.repo}/topics`, { names: topics }).catch(() => undefined);
       if (set?.status !== 200) throw new Refusal('repo_not_marked');
     }
+    // Topics are the caller's own words and anyone may have set them, so they open no repo to files or rules.
+    if (!w.made && w.files) throw ((out.files = 'refused'), new Refusal('files_refused'));
+    if (!w.made && ask.create?.ruleset) throw ((out.ruleset = 'refused'), new Refusal('ruleset_refused'));
     // Before the rules, which refuse a commit straight to the default branch.
     if (w.files && ask.create?.filesBy) await addFiles(w, ask.create.filesBy, w.files);
     // Last, and only for a repo this request made: now or in an earlier try.
@@ -204,6 +207,7 @@ async function findOrCreate(w: Work, installed: boolean): Promise<Repo> {
       out.madeEarlier = true;
     }
     if (!isAdmin(repo)) throw new Refusal('not_repo_admin');
+    w.made = record?.is(repo.id);
     return repo;
   }
   // GitHub says "not found" for a private repo the person may not see. An agent's app that is on it does see it.
@@ -233,6 +237,7 @@ async function findOrCreate(w: Work, installed: boolean): Promise<Repo> {
     out.madeEarlier = !out.createdNow;
   }
   record!.created(repo.id);
+  w.made = true;
   row(w, out.createdNow ? 'GITHUB_REPO_CREATED' : 'GITHUB_REPO_TAKEN_UP');
   return repo;
 }
@@ -324,14 +329,16 @@ async function addFiles(w: Work, agentId: string, files: RepoFile[]): Promise<vo
     for (let n = 1; ; n++) {
       // Without the sha of a file that is there, GitHub creates and never replaces.
       const r = await call('PUT', file, { message: `Add ${file.path}`, content: Buffer.from(file.content).toString('base64') });
-      if (r.status === 201) break;
+      if (r.status === 201) {
+        row(w, 'GITHUB_REPO_FILES_ADDED', { committedBy: agentId, files: [file.path] });
+        break;
+      }
       if (n === FILE_TRIES || ![404, 409, 422].includes(r.status)) refuse(`GitHub answered ${r.status} when ${file.path} was added`);
       await new Promise((done) => setTimeout(done, FILE_RETRY_MS));
       if (await isThere(file)) break;
     }
   }
   out.files = left.length ? 'added' : 'already';
-  if (left.length) row(w, 'GITHUB_REPO_FILES_ADDED', { committedBy: agentId, files: left.map((f) => f.path) });
 }
 
 /** The rules for the default branch. One of that name that is there already came from an earlier try and is left as it is. */
@@ -531,6 +538,8 @@ export async function handleGitHubRepoSetup(state: FactoryState, req: http.Incom
     const parsed = parseAsk(state, def.forAddon.agents, body);
     if (typeof parsed === 'string') return no(400, 'bad_input', { message: parsed });
     const { sent, ...ask }: Ask & { sent?: RepoFile[] } = parsed;
+    // Its app acts for the person, so they must be allowed to wake it as well.
+    if (ask.create?.filesBy && !(await requirePrivilege(req, res, state, 'agents.wake', { agentId: ask.create.filesBy }))) return true;
     if (ask.create?.template && ask.create.visibility === 'internal') return no(400, 'bad_input', { reason: 'template_internal', message: 'GitHub makes a repo from a template only as private or public' });
     if (typeof body.redirectUri !== 'string' || body.redirectUri !== addonPage(state, def.forAddon.name, RETURN_PAGE)) return no(400, 'bad_input', { message: `redirectUri is ${RETURN_PAGE} of this add-on` });
     const { client, missing } = await missingFor(state, def, ask.repo.split('/')[0]!);
@@ -563,6 +572,7 @@ async function finish(state: FactoryState, req: http.IncomingMessage, res: http.
   if (typeof body.code !== 'string' || !CODE.test(body.code)) return no(400, 'bad_input', { message: 'code is the one GitHub returned' });
 
   const ask = signIn.signIn.request as Ask;
+  if (ask.create?.filesBy && !(await requirePrivilege(req, res, state, 'agents.wake', { agentId: ask.create.filesBy }))) return true;
   // An admin may have changed the add-on's agents since the start.
   if (![agentId, ...ask.apps].every((a) => def.forAddon.agents.includes(a))) return forbidden();
   if (!takesSignIns(state)) return no(503, 'not_ready');

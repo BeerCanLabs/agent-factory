@@ -145,6 +145,22 @@ describe('the registration app (GAP-579)', { concurrency: false }, () => {
     assert.deepEqual([(await status()).body.slug, JSON.parse(stored.get(CLIENT_NAME)!).client_id], ['registration-two', 'Iv1.two']);
   });
 
+  it('one created after another start is not replaced, unless that start said so', async () => {
+    const [plain, second, asked] = [(await start()).body.state, (await start()).body.state, (await start({ replace: true })).body.state];
+    await create();
+    conversions = [];
+    answer.body = made({ id: 78, slug: 'registration-two', client_id: 'Iv1.two' });
+    const no = await convert(plain);
+    assert.deepEqual([no.status, no.body.error, no.body.slug, conversions], [409, 'registration_app_exists', 'registration-app', []]);
+    assert.deepEqual((await status()).body, READY);
+    assert.equal((await convert(asked)).status, 200);
+    assert.equal((await status()).body.slug, 'registration-two');
+    // Two at once: one is stored and the other is told.
+    stored.clear();
+    state.secretCache?.clear();
+    assert.deepEqual((await Promise.all([convert(plain), convert(second)])).map((r) => r.status).sort(), [200, 409]);
+  });
+
   it('is not configured when the stored client is another app\'s', async () => {
     await create();
     assert.equal((await api('POST', 'providers/github-sign-in/client', { client_id: 'Iv1.flo', client_secret: 'cs-of-an-agent-app' })).status, 200);

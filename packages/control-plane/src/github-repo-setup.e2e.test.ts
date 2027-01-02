@@ -124,16 +124,16 @@ class FakeGitHub {
       if (!app) return no;
       const shown = { id: app.installation, client_id: `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected' };
       if (c.method === 'POST' && path === '/app/installations/101/access_tokens') return { status: 201, body: { token: 'ghs_flo', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
-      if (c.method === 'POST' && path === '/app/installations/102/access_tokens') return { status: 201, body: { token: 'ghs_archie', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+      if (c.method === 'POST' && path === '/app/installations/103/access_tokens') return { status: 201, body: { token: 'ghs_cody', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
       if (path === '/app') return this.slugs.has(iss) ? { status: 200, body: { slug: this.slugs.get(iss), permissions: app.permissions, events: [] } } : no;
       if (path === '/orgs/acme/installation') return { status: 200, body: shown };
       if (repoPath?.[2] === '/installation') return repo?.apps.has(app.installation) ? { status: 200, body: shown } : no;
       return no;
     }
-    // The app of archie writes files, as GitHub lets it: nothing is replaced without its sha, and rules are kept.
+    // The app of cody writes files, as GitHub lets it: nothing is replaced without its sha, and rules are kept.
     const file = repoPath?.[2]?.match(/^\/contents\/(.+)$/)?.[1];
-    if (bearer === 'ghs_archie' && repo && file) {
-      if (!repo.apps.has(102)) return no;
+    if (bearer === 'ghs_cody' && repo && file) {
+      if (!repo.apps.has(103)) return no;
       const there = repo.files.get(file);
       if (c.method === 'GET') return there === undefined ? no : { status: 200, body: { type: 'file', encoding: 'base64', content: Buffer.from(there).toString('base64').replace(/(.{60})/g, '$1\n') } };
       if (repo.rulesets.length) return { status: 409, body: { message: 'Repository rule violations found' } };
@@ -215,7 +215,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const principals = await PrincipalStore.open();
     const grants = await GrantStore.open(undefined, { principals });
     for (const id of ['pat', 'sam', 'vic', 'boss']) await principals.create({ id: `user:${id}`, displayName: id, emails: [`${id}@example.com`], by: 'user:admin' });
-    for (const id of ['pat', 'sam']) await grants.grant({ subject: `user:${id}`, scope: { kind: 'agent', id: 'flo' }, role: 'member', by: 'user:admin', granterIsAdmin: true });
+    for (const id of ['pat', 'sam']) for (const agent of ['flo', 'cody']) await grants.grant({ subject: `user:${id}`, scope: { kind: 'agent', id: agent }, role: 'member', by: 'user:admin', granterIsAdmin: true });
     await grants.grant({ subject: 'user:boss', scope: { kind: 'fleet' }, role: 'admin', by: 'user:admin', granterIsAdmin: true });
     const secretValues = new Set<string>();
     const ledger = new FileLedger(join(dir, 'ledger.jsonl'), { secrets: () => secretValues });
@@ -452,7 +452,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
   });
 
   const FILES = [{ path: 'sdlc.yaml', content: 'name: widget-shop\n# é\n' }, { path: '.github/workflows/ci.yml', content: `on: push\n${'#'.repeat(5000)}\n` }];
-  const filed = { create: { ...CREATE, ruleset: RULES, files: FILES, filesBy: 'archie' } };
+  const filed = { create: { ...CREATE, ruleset: RULES, files: FILES, filesBy: 'cody' } };
   const shop = () => gh.repos.get('acme/widget-shop')!;
   const waiting = () => readdirSync(join(dir, 'github-repos', 'files'));
 
@@ -463,8 +463,8 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const order = gh.calls.filter((c) => c.method !== 'GET').map((c) => c.path.replace(/^\/repos\/acme\/widget-shop/, ''));
     assert.deepEqual(order.slice(-4), ['/contents/sdlc.yaml', '/contents/.github/workflows/ci.yml', '/rulesets', '/applications/Iv1.reg/token']);
     assert.ok(order.findIndex((x) => x.startsWith('/user/installations/103/')) < order.indexOf('/contents/sdlc.yaml'));
-    assert.deepEqual(gh.calls.filter((c) => c.path.includes('/contents/')).every((c) => c.auth === 'Bearer ghs_archie'), true, 'never with the person\'s token');
-    assert.equal(rows('GITHUB_REPO_FILES_ADDED').length, 1);
+    assert.deepEqual(gh.calls.filter((c) => c.path.includes('/contents/')).every((c) => c.auth === 'Bearer ghs_cody'), true, 'never with the person\'s token');
+    assert.equal(rows('GITHUB_REPO_FILES_ADDED').length, 2, 'one for each file');
     assert.deepEqual(waiting(), [], 'nothing of them stays in the factory');
     const again = await go(filed);
     assert.deepEqual([again.madeEarlier, again.files, again.ruleset, shop().committed.length], [true, 'already', 'already', 2]);
@@ -483,13 +483,16 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
   });
 
   it('goes on after files that were half done, refused, or not answered', async () => {
+    let written = 0;
     for (const [reply, code, files] of [[{ status: 403, body: { message: 'Resource not accessible by integration' } }, 'files_refused', 'refused'], [{ status: 502 }, 'github_unavailable', undefined], [{ status: 403, headers: { 'retry-after': '60' } }, 'github_unavailable', undefined]] as const) {
       fresh();
       gh.on = (c) => (c.method === 'PUT' && c.path.endsWith('/ci.yml') ? reply : undefined);
       const b = await go(filed);
       assert.deepEqual([b.code, b.files, 'ruleset' in b, shop().committed], [code, files, false, ['sdlc.yaml']]);
+      assert.equal(rows('GITHUB_REPO_FILES_ADDED').length, ++written, 'the one that was committed is on record');
       gh.on = () => undefined;
       assert.deepEqual([(await go(filed)).files, shop().committed, shop().rulesets.length], ['added', ['sdlc.yaml', '.github/workflows/ci.yml'], 1]);
+      written++;
     }
     // GitHub is still filling the repo: one that appears meanwhile with the same content is done.
     fresh();
@@ -497,7 +500,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     gh.on = (c) => (c.method === 'PUT' && c.path.endsWith('/sdlc.yaml') && n++ === 0 ? (shop().files.set('sdlc.yaml', FILES[0]!.content), { status: 409 }) : undefined);
     assert.deepEqual([(await go(filed)).files, shop().committed], ['added', ['.github/workflows/ci.yml']]);
     fresh();
-    gh.apps.delete('2');
+    gh.apps.delete('3');
     gh.on = () => undefined;
     assert.deepEqual([(await go(filed)).code, shop().rulesets], ['files_refused', []], 'the app is not on the organization');
   });
@@ -508,10 +511,40 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.equal(gh.calls.some((c) => c.path.includes('/contents/')), false);
   });
 
+  it('writes no file and no rules to a repo that only carries the topics of the request', async () => {
+    for (const files of [{}, { files: FILES, filesBy: 'cody' }]) {
+      fresh();
+      const repo = gh.add('acme/widget-shop', { topics: [...CREATE.topics] });
+      const b = await go({ create: { ...CREATE, ruleset: RULES, ...files } });
+      assert.deepEqual([b.code, b.files, b.ruleset], 'files' in files ? ['files_refused', 'refused', undefined] : ['ruleset_refused', undefined, 'refused']);
+      assert.deepEqual([repo.files.size, repo.rulesets], [0, []]);
+      assert.equal(gh.calls.some((c) => c.path.includes('/contents/') || c.path.includes('/rulesets')), false);
+      assert.equal('code' in (await go()), false, 'its apps are added as before');
+    }
+    // The factory made one of that name, and this is another.
+    fresh();
+    await go(filed);
+    gh.repos.clear();
+    gh.add('acme/widget-shop', { topics: [...CREATE.topics] });
+    assert.equal((await go(filed)).code, 'files_refused');
+  });
+
+  it('commits as an agent only for someone who may wake it, asked again at the finish', async () => {
+    const as = (filesBy: string) => ({ create: { ...CREATE, files: FILES, filesBy } });
+    const no = await start(as('archie'));
+    assert.deepEqual([no.status, no.body.error], [403, 'forbidden']);
+    const s = (await start(as('cody'))).body;
+    const code = gh.approve(s.authorizeUrl);
+    const body = JSON.parse(Buffer.from(s.state.split('.')[0], 'base64url').toString());
+    body.signIn.request.create.filesBy = 'archie';
+    assert.equal((await finish(code, signConsentState(KEY, body))).status, 403);
+    assert.equal(gh.codes.has(code), true);
+  });
+
   it('refuses any other file', async () => {
     const big = 'x'.repeat(64 * 1024);
     const many = Array.from({ length: 10 }, (_, i) => ({ path: `.github/workflows/w${i}.yml`, content: big }));
-    assert.equal((await start({ create: { ...CREATE, files: many, filesBy: 'archie' } })).status, 200, 'ten full files');
+    assert.equal((await start({ create: { ...CREATE, files: many, filesBy: 'cody' } })).status, 200, 'ten full files');
     for (const over of [
       ...['README.md', '/sdlc.yaml', './sdlc.yaml', 'x/sdlc.yaml', 'sdlc.yaml\n', '.github/workflows/../x.yml', '.github/workflows/a/b.yml', '.github/workflows/.yml', '.github/workflows/a.yaml', '.github/workflows/a b.yml', '.github/workflows/a?ref=x.yml', 5].map((path) => ({ files: [{ path, content: 'x' }] })),
       ...['', 5, 'a\u0000', '\ud800', `${big}x`, 'é'.repeat(40_000)].map((content) => ({ files: [{ path: 'sdlc.yaml', content }] })),
@@ -519,10 +552,10 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
       { files: [{ path: '.github/workflows/A.yml', content: 'x' }, { path: '.github/workflows/a.yml', content: 'x' }] },
       { filesBy: undefined }, { filesBy: 'donna' }, { filesBy: 'nobody' }, { files: undefined },
     ]) {
-      const bad = await start({ create: { ...CREATE, files: FILES, filesBy: 'archie', ...over } });
+      const bad = await start({ create: { ...CREATE, files: FILES, filesBy: 'cody', ...over } });
       assert.deepEqual([bad.status, bad.body.error], [400, 'bad_input'], JSON.stringify(over).slice(0, 200));
     }
-    assert.equal((await start({ apps: ['flo'], create: { ...CREATE, files: FILES, filesBy: 'archie' } })).status, 400, 'not one of the apps asked for');
+    assert.equal((await start({ apps: ['flo'], create: { ...CREATE, files: FILES, filesBy: 'cody' } })).status, 400, 'not one of the apps asked for');
   });
 
   it('files that were changed or are gone are not used, and a person keeps twenty starts at most', async () => {

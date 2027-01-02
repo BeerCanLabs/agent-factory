@@ -82,6 +82,9 @@ function redeem(nonce: string, exp: number): boolean {
   return true;
 }
 
+/** One app is stored at a time, so that the second of two sees the first. */
+const storing = new WeakMap<FactoryState, Promise<unknown>>();
+
 const view = (state: FactoryState, app: Registration) => ({ configured: true, slug: app.slug, org: app.org, installUrl: appInstallUrl(state, app.slug) });
 
 /** Handles the three routes. Returns false when the path is not one of them. */
@@ -130,7 +133,7 @@ async function create(state: FactoryState, req: http.IncomingMessage, res: http.
     // GitHub's code goes only to a page of the add-on this sign-in is for.
     if (typeof redirectUri !== 'string' || !redirectUri.startsWith(`${pages}ui/`) || !/^[A-Za-z0-9/_-]+$/.test(redirectUri.slice(pages.length))) return no(400, 'invalid_redirect_uri', `redirectUri is a page under ${pages}ui/`);
     if (now && body.replace !== true) return no(409, 'registration_app_exists', `The factory already has the registration app "${now.app.slug}". Install it from the install link; send replace:true to create a new one.`, { slug: now.app.slug, org: now.app.org, installUrl: appInstallUrl(state, now.app.slug) });
-    const signed = signConsentState(key, { agentId: PLATFORM, provider: STATE_PROVIDER, scopes: [], actor, nonce: randomUUID(), exp: Date.now() + STATE_TTL_MS, owner: org });
+    const signed = signConsentState(key, { agentId: PLATFORM, provider: STATE_PROVIDER, scopes: [], actor, nonce: randomUUID(), exp: Date.now() + STATE_TTL_MS, owner: org, ...(body.replace === true ? { replace: true } : {}) });
     row('GITHUB_REGISTRATION_APP_STARTED', { org });
     const web = (state.githubWebBase ?? 'https://github.com').replace(/\/$/, '');
     json(res, 200, {
@@ -158,6 +161,12 @@ async function create(state: FactoryState, req: http.IncomingMessage, res: http.
   // Before the code is used: a damaged record (R2) would leave a client nobody can use.
   file.read();
   file.assertWritable();
+  // Another admin may have created one since this start. Only a start that said so replaces it.
+  const taken = async () => {
+    const other = signed.replace === true ? undefined : (await registrationApp(state, def))?.app;
+    return other && no(409, 'registration_app_exists', `The factory has had the registration app "${other.slug}" since this setup was started, so the new one was not stored. Delete the new one on GitHub, or start again with replace:true.`, { slug: other.slug, org: other.org, installUrl: appInstallUrl(state, other.slug) });
+  };
+  if (await taken()) return true;
   if (!redeem(signed.nonce, signed.exp)) return no(400, 'state_invalid', 'This setup was already finished. Start again.');
 
   const app = await convert(state, body.code);
@@ -175,24 +184,35 @@ async function create(state: FactoryState, req: http.IncomingMessage, res: http.
     row('GITHUB_REGISTRATION_APP_REFUSED', { org: signed.owner, appSlug: app.slug, reason: wrong });
     return no(409, wrong, `${wrong === 'owner_mismatch' ? `GitHub did not create the app "${app.slug}" under the organization ${signed.owner}` : `The app "${app.slug}" has more permissions or events than the registration app may have`}. Nothing was stored. Delete that app on GitHub and start again.`);
   }
-  state.secretValues.add(app.clientSecret);
-  const at = new Date().toISOString();
-  const record: Registration = { appId: app.id, slug: app.slug, org: app.owner, clientId: app.clientId, at, by: actor };
+  const store = async (): Promise<true> => {
+    state.secretValues.add(app.clientSecret);
+    const at = new Date().toISOString();
+    const record: Registration = { appId: app.id, slug: app.slug, org: app.owner, clientId: app.clientId, at, by: actor };
+    try {
+      await writer.put(def.clientSecret, JSON.stringify({ client_id: app.clientId, client_secret: app.clientSecret }));
+      file.write(record);
+    } catch (err) {
+      console.error(`[keymaster] storing the registration app failed (${thrownCause(err)})`);
+      return no(502, 'write_failed', `The factory could not store the client of "${app.slug}". Delete that app on GitHub and start again.`);
+    } finally {
+      invalidateSecret(state, def.clientSecret);
+      invalidateCredentials(state);
+    }
+    // GitHub may leave out a permission its manifests do not know. An owner adds it in the app's settings.
+    const missingPermissions = Object.keys(REGISTRATION_PERMISSIONS).filter((k) => app.permissions[k] !== REGISTRATION_PERMISSIONS[k]);
+    row('GITHUB_REGISTRATION_APP_CREATED', { org: app.owner, appSlug: app.slug });
+    json(res, 200, { ...view(state, record), missingPermissions });
+    return true;
+  };
+  const before = storing.get(state);
+  let done!: () => void;
+  storing.set(state, new Promise<void>((r) => (done = r)));
   try {
-    await writer.put(def.clientSecret, JSON.stringify({ client_id: app.clientId, client_secret: app.clientSecret }));
-    file.write(record);
-  } catch (err) {
-    console.error(`[keymaster] storing the registration app failed (${thrownCause(err)})`);
-    return no(502, 'write_failed', `The factory could not store the client of "${app.slug}". Delete that app on GitHub and start again.`);
+    await before;
+    return (await taken()) || (await store());
   } finally {
-    invalidateSecret(state, def.clientSecret);
-    invalidateCredentials(state);
+    done();
   }
-  // GitHub may leave out a permission its manifests do not know. An owner adds it in the app's settings.
-  const missingPermissions = Object.keys(REGISTRATION_PERMISSIONS).filter((k) => app.permissions[k] !== REGISTRATION_PERMISSIONS[k]);
-  row('GITHUB_REGISTRATION_APP_CREATED', { org: app.owner, appSlug: app.slug });
-  json(res, 200, { ...view(state, record), missingPermissions });
-  return true;
 }
 
 type Converted = { id: number; slug: string; clientId: string; clientSecret: string; owner: string; ownerType: string; permissions: Record<string, unknown>; events: number };
