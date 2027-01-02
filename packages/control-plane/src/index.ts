@@ -26,7 +26,7 @@ import { sdkS3Reader } from './aws/s3-reader.js';
 import { CheckStateLog, DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
-import { HelperWakeLog } from './helper-wakes.js';
+import { HelperWakeLog, skipHandledWakes } from './helper-wakes.js';
 import { removeHelperLeftovers } from './subagents.js';
 import { grantExistingAgentsOnce } from './action-grants.js';
 import { reconcileAddons } from './addons.js';
@@ -728,6 +728,7 @@ try {
 }
 
 const recoveredDeploys = recoverInterruptedDeploys(state);
+skipHandledWakes(state); // GAP-578: this first pass may end a run that helper wakes wait behind
 await reconcileRuns(state);
 await reconcileAddons(state);
 startupMark('reconciled');

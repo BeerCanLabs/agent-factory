@@ -758,7 +758,12 @@ This section is for an agent that is already deployed and in service. For a new 
 
 Runs that were blocked on the budget continue once the agent is back within its limits.
 
-**Owed helper wakes.** The factory owes a parent agent a `helper-run-ended` wake when one of its helper runs ends. A wake that is refused because the agent is over its budget (`budget_exceeded`), paused (`agent_paused`) or isolated (`agent_isolated`) stays owed in `helper-wakes.json`. Any other refusal is final. There are no timers.
+**When a helper's end wakes its parent.** The factory wakes the parent agent with a `helper-run-ended` run when a helper run ends, at most once per helper. It does not when nobody needs it:
+- **The result was read.** A run read the ended helper (`GET /api/v1/runs/:id/subagents/runs/:helperRunId`) or cancelled it, and then itself ended `DONE` with its work finished: it is a job (not a chat turn with a person) and reported a result. The wake is settled as `read`. If its run was already waiting in the queue, that run ends `CANCELLED` with `result.skipped` `not_needed`. It never starts, uses no budget, and is not a failure. The ledger has one `HELPER_RUN_ENDED_WAKE` row that ends in `:read`.
+- **The wake stays** when nobody read the result, or when the run that read it failed, was stopped, timed out, reported no result, or ran out of steps (`output.stopped`), and when it is a chat run. An agent runtime from before the 40 steps of a job does not report `output.stopped`, so there a job that ran out of steps counts as finished: put the agent on the current runtime. The run woken then may read all helpers of the same parent run. When it ends `DONE`, the wakes of those it read are settled too.
+- **An agent that leaves the work to the wake** must not read or cancel an ended helper and then end `DONE`: for the factory that helper is then handled. Reading one that still runs changes nothing.
+
+**Owed helper wakes.** A wake that is refused because the agent is over its budget (`budget_exceeded`), paused (`agent_paused`) or isolated (`agent_isolated`) stays owed in `helper-wakes.json`. Any other refusal is final. There are no timers.
 - **Refused for the budget.** Any write of the agent's budget, through any of the three routes above, delivers these wakes once, if the agent is then back within its limits. If it is still over them, the wake stays owed.
 - **Refused because the agent was paused or isolated.** RESUME (`POST /api/v1/agents/:id/resume`, CLI `/resume <agent>`, privilege `agents.resume`) delivers these.
 - **When the day or month budget window rolls over,** nothing fires. To deliver the wakes then, write the agent's budget (the same value works), or they go out at the next control-plane start.
