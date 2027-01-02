@@ -39,7 +39,7 @@
     "@beercanlabs/factory-registrar": "0.1.0",
     "@beercanlabs/factory-secrets-bind": "0.1.0",
     "@google-cloud/cloudbuild": "^4.8.1",
-    "@google-cloud/iam-credentials": "^4.2.2",
+    "@google-cloud/iam-credentials": "^5.2.1",
     "@google-cloud/run": "^2.3.0",
     "google-auth-library": "^9.15.1"
   },
