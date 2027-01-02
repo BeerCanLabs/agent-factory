@@ -98,7 +98,7 @@ async function call(f: Pick<Factory, 'port'>, token: string, method: string, pat
 }
 const as = async (f: Factory, run: Run, method: string, path: string, body?: unknown) => call(f, await tokens.mint(run), method, `/api/v1/runs/${run.runId}${path}`, body);
 
-const working = (f: Factory, fields: Partial<Run> = {}): Run => f.state.runs.create({ agentId: 'reviewer', state: 'WORKING', actor: 'test', trigger: 'api', ...fields } as never);
+const working = (f: Factory, fields: Partial<Run> = {}): Run => f.state.runs.create({ agentId: 'reviewer', state: 'WORKING', actor: 'test', trigger: 'api', job: true, ...fields } as never);
 async function spawn(f: Factory, parent: Run, count: number): Promise<Run[]> {
   const out: Run[] = [];
   for (let i = 0; i < count; i++) {
@@ -113,7 +113,8 @@ const read = async (f: Factory, reader: Run, helper: Run) => {
   assert.equal(r.status, 200, JSON.stringify(r.body));
   return r.body as Run;
 };
-const end = (f: Factory, run: Run, how: 'DONE' | 'FAILED' | 'TIMED_OUT' | 'CANCELLED' = 'DONE', result?: unknown) => finishRun(f.state, run.runId, how, { actor: 'test', ...(result !== undefined ? { result } : {}) });
+const end = (f: Factory, run: Run, how: 'DONE' | 'FAILED' | 'TIMED_OUT' | 'CANCELLED' = 'DONE', result: unknown = { message: 'finished' }) =>
+  finishRun(f.state, run.runId, how, { actor: 'test', ...(how === 'DONE' ? { result } : {}) });
 const helperOf = (run: Run) => (run.input as { event: { helperRunId: string } }).event.helperRunId;
 const wakes = (f: Factory) => f.state.runs.list({ agentId: 'reviewer' }).filter((r) => r.trigger === HELPER_RUN_ENDED);
 const wakeOf = (f: Factory, helper: Run) => wakes(f).find((r) => helperOf(r) === helper.runId);
@@ -220,6 +221,40 @@ describe('GAP-578 a helper wake nobody needs starts nothing', { concurrency: fal
     assert.deepEqual(g.starts, [wakeOf(g, h)!.runId]);
   });
 
+  it('a reader whose work is not known to be finished settles nothing: a chat run, and one that left without a result', async () => {
+    for (const [name, fields, result] of [['chat', { job: undefined, trigger: 'conversation' }, { message: 'sorry' }], ['no result', {}, undefined]] as const) {
+      const f = await factory(newDir());
+      const parent = working(f, fields);
+      const [h] = await spawn(f, parent, 1);
+      await endAll(f, [h]);
+      await read(f, parent, h);
+      await finishRun(f.state, parent.runId, 'DONE', { actor: 'test', exitCode: 0, ...(result ? { result } : {}) });
+      await settled(() => f.starts.length > 0);
+      assert.deepEqual(f.starts, [wakeOf(f, h)!.runId], name);
+      assert.equal(f.state.runs.get(f.starts[0])!.job, true, 'the woken run is a job, so it can settle the others');
+    }
+  });
+
+  it('a read is noted only while the wake of that helper is still to start', async () => {
+    const f = await factory(newDir());
+    const parent = working(f);
+    const helpers = await spawn(f, parent, 3);
+    await end(f, parent, 'FAILED');
+    await endAll(f, helpers);
+    const log = f.state.helperWakes!;
+    const noted: string[] = [];
+    const setReads = log.setReads.bind(log);
+    log.setReads = (id, reads) => (noted.push(id), setReads(id, reads));
+    const first = f.state.runs.get(f.starts[0])!;
+    for (const h of helpers) await read(f, first, h);
+    assert.deepEqual(noted, [helpers[1].runId, helpers[2].runId], 'not its own: that wake has started');
+    await end(f, first, 'FAILED');
+    await settled(() => f.starts.length > 1);
+    noted.length = 0;
+    for (const h of helpers) await read(f, f.state.runs.get(f.starts[1])!, h);
+    assert.deepEqual(noted, [helpers[2].runId]);
+  });
+
   it('a helper its parent cancelled wakes nobody when the parent ends DONE, and wakes it when the parent fails', async () => {
     for (const how of ['DONE', 'FAILED'] as const) {
       const f = await factory(newDir());
@@ -316,7 +351,7 @@ describe('GAP-578 a helper wake nobody needs starts nothing', { concurrency: fal
       const helpers = await spawn(f, parent, 3);
       await endAll(f, helpers);
       if (readAll) for (const h of helpers) await read(f, parent, h);
-      f.state.runs.update(parent.runId, { state: how });
+      f.state.runs.update(parent.runId, { state: how, ...(how === 'DONE' ? { result: {} } : {}) });
       await f.stop();
       return { f, helpers };
     }
@@ -348,13 +383,39 @@ describe('GAP-578 a helper wake nobody needs starts nothing', { concurrency: fal
       });
     }
 
-    it('between the settled wake and the end of its run: the run ends, with no second row', async () => {
+    it('between the settled wake and the end of its run: the run ends, with its one row, whether that was written or not', async () => {
       const dir = newDir();
       const { f, helpers } = await cutOff(dir, 'DONE');
-      new HelperWakeLog(join(dir, 'helper-wakes.json')).settle(helpers[0].runId, 'read');
+      const [noRow, hasRow] = helpers;
+      const log = new HelperWakeLog(join(dir, 'helper-wakes.json'));
+      for (const h of [noRow, hasRow]) log.settle(h.runId, 'read');
+      f.ledger.append({ timestamp: new Date().toISOString(), agentId: 'reviewer', type: 'action', action: 'HELPER_RUN_ENDED_WAKE', actor: 'test', runId: wakeOf(f, hasRow)!.runId, mcpName: `helper-run-ended:${hasRow.runId}:DONE:read` });
       const g = await factory(dir, f.ledger);
       await settled();
-      assert.deepEqual([g.starts, wakeOf(g, helpers[0])!.state, outcomes(g, helpers[0])], [[], 'CANCELLED', ['woken']]);
+      assert.deepEqual(g.starts, []);
+      for (const h of [noRow, hasRow]) assert.deepEqual([wakeOf(g, h)!.state, outcomes(g, h)], ['CANCELLED', ['woken', 'read']]);
+    });
+
+    it('with one wake that cannot be claimed: the others are made, and the one that waits starts', async () => {
+      const dir = newDir();
+      const f = await factory(dir);
+      const parent = working(f);
+      const [waits, bad, good] = await spawn(f, parent, 3);
+      await endAll(f, [waits]);
+      // The process stops as the other two end, and as the parent fails.
+      for (const r of [bad, good]) f.state.runs.update(r.runId, { state: 'DONE' });
+      f.state.runs.update(parent.runId, { state: 'FAILED' });
+      await f.stop();
+      const g = await factory(dir, f.ledger, (state) => {
+        const claim = state.helperWakes!.claim.bind(state.helperWakes);
+        state.helperWakes!.claim = (id, ...rest) => {
+          if (id === bad.runId) throw new Error('disk');
+          return claim(id, ...rest);
+        };
+      });
+      await settled(() => g.starts.length > 0);
+      assert.deepEqual(g.starts, [wakeOf(g, waits)!.runId]);
+      assert.deepEqual([wakeOf(g, good)!.state, wakeOf(g, bad), g.state.helperWakes!.get(bad.runId)?.status], ['QUEUED', undefined, 'pending']);
     });
 
     it('a read is on disk before the parent ends, and what an earlier release stored still loads', async () => {
