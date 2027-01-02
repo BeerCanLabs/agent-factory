@@ -4,7 +4,19 @@
 set -euo pipefail
 v="$1"; reg="$2"; out="$3"
 cd "$(dirname "$0")/.."
-case "$reg" in *.dkr.ecr.*) aws ecr get-login-password | docker login --username AWS --password-stdin "${reg%%/*}" >/dev/null ;; public.ecr.aws*) aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws >/dev/null ;; esac
+case "$reg" in
+  *.dkr.ecr.*) aws ecr get-login-password | docker login --username AWS --password-stdin "${reg%%/*}" >/dev/null ;;
+  public.ecr.aws*) aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws >/dev/null ;;
+  *-docker.pkg.dev*)
+    host="${reg%%/*}"
+    cfg="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+    if [ -f "$cfg" ] && grep -Fq "$host" "$cfg"; then
+      : # already logged in (the GitHub Actions build job logs in before this script)
+    else
+      gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin "$host" >/dev/null
+    fi
+    ;;
+esac
 declare -A IMAGES=(
   [control_plane_image]="factory-control-plane packages/control-plane/Dockerfile"
   [gatekeeper_egress_image]="factory-gatekeeper-egress packages/gatekeeper/Dockerfile"

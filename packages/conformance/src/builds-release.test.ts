@@ -8,40 +8,49 @@ import { join } from 'node:path';
 import { read, repoRoot } from './support.js';
 
 const code = (text: string) => text.replace(/^\s*#.*$/gm, '');
+const workflow = () => code(read('release/github-actions-release.yml'));
+const jobs = () => {
+  const [build, sign] = workflow().split(/^ {2}sign:$/m);
+  return { build, sign };
+};
 
 describe('BR3 the signing key is only in a stage that installs and builds nothing', () => {
-  const tf = read('release/infra/main.tf');
-  const doc = (name: string) => new RegExp(`data "aws_iam_policy_document" "${name}" \\{[\\s\\S]*?\\n\\}`).exec(tf)![0];
-  const project = (name: string) => new RegExp(`resource "aws_codebuild_project" "${name}" \\{[\\s\\S]*?\\n\\}`).exec(tf)![0];
-
-  it('BR3 the build role reads no secret, and the build is not given one', () => {
-    assert.doesNotMatch(doc('release'), /secretsmanager/);
-    assert.doesNotMatch(project('release'), /SECRETS_MANAGER|GH_TOKEN/);
-    assert.match(project('release'), /buildspec\s*=\s*"release\/buildspec\.yml"/);
-    assert.doesNotMatch(code(read('release/buildspec.yml')), /SIGNING_KEY|GH_TOKEN|secrets-manager/);
+  it('BR3 the build job uses the build service account and holds no secret', () => {
+    const { build } = jobs();
+    assert.match(build, /GCP_RELEASE_BUILD_SA/);
+    assert.match(build, /google-github-actions\/auth@[0-9a-f]{40}/);
+    assert.match(build, /token_format: access_token/);
+    assert.match(build, /docker\/login-action@[0-9a-f]{40}/);
+    assert.match(build, /oauth2accesstoken/);
+    assert.doesNotMatch(build, /secrets\./);
+    assert.doesNotMatch(build, /SIGNING_KEY|Secret Manager|get-secretmanager-secrets|GCP_RELEASE_SIGN_SA/);
   });
 
-  it('BR3 the signing role can push no image, and its stage runs no package manager, build or container', () => {
-    assert.match(doc('sign'), /signing_key/);
-    assert.doesNotMatch(doc('sign'), /"ecr/);
-    assert.match(project('sign'), /privileged_mode\s*=\s*false/);
-    for (const f of ['release/sign-buildspec.yml', 'release/sign.sh']) assert.doesNotMatch(code(read(f)), /\b(?:npm|npx|yarn|pnpm|pip|docker|tsc)\b/, f);
+  it('BR3 the sign job uses the release environment, Secret Manager and no build tools', () => {
+    const { sign } = jobs();
+    assert.match(sign, /environment: release/);
+    assert.match(sign, /id-token: write/);
+    assert.match(sign, /GCP_RELEASE_SIGN_SA/);
+    assert.match(sign, /google-github-actions\/get-secretmanager-secrets@[0-9a-f]{40}/);
+    assert.match(sign, /id: signing-key/);
+    assert.match(sign, /FACTORY_RELEASE_SIGNING_KEY:\$\{\{ vars\.GCP_SIGNING_KEY_SECRET \}\}/);
+    assert.match(sign, /steps\.signing-key\.outputs\.FACTORY_RELEASE_SIGNING_KEY/);
+    assert.match(sign, /release\/sign\.sh/);
+    assert.match(sign, /release\/publish\.sh/);
+    assert.doesNotMatch(sign, /\b(?:npm|npx|yarn|pnpm|pip|docker|tsc)\b/);
+    assert.doesNotMatch(sign, /build\.sh/);
+    assert.doesNotMatch(sign, /GCP_RELEASE_BUILD_SA/);
+    for (const f of ['release/sign.sh']) assert.doesNotMatch(code(read(f)), /\b(?:npm|npx|yarn|pnpm|pip|docker|tsc)\b/, f);
     for (const f of ['sign', 'manifest', 'feed', 'packages', 'pack-landing-zone', 'check-assets']) {
       const imports = [...read(`scripts/release/${f}.mjs`).matchAll(/from '([^']+)'/g)].map((m) => m[1]);
       assert.deepEqual(imports.filter((i) => !i.startsWith('node:') && !i.startsWith('../../packages/release-feed/src/')), [], `${f}.mjs needs no installed package`);
     }
   });
 
-  it('BR3 a tool the signing stage downloads is checked against a pinned hash first', () => {
-    const spec = code(read('release/sign-buildspec.yml'));
-    assert.match(spec, /GH_SHA256: [0-9a-f]{64}/);
-    assert.ok(spec.indexOf('sha256sum -c -') > 0 && spec.indexOf('sha256sum -c -') < spec.indexOf('tar -xzf /tmp/gh.tar.gz'));
-  });
-
   it('BR3 the workflow template gives the key to the sign job alone', () => {
-    const [build, sign] = code(read('release/github-actions-release.yml')).split(/^ {2}sign:$/m);
-    assert.doesNotMatch(build, /secrets\./);
-    assert.match(sign, /FACTORY_RELEASE_SIGNING_KEY: \$\{\{ secrets\.FACTORY_RELEASE_SIGNING_KEY \}\}/);
+    const { build, sign } = jobs();
+    assert.doesNotMatch(build, /FACTORY_RELEASE_SIGNING_KEY/);
+    assert.match(sign, /FACTORY_RELEASE_SIGNING_KEY: \$\{\{ steps\.signing-key\.outputs\.FACTORY_RELEASE_SIGNING_KEY \}\}/);
     assert.doesNotMatch(sign, /npm|docker|build\.sh/);
   });
 
@@ -53,25 +62,35 @@ describe('BR3 the signing key is only in a stage that installs and builds nothin
     }
   });
 
+  it('BR3 Artifact Registry login is a no-op when Docker is already logged in', () => {
+    const script = read('release/build-images.sh');
+    assert.match(script, /\*-docker\.pkg\.dev\*\)/);
+    assert.match(script, /gcloud auth print-access-token \| docker login -u oauth2accesstoken --password-stdin/);
+    assert.match(script, /\*\.dkr\.ecr\.\*/);
+    assert.match(script, /public\.ecr\.aws\*/);
+  });
+
   it('nothing claims a cosign signature, because nothing verifies one', () => {
-    for (const f of ['release/buildspec.yml', 'release/build-images.sh', 'release/sign-buildspec.yml', 'release/github-actions-release.yml', 'release/infra/README.md']) assert.doesNotMatch(read(f), /cosign/i, f);
+    for (const f of ['release/build-images.sh', 'release/github-actions-release.yml', 'release/README.md']) assert.doesNotMatch(read(f), /cosign/i, f);
   });
 });
 
 describe('BR4 the signing stage signs only what it made or expected', () => {
   const PUB = 'public.ecr.aws/example';
+  const AR = 'us-central1-docker.pkg.dev/example-project/factory-release';
   const digest = (c: string) => `sha256:${c.repeat(64)}`;
-  const IMAGES: Record<string, string> = {
-    control_plane_image: `${PUB}/factory-control-plane@${digest('a')}`,
-    gatekeeper_egress_image: `${PUB}/factory-gatekeeper-egress@${digest('b')}`,
-    gatekeeper_ingress_image: `${PUB}/factory-gatekeeper-ingress@${digest('c')}`,
-    console_image: `${PUB}/factory-console@${digest('d')}`,
-    workspace_image: `${PUB}/factory-agent-runtime@${digest('9')}`,
-    shared_runtime_image: `${PUB}/factory-agent-runtime:abc1234`,
+  const imagesAt = (reg: string): Record<string, string> => ({
+    control_plane_image: `${reg}/factory-control-plane@${digest('a')}`,
+    gatekeeper_egress_image: `${reg}/factory-gatekeeper-egress@${digest('b')}`,
+    gatekeeper_ingress_image: `${reg}/factory-gatekeeper-ingress@${digest('c')}`,
+    console_image: `${reg}/factory-console@${digest('d')}`,
+    workspace_image: `${reg}/factory-agent-runtime@${digest('9')}`,
+    shared_runtime_image: `${reg}/factory-agent-runtime:abc1234`,
     shared_runtime_digest: digest('e'),
     shared_runtime_commit: 'f'.repeat(40),
     shared_runtime_repo: 'https://github.com/BeerCanLabs/agent-factory',
-  };
+  });
+  const IMAGES = imagesAt(PUB);
   const PLATFORMS = ['darwin-arm64', 'darwin-x64', 'linux-x64', 'win-x64'];
 
   /** Runs sign.sh on a stand-in build output, in a clean clone of this checkout's release files. */
@@ -104,6 +123,13 @@ describe('BR4 the signing stage signs only what it made or expected', () => {
     assert.equal(r.manifest.version, '1.2.3');
     assert.deepEqual(r.manifest.images, IMAGES);
     assert.match(r.manifest.module_sha256, /^[0-9a-f]{64}$/);
+    assert.deepEqual(r.verified, [true, true, true, true]);
+  });
+
+  it('BR4 a public Artifact Registry image pinned by digest is signed', () => {
+    const r = sign((d) => writeFileSync(join(d, 'images.json'), JSON.stringify(imagesAt(AR))));
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.manifest.images, imagesAt(AR));
     assert.deepEqual(r.verified, [true, true, true, true]);
   });
 

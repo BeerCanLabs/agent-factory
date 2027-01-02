@@ -11,7 +11,7 @@ import { run } from './exec.mjs';
 // Release signing public key(s) (minisign Ed25519). Rotation: ship the new key next to the old one for one release.
 export const RELEASE_PUBLIC_KEYS = (process.env.FACTORY_RELEASE_PUBKEY ? [process.env.FACTORY_RELEASE_PUBKEY] : []).concat([
   // factory release key 1 (generated 2026-12-07 with scripts/release/keygen.mjs; secret key in the publisher's
-  // Secrets Manager as factory/release/SIGNING_KEY).
+  // Secret Manager, named by the GCP_SIGNING_KEY_SECRET repository variable).
   'untrusted comment: factory release public key\nRWQTq5R00QDYz0KXObREZkcHNThWUlKi1PdV+Vt5ZdPhoKV1E8JO7yDZ\n',
 ]);
 export const DEFAULT_FEED = 'https://github.com/BeerCanLabs/agent-factory/releases/latest/download/releases.json';
