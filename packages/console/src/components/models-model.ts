@@ -1,4 +1,4 @@
-import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, SetAgentModelsInput } from '../api/types.js';
+import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, ModelWorkKind, ModelsByWork, SetAgentModelsInput } from '../api/types.js';
 import { isOwnerOf, actorOf } from '../views/skills/agent-skills-model.js';
 
 export { isOwnerOf, actorOf };
@@ -10,6 +10,22 @@ export interface ModelSelectionDraft {
   currentModel: string | null;
   primaryModel: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
+}
+
+/** The kinds of work that can have a model of their own (GAP-552), in the order shown. */
+export const WORK_MODEL_CHOICES: ReadonlyArray<{ kind: ModelWorkKind; label: string; hint: string }> = [
+  { kind: 'schedule', label: 'Scheduled work', hint: 'Runs a schedule starts' },
+  { kind: 'background', label: 'Background tasks', hint: 'Longer work it does while you chat' },
+  { kind: 'helper', label: 'Helpers', hint: 'Used when the helper may use this model' },
+];
+
+/** Chooses the model for one kind of work; an empty choice leaves that work to the current model. */
+export function selectWorkModel(state: ModelSelectionDraft, kind: ModelWorkKind, model: string): ModelSelectionDraft {
+  const modelsByWork = { ...state.modelsByWork };
+  if (model) modelsByWork[kind] = model;
+  else delete modelsByWork[kind];
+  return { ...state, modelsByWork };
 }
 
 export interface BudgetFormData {
@@ -71,21 +87,36 @@ export function isPersonalByomModel(model: Pick<OfferedModel, 'subscription' | '
 }
 
 /**
- * M5(1), (4): Consistent display label showing `<modelId> · <Connection Name>` for subscription entries
- * beside `<modelId> · <Provider API>` for API-key entries. Uses the control plane's live `displayLabel` when present.
+ * GAP-448: where a model comes from, in plain words: "from OpenAI" for a model paid through a provider account, "on
+ * Dale's Grok Subscription" for one served on a subscription. The control plane's `displayLabel` ("grok-4.6 · xAI API")
+ * names the source; the console says it in words instead of the dot-and-API form.
+ */
+export function modelSource(model: OfferedModel): string {
+  const fromLabel = typeof model.displayLabel === 'string' ? model.displayLabel.split(' · ').slice(1).join(' · ').trim() : '';
+  if (isSubscriptionModel(model)) {
+    const conn = model.connectionName?.trim() || fromLabel || (model.scope === 'personal' ? 'your own plan' : 'a subscription');
+    return `on ${conn}`;
+  }
+  if (fromLabel) return `from ${fromLabel.replace(/\s+API$/, '')}`;
+  const group = providerGroupOf(model);
+  return `from ${group === 'Bedrock' ? 'AWS Bedrock' : group === 'Other' ? model.provider || 'its provider' : group}`;
+}
+
+/** GAP-448: the source on its own line under a model's name: "From OpenAI". */
+export function modelSourceLabel(model: OfferedModel): string {
+  const s = modelSource(model);
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/**
+ * M5(1), (4): a model's name and where it comes from, "test-small, from OpenAI" or "grok-4.6, on Dale's Grok
+ * Subscription" (GAP-448: never the "test-small · OpenAI API" form). A control-plane label without a source is kept.
  */
 export function modelDisplayLabel(model: OfferedModel): string {
-  if (typeof model.displayLabel === 'string' && model.displayLabel.trim()) {
-    return model.displayLabel;
-  }
-  const rawId = model.id?.trim() || model.name;
-  if (isSubscriptionModel(model)) {
-    const conn = model.connectionName?.trim() || (model.scope === 'personal' ? 'Personal Subscription' : 'Subscription');
-    return `${rawId} · ${conn}`;
-  }
-  const group = providerGroupOf(model);
-  const apiLabel = group === 'Bedrock' ? 'AWS Bedrock' : group === 'Other' ? (model.provider || 'API') : `${group} API`;
-  return `${rawId} · ${apiLabel}`;
+  const label = typeof model.displayLabel === 'string' ? model.displayLabel.trim() : '';
+  if (label && !label.includes(' · ')) return label;
+  const rawId = (label ? label.split(' · ')[0].trim() : '') || model.id?.trim() || model.name;
+  return `${rawId}, ${modelSource(model)}`;
 }
 
 /**
@@ -313,6 +344,7 @@ export function toggleApprovedModel(
     approvedModels: remaining,
     currentModel: current,
     primaryModel: primary,
+    ...(state.modelsByWork ? { modelsByWork: Object.fromEntries(Object.entries(state.modelsByWork).filter(([, m]) => m !== modelName)) } : {}),
   };
   if (secondary !== undefined) {
     next.secondaryModel = secondary;
@@ -336,6 +368,7 @@ export function toSetAgentModelsPayload(state: ModelSelectionDraft): SetAgentMod
     currentModel: state.currentModel,
     primaryModel: state.primaryModel,
     secondaryModel: state.secondaryModel ?? null,
+    ...(state.modelsByWork ? { modelsByWork: Object.fromEntries(WORK_MODEL_CHOICES.map(({ kind }) => [kind, state.modelsByWork?.[kind] ?? null])) } : {}),
   };
 }
 
@@ -442,6 +475,7 @@ export function initialDraftFromState(modelsState: AgentModelsState): ModelSelec
     currentModel: modelsState.currentModel,
     primaryModel: modelsState.primaryModel,
     secondaryModel: modelsState.secondaryModel,
+    modelsByWork: { ...modelsState.modelsByWork },
   };
 }
 
@@ -449,6 +483,7 @@ export function isDraftDirty(initial: ModelSelectionDraft, draft: ModelSelection
   if (initial.currentModel !== draft.currentModel) return true;
   if (initial.primaryModel !== draft.primaryModel) return true;
   if ((initial.secondaryModel ?? undefined) !== (draft.secondaryModel ?? undefined)) return true;
+  if (WORK_MODEL_CHOICES.some(({ kind }) => initial.modelsByWork?.[kind] !== draft.modelsByWork?.[kind])) return true;
   if (initial.approvedModels.length !== draft.approvedModels.length) return true;
   const initialSet = new Set(initial.approvedModels);
   return draft.approvedModels.some((m) => !initialSet.has(m));

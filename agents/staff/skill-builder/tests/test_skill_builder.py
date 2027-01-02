@@ -49,6 +49,7 @@ class FakeAPI:
         self.validations = []
         self.systems = []
         self.discovery = None
+        self.registered_as = "pending"
 
     def search_catalog(self, query, capability=None):
         self.ops.append({"op": "search_catalog", "query": query, "capability": capability})
@@ -72,11 +73,11 @@ class FakeAPI:
         self.ops.append({"op": "validate_package", "package": package})
         if self.validations:
             return self.validations.pop(0)
-        return {"ok": True, "valid": True, "tools": [{"name": "transform"}]}
+        return {"ok": True, "valid": True, "dryRun": {"ran": False}}
 
     def register_package(self, package):
         self.ops.append({"op": "register_package", "package": package})
-        return {"ok": True, "admitted": True, "skill": {"id": "json-csv-transform", "version": "1.0.0"}}
+        return {"ok": True, "admitted": False, "skill": {"id": "json-csv-transform", "version": "1.0.0", "status": self.registered_as}}
 
     def attach_skill(self, agent_id, skill_id, version):
         self.ops.append({"op": "attach_skill", "agentId": agent_id, "skillId": skill_id, "version": version})
@@ -163,7 +164,6 @@ class BundleTest(unittest.TestCase):
                 "import { validateSkillBuilderPackage } from './src/skill-builder.ts';"
                 "validateSkillBuilderPackage(readFileSync(process.env.PKG)).then((result) => {"
                 " if (!result.ok || result.manifest.smoke?.dryRun !== true) { console.error(JSON.stringify(result)); process.exit(1); }"
-                " if (!result.tools.some((tool) => tool.name === 'transform')) process.exit(2);"
                 " console.log('ok');"
                 "}).catch((err) => { console.error(err); process.exit(1); });"
             )
@@ -215,23 +215,32 @@ class WorkflowTest(unittest.TestCase):
     def test_novel_json_csv_skill_is_validated_registered_and_attached(self):
         model = FakeModel(says(brief()), says({"template": "json-csv", "id": "json-csv-transform", "name": "JSON CSV Transform", "description": "Deterministic conversion between JSON rows and CSV text."}))
         reply = turn({}, {"content": "Build a JSON to CSV transform for donna"}, self.api, model, self.memory)
-        self.assertEqual(names(self.api), ["search_catalog", "validate_package", "register_package", "attach_skill"])
+        self.assertEqual(names(self.api), ["search_catalog", "validate_package", "register_package"])
         package = unpack(self.api.ops[1]["package"])
         self.assertIn("spec: 1\n", package["skill.yaml"])
         self.assertIn("dryRun: true\n", package["skill.yaml"])
         self.assertIn("def tools(", package["entry.py"])
         self.assertIn("tests/test_transform.py", package)
-        self.assertEqual(self.api.ops[3]["agentId"], "donna")
-        self.assertEqual(self.api.ops[3]["skillId"], "json-csv-transform")
-        self.assertIn("attached it to donna", reply)
+        self.assertIn("without running it", reply)
+        self.assertIn("have not attached it to donna", reply)
         self.assertNotIn("propose_system", names(self.api))
+
+    def test_a_registered_skill_is_attached_when_the_person_says_so_after_approval(self):
+        model = FakeModel(says(brief()), says({"template": "json-csv", "id": "json-csv-transform"}))
+        state = {}
+        turn(state, {"content": "Build a JSON to CSV transform for donna"}, self.api, model, self.memory)
+        self.assertIn("waits for", turn(state, {"content": "is it ready?"}, self.api, model, self.memory))
+        self.assertNotIn("attach_skill", names(self.api))
+        reply = turn(state, {"content": "attach it"}, self.api, model, self.memory)
+        self.assertEqual(self.api.ops[-1], {"op": "attach_skill", "agentId": "donna", "skillId": "json-csv-transform", "version": "1.0.0"})
+        self.assertIn("attached json-csv-transform@1.0.0 to donna", reply)
 
     def test_a_validation_failure_is_fixed_on_the_next_attempt(self):
         bad = "import urllib.request\n\ndef tools():\n    return []\n"
         clean = json_csv_bundle()
         self.api.validations = [
             {"ok": False, "error": "package_invalid", "diagnostics": [{"rule": "SK1.network", "path": "entry.py", "line": 1, "message": "network import", "stderr": "import urllib.request"}]},
-            {"ok": True, "valid": True, "tools": [{"name": "transform"}]},
+            {"ok": True, "valid": True, "dryRun": {"ran": False}},
         ]
         model = FakeModel(
             says(brief(capability="row-cleaner", goal="Clean a row")),
@@ -248,8 +257,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("import urllib.request", model.seen[2][-1]["content"])
         self.assertIn("SK1.network", model.seen[2][-1]["content"])
         self.assertIn("register_package", names(self.api))
-        self.assertIn("attach_skill", names(self.api))
-        self.assertIn("attached it to donna", reply)
+        self.assertNotIn("attach_skill", names(self.api))
+        self.assertIn("have not attached it to donna", reply)
 
     def test_retries_stop_at_the_bound_without_registering(self):
         failure = {"ok": False, "error": "package_invalid", "diagnostics": [{"rule": "SK1.network", "path": "entry.py", "line": 1, "stderr": "import urllib.request"}]}
@@ -313,14 +322,13 @@ class WorkflowTest(unittest.TestCase):
         result = json.loads(checked.stdout)
         self.assertEqual(result["ok"], True)
         self.assertEqual(result["manifest"]["smoke"]["dryRun"], True)
-        self.assertTrue(any(tool["name"] == "transform" for tool in result["tools"]))
         bare = {name: body for name, body in package.items() if not name.startswith("vendor/")}
         missing = validate_with_factory(pack(bare))
         self.assertEqual(missing.returncode, 0, missing.stderr)
         refused = json.loads(missing.stdout)
         self.assertEqual(refused["ok"], False)
         self.assertTrue(any(item.get("rule") == "SK1.vendor" for item in refused["diagnostics"]))
-        self.assertIn("attached it to donna", reply)
+        self.assertIn("have not attached it to donna", reply)
 
     def test_a_missing_system_is_proposed_and_the_user_is_told(self):
         model = FakeModel(

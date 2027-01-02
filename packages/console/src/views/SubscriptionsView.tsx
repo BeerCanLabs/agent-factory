@@ -50,8 +50,13 @@ import {
   validateConnectInput,
   validateDailyTokenCapInput,
   validateSubscriptionModelForm,
+  rollupUsageRows,
+  topAgentsRolledUp,
+  usageDisclosureCount,
   type SubscriptionTab,
 } from './subscriptions-model.js';
+import { screenTitle } from '../copy/screen-names.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 interface SubscriptionsViewProps {
   onNavigateModels?: () => void;
@@ -75,6 +80,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [justConnectedId, setJustConnectedId] = useState<string | null>(null);
 
   // Connect / Reconnect device-code flow state
   const [connectOpenForScope, setConnectOpenForScope] = useState<SubscriptionScope | null>(null);
@@ -147,8 +153,9 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           setNotice(
             res.reconnect
               ? `Reconnected "${res.connection.name}" (${res.connection.scope}).`
-              : `Connected "${res.connection.name}" (${res.connection.scope}). Select models below to admit them to the catalog.`,
+              : `Connected "${res.connection.name}" (${res.connection.scope}). Select models below to add them to the factory.`,
           );
+          if (!res.reconnect) setJustConnectedId(res.connection.id);
           await loadAll();
         }
       } catch (err) {
@@ -245,10 +252,10 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2.5">
             <KeyRound className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
-            <span>Subscriptions &amp; BYOM Connections</span>
+            <span>{screenTitle('subscriptions')}</span>
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-            Connect vendor plans that explicitly permit third-party agent software (§6.9 M5). Tokens live in the Keymaster vault and are never exposed to agents.
+            Connect AI plans whose terms allow use by agent software. Their sign-in tokens stay in the factory's saved logins and are never shown to agents.
           </p>
         </div>
 
@@ -259,7 +266,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               onClick={onNavigateModels}
               className="px-3 py-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
             >
-              Model Catalog
+              {screenTitle('models')}
             </button>
           )}
           <button
@@ -283,7 +290,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               disabled={!callerPrincipal}
               title={
                 callerPrincipal
-                  ? 'Connect your own subscription ($0 BYOM)'
+                  ? 'Connect your own subscription ($0)'
                   : 'Sign in as a user:<id> principal (or use Act-As) to connect a personal subscription'
               }
               className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition"
@@ -372,7 +379,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                 <Loader2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 animate-spin" />
                 <h3 className="text-sm font-bold text-indigo-950 dark:text-indigo-200">
                   {activeSignIn.reconnect
-                    ? 'Complete Vendor Re-Consent in Your Browser'
+                    ? 'Approve again on the provider\'s page in your browser'
                     : activeSignIn.scope === 'personal'
                       ? 'Complete Personal Subscription Sign-In'
                       : 'Complete Factory Subscription Sign-In'}
@@ -422,7 +429,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
 
             <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 rounded-lg p-3.5 flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Vendor Verification URL</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Provider sign-in page</div>
                 <div className="font-mono text-xs text-indigo-700 dark:text-indigo-300 truncate mt-1">
                   {activeSignIn.verificationUrl}
                 </div>
@@ -433,7 +440,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                 rel="noopener noreferrer"
                 className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0"
               >
-                <span>Open Vendor Page</span>
+                <span>Open the provider's page</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             </div>
@@ -462,13 +469,13 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                 {connectOpenForScope === 'personal'
-                  ? 'Connect Personal Subscription ($0 BYOM)'
+                  ? 'Connect your own subscription ($0)'
                   : 'Connect Shared Factory Subscription'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {connectOpenForScope === 'personal'
-                  ? `Stored in your isolated Keymaster vault slice (${callerPrincipal ?? 'user:<id>'}). Usable only on your personal agents at $0 factory budget.`
-                  : 'Stored in the shared Keymaster vault slice. Models admitted by Factory Admins are available across the fleet.'}
+                  ? 'Stored privately for you. Only your own agents can use it, and it costs the factory nothing.'
+                  : 'Stored for the whole factory. Models an admin makes available can be used by every agent.'}
               </p>
             </div>
             <button
@@ -483,7 +490,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor="sub-template-select" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Permitted Vendor Subscription Template
+                Subscription the provider allows
               </label>
               <select
                 id="sub-template-select"
@@ -536,7 +543,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                       rel="noopener noreferrer"
                       className="text-indigo-600 dark:text-indigo-400 underline inline-flex items-center gap-1"
                     >
-                      <span>Vendor Terms {tmpl.permission.statementUrls.length > 1 ? `#${idx + 1}` : ''}</span>
+                      <span>Provider terms {tmpl.permission.statementUrls.length > 1 ? `#${idx + 1}` : ''}</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   ))}
@@ -615,7 +622,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
         <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-300">
           {!callerPrincipal ? (
             <span>
-              You are signed in with a non-user credential (<span className="font-mono">{whoami?.actor}</span>). Sign in via your factory user account (or select a <span className="font-mono">user:&lt;id&gt;</span> in <b>Act-As</b>) to connect or manage personal BYOM subscriptions.
+              You are signed in with a non-user credential (<span className="font-mono">{whoami?.actor}</span>). Sign in via your factory user account (or select a <span className="font-mono">user:&lt;id&gt;</span> in <b>Act-As</b>) to connect or manage your own subscriptions.
             </span>
           ) : (
             <span>Your current grants do not include personal subscription management (<span className="font-mono">subscriptions.own</span>).</span>
@@ -648,15 +655,12 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
             <div className="col-span-2">
               <div className="text-[10px] uppercase tracking-wider font-bold text-slate-500">Top Agents by Subscription Tokens (Month)</div>
               <div className="flex flex-wrap gap-2 mt-1.5">
-                {Object.entries(spend.agents)
-                  .sort(([, a], [, b]) => b.month.totalTokens - a.month.totalTokens)
-                  .slice(0, 5)
-                  .map(([agentId, usage]) => (
+                {topAgentsRolledUp(spend.agents).map((row) => (
                     <span
-                      key={agentId}
+                      key={row.id}
                       className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
                     >
-                      {agentId}: {fmtTokens(usage.month.totalTokens)} tok
+                      {row.label}: {fmtTokens(row.monthTokens)} tok
                     </span>
                   ))}
               </div>
@@ -675,15 +679,15 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-2">
             <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
               {activeTab === 'personal'
-                ? 'No personal BYOM subscriptions connected yet'
+                ? 'No personal subscriptions connected yet'
                 : activeTab === 'factory'
                   ? 'No shared factory subscriptions connected yet'
                   : 'No subscription connections in this factory'}
             </p>
             <p className="text-xs text-slate-500 max-w-lg mx-auto">
               {activeTab === 'personal'
-                ? 'Connect your own ChatGPT Plus/Pro or xAI Grok subscription above to add $0 BYOM models for your personal agents.'
-                : 'Connect a permitted vendor subscription above, then select discovered models to admit into the catalog.'}
+                ? 'Connect your own ChatGPT Plus/Pro or xAI Grok subscription above to add $0 models for your personal agents.'
+                : 'Connect an allowed AI subscription above, then select the models to add to the factory.'}
             </p>
           </div>
         ) : (
@@ -694,6 +698,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               whoami={whoami}
               catalogModels={catalogModelsForConnection(conn, catalogModels)}
               usage={connectionSpendSummary(conn.id, spend)}
+              justConnected={justConnectedId === conn.id}
               reconnecting={reconnectingId === conn.id}
               reconnectAttested={reconnectAttested}
               onToggleReconnect={(open) => {
@@ -711,13 +716,14 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
       </div>
 
       {/* Vendor Permission Records & Prohibited ("Not Offered") Vendors (M5(2)) */}
+      <Disclosure label="Subscriptions you can connect, and those you cannot" count={templates.length + notOffered.length}>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
         {/* Permitted Templates */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Permitted Subscription Templates (§6.9 M5(2), (5))
+              Subscriptions you can connect
             </h3>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -754,14 +760,14 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                   ))}
                 </div>
                 {t.instructions && (
-                  <details className="pt-1 text-xs">
-                    <summary className="cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
-                      Setup instructions ({t.instructions.reviewState === 'approved' ? 'Approved' : t.instructions.label ?? 'Pending human review'})
-                    </summary>
-                    <p className="mt-1.5 text-[11px] whitespace-pre-line text-slate-600 dark:text-slate-400">
+                  <Disclosure
+                    className="pt-1 text-xs"
+                    label={`Setup instructions (${t.instructions.reviewState === 'approved' ? 'Approved' : t.instructions.label ?? 'Pending human review'})`}
+                  >
+                    <p className="text-[11px] whitespace-pre-line text-slate-600 dark:text-slate-400">
                       {t.instructions.instructions}
                     </p>
-                  </details>
+                  </Disclosure>
                 )}
               </div>
             ))}
@@ -773,7 +779,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           <div className="flex items-center gap-2">
             <Ban className="w-4 h-4 text-rose-600 dark:text-rose-400" />
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Consumer Subscriptions Not Offered (§6.9 M5(2))
+              Subscriptions that cannot be connected
             </h3>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -814,6 +820,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           </div>
         </div>
       </div>
+      </Disclosure>
     </div>
   );
 };
@@ -823,6 +830,7 @@ const ConnectionCard: React.FC<{
   whoami: ReturnType<typeof useAuth>['whoami'];
   catalogModels: StoredModel[];
   usage: ReturnType<typeof connectionSpendSummary>;
+  justConnected: boolean;
   reconnecting: boolean;
   reconnectAttested: boolean;
   onToggleReconnect: (open: boolean) => void;
@@ -836,6 +844,7 @@ const ConnectionCard: React.FC<{
   whoami,
   catalogModels,
   usage,
+  justConnected,
   reconnecting,
   reconnectAttested,
   onToggleReconnect,
@@ -966,7 +975,7 @@ const ConnectionCard: React.FC<{
         modelId: check.modelId,
         ...(conn.scope === 'factory' ? { price: check.price } : {}),
       });
-      onNotice(`Admitted "${check.name}" (${check.modelId} · ${conn.name}) to catalog.`);
+      onNotice(`Added "${check.name}" (${check.modelId} · ${conn.name}) to the factory's models.`);
       setCatalogNameInput('');
       if (manualModelAllowed) setModelIdInput('');
       await onReload();
@@ -996,7 +1005,7 @@ const ConnectionCard: React.FC<{
   const handleDisconnect = async () => {
     if (
       !confirm(
-        `Disconnect "${conn.name}"? Its Keymaster grant will be removed and all catalog entries on this connection will be retired.`,
+        `Disconnect "${conn.name}"? Its saved login will be removed and every model from this connection will stop being offered.`,
       )
     ) {
       return;
@@ -1085,7 +1094,7 @@ const ConnectionCard: React.FC<{
                   : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
               }`}
             >
-              {conn.scope === 'personal' ? `Personal BYOM · ${conn.ownerPrincipalId ?? 'owner'}` : 'Factory Shared'}
+              {conn.scope === 'personal' ? 'Personal' : 'Factory Shared'}
             </span>
 
             <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
@@ -1163,7 +1172,7 @@ const ConnectionCard: React.FC<{
           <div>
             <div className="font-bold">Subscription token refresh was refused — Needs Re-consent</div>
             <p className="mt-0.5 text-rose-800 dark:text-rose-300">
-              Gatekeeper skips this connection without retrying refresh until reconnected
+              The factory stops using this connection until you reconnect it
               {conn.discovery?.message ? ` (vendor reason: ${conn.discovery.message})` : ''}. Click <b>Reconnect</b> to sign in again with the same vendor account.
             </p>
           </div>
@@ -1304,20 +1313,46 @@ const ConnectionCard: React.FC<{
           </div>
           <div className="text-[11px] text-slate-500">
             {usage.monthCalls} calls
-            {usage.byAgent.length > 0
-              ? ` · Agents: ${usage.byAgent.map((a) => `${a.agentId} (${fmtTokens(a.monthTokens)})`).join(', ')}`
-              : ''}
           </div>
         </div>
       </div>
 
+      {usage.byAgent.length > 0 && (() => {
+        const rows = rollupUsageRows(usage.byAgent);
+        return (
+          <Disclosure label="Usage by agent" count={usageDisclosureCount(rows)} testId="usage-by-agent">
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-500 font-semibold text-[11px]">
+                  <tr>
+                    <th className="py-2 px-3">Agent</th>
+                    <th className="py-2 px-3 text-right">Tokens this month</th>
+                    <th className="py-2 px-3 text-right">Calls</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {rows.map((row) => (
+                    <tr key={row.id} data-usage-row={row.kind === 'helpers' ? 'helper-runs' : row.id}>
+                      <td className="py-2 px-3 font-mono text-slate-800 dark:text-slate-200">{row.label}</td>
+                      <td className="py-2 px-3 text-right font-mono">{fmtTokens(row.monthTokens)}</td>
+                      <td className="py-2 px-3 text-right font-mono">{row.monthCalls}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Disclosure>
+        );
+      })()}
+
       {/* Admitted Catalog Entries on This Connection */}
+      <Disclosure label="Models added from this subscription" count={catalogModels.length}>
       <div className="space-y-2">
         <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-          <span>Catalog Models Admitted on This Connection ({catalogModels.length})</span>
+          <span>Models added from this subscription ({catalogModels.length})</span>
           {conn.scope === 'personal' && (
             <span className="text-[11px] font-normal text-indigo-600 dark:text-indigo-400">
-              Personal BYOM entries are fixed at $0 and visible only on your personal agents
+              Models from your own plan cost $0 and only your personal agents see them
             </span>
           )}
         </div>
@@ -1337,7 +1372,7 @@ const ConnectionCard: React.FC<{
                   </span>
                   <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
                     {conn.scope === 'personal'
-                      ? '$0.00 / 1M (BYOM)'
+                      ? '$0.00 / 1M (your own plan)'
                       : m.price
                         ? `$${m.price.inputPerMTok} in / $${m.price.outputPerMTok} out`
                         : 'Unpriced'}
@@ -1357,8 +1392,21 @@ const ConnectionCard: React.FC<{
           </div>
         )}
       </div>
+      </Disclosure>
+
+      {/* Discovery warnings stay visible even when the add-model section is closed. */}
+      {discBanner.tone === 'warning' && (
+        <div role="alert" data-discovery-warning={conn.id} className="text-xs text-amber-700 dark:text-amber-400">
+          {discBanner.text}
+        </div>
+      )}
 
       {/* Discovery & Add Model Section */}
+      <Disclosure
+        label="Discover and add models"
+        defaultOpen={catalogModels.length === 0 || justConnected || discBanner.tone === 'warning'}
+        testId="discover-and-add-models"
+      >
       <div className="border-t border-slate-200 dark:border-slate-800 pt-3.5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div
@@ -1414,14 +1462,14 @@ const ConnectionCard: React.FC<{
           <form onSubmit={handleAddModel} className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-3">
             <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
               {conn.scope === 'personal'
-                ? 'Add $0 Personal BYOM Model Entry'
-                : 'Admit Factory Subscription Model Entry'}
+                ? 'Add a $0 model from your own plan'
+                : 'Add this subscription model to the factory'}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  Vendor Model ID {manualModelAllowed ? '(manual entry allowed)' : '(from discovered list)'}
+                  Provider's model name {manualModelAllowed ? '(manual entry allowed)' : '(from discovered list)'}
                 </label>
                 {!manualModelAllowed && conn.discoveredModels ? (
                   <select
@@ -1449,7 +1497,7 @@ const ConnectionCard: React.FC<{
                       }
                     }}
                     placeholder="e.g. grok-4.6 or gpt-5-codex"
-                    aria-label="Vendor model ID"
+                    aria-label="Provider's model name"
                     className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white"
                   />
                 )}
@@ -1471,11 +1519,11 @@ const ConnectionCard: React.FC<{
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  Catalog Pricing (§6.9 M5(1))
+                  Price
                 </label>
                 {conn.scope === 'personal' ? (
                   <div className="px-2.5 py-1.5 rounded bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-mono text-emerald-800 dark:text-emerald-300">
-                    Fixed $0.00 / 1M (Owner BYOM)
+                    Fixed $0.00 / 1M (your own plan)
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -1524,12 +1572,13 @@ const ConnectionCard: React.FC<{
                 className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
               >
                 {addingModel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                <span>{conn.scope === 'personal' ? 'Add $0 BYOM Model' : 'Admit Subscription Model'}</span>
+                <span>{conn.scope === 'personal' ? 'Add $0 model' : 'Add subscription model'}</span>
               </button>
             </div>
           </form>
         )}
       </div>
+      </Disclosure>
     </div>
   );
 };

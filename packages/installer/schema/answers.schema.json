@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beercanlabs.ai/schemas/factory-install-answers/v1.json",
+  "title": "factory install --answers payload (schema_version 1)",
+  "description": "Machine-generated install payload emitted by the installer or website flow. Not hand-authored. Same schema_version 1 record shape; optional tier, cloudflare_free_edge, waf_provider, and tier_overrides. A tunnel token may appear only as a transient field and is never written to the saved deployment record.",
+  "allOf": [{ "$ref": "deployment.schema.json" }],
+  "properties": {
+    "cloudflare_tunnel_token": { "type": "string" }
+  }
+}

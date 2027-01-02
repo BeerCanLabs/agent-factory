@@ -78,13 +78,15 @@ Done: set an agent's spend limit.
 | | |
 |---|---|
 | Look | `/agents`, `/agent <id>`, `/policy <agent>`, `/status`, `/readiness`, `/runs [agent] [--active] [--limit n]`, `/run <id>`, `/ledger [agent] [--limit n]`, `/models`, `/skills`, `/incidents`, `/schedules` |
-| Money | `/spend`, `/report [current\|last]`, `/compute`, `/budgets`, `/budget <agent> <amount> daily\|monthly`, `/factory-budget total=<$> ai=<$> infra=<$> alert=0.8,1` |
+| Money | `/spend`, `/report [current\|last]`, `/work [current\|last]`, `/compute`, `/budgets`, `/budget <agent> <amount> daily\|monthly`, `/factory-budget total=<$> ai=<$> infra=<$> alert=0.8,1` |
 | Subscriptions | `/subscriptions [factory\|personal]`, `/subscription-spend`, `/subscription-connect <template> [personal\|factory] ["name"] --attested [--no-wait]`, `/subscription-signin <signInId>`, `/subscription-reconnect <id> --attested [--no-wait]`, `/subscription-rename <id> "<new name>"`, `/subscription-cap <id> <tokens\|none>`, `/subscription-discover <id>`, `/subscription-add-model <id> <name> <modelId> [inputPer1M outputPer1M]`, `/subscription-retire-model <id> <name>`, `/subscription-disconnect <id>` |
 | Agents | `/pause`, `/resume`, `/isolate`, `/wake`, `/reset`, `/retire`, `/reinstate` `<agent>`; `/cancel <run id>` |
 | Channels (admin) | `factory channels list`, `factory channels add <slack\|discord> "<display name>" <credential name>`, `factory channels remove <id>`, `factory channels test <id>`. A new factory has none. Name a stored credential; never type a secret. An admin cannot link a slack or discord id until a channel of that kind exists (the link route answers `no_channel`); with more than one channel of a kind the link names one with `channel`. Removing a channel marks only the links made through it as channel removed. |
 | Approvals | `/approvals`, `/approve <id> [notes]`, `/reject <id> [notes]` |
 
 `factory readiness` (or `/readiness`) prints the rows of the factory's readiness route (`GET /api/v1/readiness`): what is left before the factory works, in fix order, from stored state with no model call. It is a different command from `factory status`, which stays the infrastructure command when you pass `--deployment <id>` and otherwise shows the factory metrics.
+
+`factory addon approve-setup <name>` lets an add-on set up products after one approval by an admin (AS7); `factory addon setup <name>` shows the approval and `factory addon withdraw-setup <name>` ends it. `--new-per-day` is how many new teams in a day are normal: with more, the add-on is paused until an admin runs `factory addon resume-setup <name>`. `--workspace <agent,...>` lets those agents work on each product's repositories in their workspace. The options are in [Add-on services](design/addon-services.md#how-it-sets-up-products-as7).
 
 `/help` lists them all. Add `--json` for the factory's answer as JSON (values under secret-looking names are hidden). They also run outside the conversation, for scripts:
 

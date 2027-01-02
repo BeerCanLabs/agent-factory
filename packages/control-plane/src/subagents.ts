@@ -7,10 +7,13 @@ import type http from 'node:http';
 import { validateSubagent } from '@beercanlabs/factory-contract';
 import { SubagentStore, type SubagentRecord } from '@beercanlabs/factory-registrar';
 import { randomBytes } from 'node:crypto';
-import { createRun, type Run } from '@beercanlabs/factory-property-manager';
-import { SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { createRun, finishRun, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
+import { registryOf, SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkStanding } from '@beercanlabs/factory-budget';
-import { noteHelperRun } from './helper-wakes.js';
+import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
+import { removeConfig } from './config-store.js';
+import { helperWakesOf, noteHelperRead, noteHelperRun } from './helper-wakes.js';
+import { MAX_TURN_CHARS } from './turn-limits.js';
 import {
   approvedModels,
   catalogEntryOf,
@@ -32,6 +35,42 @@ function storeOf(state: FactoryState): SubagentStore {
 export function subagentsOf(state: FactoryState): Map<string, SubagentRecord> {
   state.subagents ??= storeOf(state).load();
   return state.subagents;
+}
+
+/** The id `spawnSubagent` gives a helper run. */
+const HELPER_RUN = /^(.+)\.helper\.[0-9a-f]{12}$/;
+
+/**
+ * GAP-573, on start: a helper run lives in memory only (E1.4), but a runtime rollout used to save the ones working at
+ * that moment, and a restart loaded them as agents. Each is removed with its configuration and policy, one
+ * `HELPER_LEFTOVER_REMOVED` row each (and `CONFIG_REMOVED` for a configuration). A record is a leftover only when it is marked as a helper run, its id is the one
+ * such a run gets, its helper is or was registered, it was never deployed and no run of it is active; anything else is
+ * kept. No agent a person created carries the mark. Idempotent: a second start finds nothing.
+ */
+export async function removeHelperLeftovers(state: FactoryState): Promise<string[]> {
+  const actor = 'system:helper-cleanup';
+  const removed: string[] = [];
+  const wasRegistered = (id: string) => subagentsOf(state).has(id) || state.ledger.seen('SUBAGENT_REGISTERED', id);
+  for (const agent of [...state.agents.values()]) {
+    const helper = agent.ephemeral?.subagent;
+    if (!helper || HELPER_RUN.exec(agent.id)?.[1] !== helper || agent.createdFrom !== 'configuration' || agent.role !== 'Helper') continue;
+    if (agent.deployedCommit || agent.deployedRuntime || !wasRegistered(helper)) continue;
+    if (state.runs.list({ agentId: agent.id, active: true }).length) continue;
+    // The row first: a start cut off in between says it again and ends the work, rather than removing without a record.
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'HELPER_LEFTOVER_REMOVED', actor });
+    try {
+      await removeConfig(state, agent.id, { actor, reason: 'left over from a helper run (GAP-573)' });
+    } catch (err) {
+      console.error(`[control-plane] leftover of helper run ${agent.id} not removed: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    state.policies.archive([agent.id]);
+    registryOf(state).remove(agent.id);
+    state.agents.delete(agent.id);
+    removed.push(agent.id);
+  }
+  if (removed.length) console.log(`[control-plane] removed what helper runs left in the registry: ${removed.join(', ')}`);
+  return removed;
 }
 
 /** E1.3 (#294): the registered helpers an agent's admin-set policy allows it, by id; none without an allow-list entry. */
@@ -71,6 +110,7 @@ export async function handleSubagents(state: FactoryState, req: http.IncomingMes
     try {
       storeOf(state).save(record);
     } catch (err) {
+      if (err instanceof StateFileDamagedError) throw err;
       console.warn(`[control-plane] failed to persist helper ${record.id}:`, err);
       json(res, 500, { error: 'subagent_not_stored' });
       return true;
@@ -124,6 +164,7 @@ export async function handleSubagents(state: FactoryState, req: http.IncomingMes
     try {
       storeOf(state).save(record);
     } catch (err) {
+      if (err instanceof StateFileDamagedError) throw err;
       console.warn(`[control-plane] failed to persist helper ${record.id} models:`, err);
       json(res, 500, { error: 'subagent_not_stored' });
       return true;
@@ -154,8 +195,32 @@ export function budgetHolder(run: Pick<Run, 'agentId' | 'runId' | 'parentAgentId
 
 export type SpawnOutcome = { status: number; body: Record<string, unknown> };
 
-/** Longest task prompt a parent may pass to one helper run. */
-export const MAX_HELPER_PROMPT_CHARS = 200_000;
+/** Longest task prompt a parent may pass to one helper run: the limit on any turn, so the helper reads all of it. */
+export const MAX_HELPER_PROMPT_CHARS = MAX_TURN_CHARS;
+
+/**
+ * The helper run `run` may read or cancel: one it started itself, or one started by the run whose `helper-run-ended` wake
+ * it is (trigger and input are the factory's, so neither can be forged). Nothing for any other id, known or not.
+ */
+export function ownHelperRun(state: FactoryState, run: Run, helperRunId: string): Run | undefined {
+  const helper = state.runs.get(helperRunId);
+  if (!helper?.parentRunId) return undefined;
+  if (helper.parentRunId === run.runId) return helper;
+  const wake = run.trigger === 'helper-run-ended' ? (run.input as { event?: { parentRunId?: unknown } } | undefined)?.event : undefined;
+  return wake !== undefined && helper.parentAgentId === run.agentId && wake.parentRunId === helper.parentRunId ? helper : undefined;
+}
+
+/**
+ * GAP-544: a run stops a helper run it may read, so a stuck helper does not keep spending. Cancelling one that has
+ * already ended changes nothing and answers with how it ended.
+ */
+export async function cancelHelperRun(state: FactoryState, run: Run, helperRunId: string): Promise<SpawnOutcome> {
+  const helper = ownHelperRun(state, run, helperRunId);
+  if (!helper) return { status: 403, body: { error: 'not_your_helper_run' } };
+  const ended = isTerminal(helper.state) ? helper : await finishRun(state, helper.runId, 'CANCELLED', { actor: `run:${run.agentId}:${run.runId}` });
+  noteHelperRead(state, run, ended);
+  return { status: 200, body: { runId: ended.runId, agentId: ended.agentId, state: ended.state, updatedAt: ended.updatedAt } };
+}
 
 /**
  * E1.4 (#295): a running agent starts a helper run. Dale's decision: the helper runs on the shared agent runtime,
@@ -173,8 +238,11 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
   }
   const helper = subagentsOf(state).get(helperId);
   if (!helper) return { status: 403, body: { error: 'subagent_not_allowed' } };
-  const model = args.model;
   const granted = helperModels(state, helper);
+  // M2 (GAP-552): the model the owner chose for this agent's helpers comes before the one the agent names, when the
+  // helper's own grant has it; otherwise the agent names one as before.
+  const chosen = state.policies.get(parent.agentId)?.modelsByWork?.helper;
+  const model = chosen && granted.includes(chosen) ? chosen : args.model;
   if (typeof model !== 'string' || !model) return { status: 400, body: { error: 'model_required', message: `name one of ${helperId}'s approved models (list_models with subagent)`, approvedModels: granted } };
   // #332: the helper's own grant decides, not the whole factory catalog.
   if (!granted.includes(model)) return { status: 400, body: { error: 'model_not_approved', model, approvedModels: granted } };
@@ -197,6 +265,7 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
   if (!pin?.image) return { status: 503, body: { error: 'shared_runtime_not_configured' } };
 
   // One compute per helper definition and runtime image, with no secrets and no mind-bucket access, made on first use.
+  helperWakesOf(state).assertWritable();
   const computeId = `__helper_${helperId}`; // `__` never starts an agent id, so no agent shares this compute
   const dp = state.deployProvider;
   if (dp) {
@@ -241,7 +310,8 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
   state.agents.set(id, record);
   // E3.2 (#299): GitHub only when the parent has it; the gatekeeper adds the parent's key and forces read-only.
   const routes = state.policies.get(parent.agentId).routes?.includes('github') ? ['models', 'github'] : ['models'];
-  state.policies.setEphemeral(id, { routes, models: [model] });
+  // RT9: a helper works for its parent run's team.
+  state.policies.setEphemeral(id, { routes, models: [model], ...(parent.teamId ? { teams: [parent.teamId] } : {}) });
   let out: { status: number; body: unknown };
   try {
     out = await createRun(state, id, {
@@ -250,6 +320,7 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
       input: { subagent: helperId, instructions: helper.prompt, prompt },
       model,
       parentRunId: parent.runId,
+      ...(parent.teamId ? { teamId: parent.teamId } : {}),
     });
   } catch (err) {
     out = { status: 500, body: { error: 'spawn_failed', message: err instanceof Error ? err.message : String(err) } };

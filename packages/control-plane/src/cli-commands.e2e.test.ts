@@ -103,7 +103,7 @@ const as = async (email: string) => {
 };
 
 /** The read commands, each with arguments that are valid against this factory. */
-const READS = ['agents', 'agent donna', 'policy donna', 'status', 'readiness', 'spend', 'report', 'report last', 'compute', 'budgets', 'runs', 'runs donna --limit 5', 'ledger --limit 5', 'ledger donna', 'models', 'skills', 'incidents', 'schedules', 'approvals', 'subscriptions', 'subscription-spend'];
+const READS = ['agents', 'agent donna', 'policy donna', 'status', 'readiness', 'spend', 'report', 'report last', 'work', 'work last', 'compute', 'budgets', 'runs', 'runs donna --limit 5', 'ledger --limit 5', 'ledger donna', 'models', 'skills', 'incidents', 'schedules', 'approvals', 'subscriptions', 'subscription-spend'];
 
 describe('§6.17 CL11 commands against the real control plane', () => {
   it('CL11 every read command works for a viewer, with no manager, and prints something readable', async () => {

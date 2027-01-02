@@ -23,7 +23,19 @@ export type ModelCapabilities = {
   vision: boolean;
   /** The provider may emit a reasoning/thinking block that must not leak into `content`. */
   reasoning: boolean;
+  /** The fewest prompt tokens the provider caches when asked to. Absent: the factory does not ask this model to. */
+  cacheMinTokens?: number;
 };
+
+/** What a catalog row can do, for listing, sorting and filtering. Runtime serving still uses `modelCapabilities`. */
+export const CATALOG_CAPABILITY_NAMES = ['text', 'images', 'video', 'audio', 'vision', 'reasoning', 'tools'] as const;
+export type CatalogCapability = (typeof CATALOG_CAPABILITY_NAMES)[number];
+
+export type CatalogCapabilityView = {
+  known: boolean;
+  capabilities: CatalogCapability[];
+};
+
 
 const DEFAULT_CHAT: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
   kind: 'chat',
@@ -45,7 +57,12 @@ const CHAT_16K: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
 
 type PartialProfile = Partial<Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'>>;
 
-/** Friendly catalog names and common vendor ids. Longer / more specific keys first. */
+type CatalogProfile = PartialProfile & {
+  /** Whether this known family can use tools. Catalog listing only; `forcedToolChoice` is a different runtime rule. */
+  tools?: boolean;
+};
+
+/** Runtime table, identical to main. Catalog listing uses `CATALOG_BY_NAME`. */
 const BY_NAME: Array<{ test: RegExp; profile: PartialProfile }> = [
   { test: /imagine-video|lyria|tts|transcribe|embedding|aqa\b/i, profile: { kind: 'video', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0 } },
   { test: /imagine-image|flash-image|pro-image|image-quality|image-preview|nano-banana/i, profile: { kind: 'image', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0 } },
@@ -67,12 +84,63 @@ const BY_NAME: Array<{ test: RegExp; profile: PartialProfile }> = [
   { test: /gpt-oss/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
 ];
 
+/** Catalog families. Extra rows and the tools flag stay here so runtime serving does not change. */
+const CATALOG_BY_NAME: Array<{ test: RegExp; profile: CatalogProfile }> = [
+  ...BY_NAME.map((row) => ({ test: row.test, profile: { ...row.profile, tools: row.profile.kind === 'chat' || row.profile.kind === undefined } })),
+  { test: /gpt-4|gpt-5|o[1-9]|chatgpt/i, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true, tools: true } },
+  { test: /llama|mistral|command-r|nova-(lite|pro|micro|premier)/i, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: false, tools: true } },
+];
+
+function catalogFamily(modelId: string): CatalogProfile | undefined {
+  const id = modelId ?? '';
+  for (const row of CATALOG_BY_NAME) {
+    if (row.test.test(id)) return row.profile;
+  }
+  return undefined;
+}
+
 function kindAndIo(modelId: string): Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> {
   const id = modelId ?? '';
   for (const row of BY_NAME) {
     if (row.test.test(id)) return { ...DEFAULT_CHAT, ...row.profile };
   }
   return { ...DEFAULT_CHAT };
+}
+
+function namesFrom(kind: ModelKind | 'audio' | 'embedding', vision: boolean, reasoning: boolean, tools: boolean): CatalogCapability[] {
+  const out: CatalogCapability[] = [];
+  if (kind === 'image') out.push('images');
+  else if (kind === 'video') out.push('video');
+  else if (kind === 'audio') out.push('audio');
+  else if (kind === 'embedding') return out;
+  else out.push('text');
+  if (vision) out.push('vision');
+  if (reasoning) out.push('reasoning');
+  if (tools) out.push('tools');
+  return out;
+}
+
+/**
+ * Capabilities shown on the catalog. Image, live and audio ids are classified first, matching cloud discovery.
+ * Known chat families come from the catalog table, plus a tools flag. Discovery does not return capability metadata,
+ * so an unrecognised model is unknown. Runtime serving still uses `modelCapabilities`.
+ */
+export function catalogCapabilities(modelId: string): CatalogCapabilityView {
+  const id = modelId ?? '';
+  // Cloud discovery skips these even when the runtime table still treats a Gemini id as chat.
+  if (/imagine-video|lyria/i.test(id)) return { known: true, capabilities: ['video'] };
+  if (/imagine-image|flash-image|pro-image|image-quality|image-preview|nano-banana|image/i.test(id)) {
+    return { known: true, capabilities: ['images'] };
+  }
+  if (/tts|transcribe|whisper|speech|native-audio|live/i.test(id)) return { known: true, capabilities: ['audio'] };
+  if (/embedding|embed-|aqa\b|translate/i.test(id)) return { known: true, capabilities: [] };
+  const family = catalogFamily(id);
+  if (!family) return { known: false, capabilities: [] };
+  const kind = family.kind ?? 'chat';
+  const vision = family.vision ?? false;
+  const reasoning = family.reasoning ?? false;
+  const tools = kind === 'chat' ? (family.tools ?? true) : false;
+  return { known: true, capabilities: namesFrom(kind, vision, reasoning, tools) };
 }
 
 /**
@@ -92,16 +160,51 @@ export function modelCapabilities(modelId: string): ModelCapabilities {
     const v = version(current[2], current[3]);
     return {
       ...io,
+      cacheMinTokens: claudeCacheMinimum(current[1], v),
       sampling: v <= 406,
       // Haiku 5.5 still accepts forced tool choice; Opus and Sonnet stop at 5.5.
       forcedToolChoice: current[1] === 'haiku' ? v <= 505 : v < 505,
     };
   }
   const frontier = /claude-(?:fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
-  if (frontier) return { ...io, sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
+  if (frontier) return { ...io, cacheMinTokens: 512, sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
   // Pre-4 naming: claude-3-5-sonnet, claude-2.1, claude-instant-1.2.
   if (/claude-(?:instant|\d)/.test(modelId)) return { ...io, sampling: true, forcedToolChoice: true };
   return { ...io, sampling: false, forcedToolChoice: false };
+}
+
+/** M3: how hard a catalog entry asks its model to think. An owner's setting; an agent never chooses it (M2). */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+export function isEffort(v: unknown): v is Effort {
+  return (EFFORTS as readonly unknown[]).includes(v);
+}
+
+/** The levels a Claude model accepts (checked 2026-12-10); none for a model that rejects the setting. */
+function claudeEfforts(modelId: string): readonly Effort[] {
+  if (/claude-(?:fable|mythos)-/.test(modelId)) return EFFORTS;
+  const m = /claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
+  if (!m) return [];
+  const v = Number(m[2]) * 100 + Number(m[3] ?? 0);
+  if (m[1] === 'haiku') return v >= 505 ? EFFORTS : [];
+  if (v >= 500 || (m[1] === 'opus' && v >= 407)) return EFFORTS;
+  if (v === 406) return ['low', 'medium', 'high', 'max'];
+  return m[1] === 'opus' && v === 405 ? ['low', 'medium', 'high'] : [];
+}
+
+/** The nearest level at or below `effort` that the Claude model accepts, or undefined to leave its default. */
+export function claudeEffort(modelId: string, effort: Effort | undefined): Effort | undefined {
+  const known = claudeEfforts(modelId);
+  return effort && [...known].reverse().find((e) => EFFORTS.indexOf(e) <= EFFORTS.indexOf(effort));
+}
+
+/** Anthropic's minimum cacheable prompt by model (checked 2026-12-10). An unlisted model gets the largest, which only caches less. */
+function claudeCacheMinimum(family: string, v: number): number {
+  if (v >= 505 || (family === 'opus' && v >= 500)) return 512;
+  if (family === 'sonnet' || (family === 'opus' && v === 408)) return 1024;
+  if (family === 'opus' && v === 407) return 2048;
+  return 4096;
 }
 
 /** Whether a Claude model accepts `temperature`/`top_p` (GAP-171). Kept for callers; see `modelCapabilities`. */

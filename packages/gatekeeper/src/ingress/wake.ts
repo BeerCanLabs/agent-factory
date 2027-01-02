@@ -51,6 +51,38 @@ export class UnauthorizedCallerError extends Error {
   }
 }
 
+/** RT6: the agent could not be started for this message, after the factory tried for as long as it does. */
+export class NotStartedError extends Error {
+  constructor() {
+    super('the agent could not be started');
+    this.name = 'NotStartedError';
+  }
+}
+
+/** RT9: the factory could not tell which team the message is for, or the person may not write for this channel's team. */
+export class TeamRefusedError extends Error {
+  constructor(readonly code: 'team_required' | 'team_not_allowed' | 'agent_does_not_serve_team') {
+    super(code);
+    this.name = 'TeamRefusedError';
+  }
+}
+
+/** One sentence for the channel. It names no team: the channel may be open to others. */
+export function teamRefusedText(agentName: string, code: TeamRefusedError['code']): string {
+  if (code === 'team_required') return `*${agentName} works for more than one of your teams and cannot tell which one this is for. Write in your team's own channel, or ask the factory administrator to link this channel to a team.*`;
+  if (code === 'team_not_allowed') return `⛔ *This channel belongs to a team you are not in, so ${agentName} was not given your message. Please contact the factory administrator.*`;
+  return `*${agentName} does not work for this channel's team. Please contact the factory administrator.*`;
+}
+
+type StartAnswer = { runId?: unknown; state?: unknown; error?: unknown };
+/** The factory's answer when the run a message started never got going. */
+const notStarted = (body: StartAnswer): boolean => body.state === 'FAILED' && typeof body.error === 'string' && body.error.startsWith('start failed');
+
+/** One sentence for the channel when the agent could not be started. */
+export function notStartedText(agentName: string): string {
+  return `⚠️ *${agentName} could not be started just now, so your message was not handled. Please send it again in a few minutes.*`;
+}
+
 /** The error for a wake the control plane did not accept; budget and authorization refusals are typed. */
 export function wakeFailure(status: number, body: string, kind: RefusedKind = 'wake'): Error {
   if (status === 402) {
@@ -67,6 +99,14 @@ export function wakeFailure(status: number, body: string, kind: RefusedKind = 'w
       if (parsed.error === 'unauthorized_caller') {
         return new UnauthorizedCallerError(typeof parsed.reason === 'string' ? parsed.reason : undefined);
       }
+    } catch {
+      /* not a json refusal body */
+    }
+  }
+  if (status === 409 || status === 403) {
+    try {
+      const code = (JSON.parse(body) as { error?: unknown }).error;
+      if (code === 'team_required' || code === 'team_not_allowed' || code === 'agent_does_not_serve_team') return new TeamRefusedError(code);
     } catch {
       /* not a json refusal body */
     }
@@ -102,10 +142,63 @@ export type WakePath = {
   deliver(agentId: string, msg: unknown, requester: WakeRequester | undefined, state: { asleep: boolean }): Promise<WakeOrHandoffResult>;
 };
 
-export function createWakePath(opts: { factoryUrl: string; token?: string; fetch?: typeof fetch }): WakePath {
+/** RT3: how long a message is tried again while the control plane restarts, and the waits between tries. */
+export const WAKE_RETRY = { forMs: 5 * 60_000, firstWaitMs: 500, maxWaitMs: 15_000 } as const;
+const RESTARTING = new Set([502, 503, 504]);
+
+const hasMessageId = (msg: unknown): boolean =>
+  Boolean(msg) && typeof msg === 'object' && typeof (msg as { messageId?: unknown }).messageId === 'string' && (msg as { messageId: string }).messageId !== '';
+
+export function createWakePath(opts: { factoryUrl: string; token?: string; fetch?: typeof fetch; retry?: { forMs: number; firstWaitMs: number; maxWaitMs: number } }): WakePath {
   const base = opts.factoryUrl.replace(/\/$/, '');
   const doFetch = opts.fetch ?? fetch;
-  const post = (agentId: string, route: 'wake' | 'conversation', body: string | undefined) =>
+  const retry = opts.retry ?? WAKE_RETRY;
+  /** Per agent, the message being tried again: a later one waits behind it, so a person's messages arrive in order. */
+  const waiting = new Map<string, Promise<unknown>>();
+
+  /**
+   * RT3: a message is sent again under its own id while the control plane does not answer, and the factory takes each id
+   * once. A message without an id could be taken twice, so it is sent once.
+   */
+  const post = async (agentId: string, route: 'wake' | 'conversation', body: string | undefined, msg: unknown): Promise<Response> => {
+    await waiting.get(agentId);
+    const again = async (): Promise<Response> => {
+      const until = Date.now() + retry.forMs;
+      let wait = retry.firstWaitMs;
+      for (;;) {
+        const pause = wait * (0.5 + Math.random() / 2);
+        await new Promise((r) => setTimeout(r, pause));
+        wait = Math.min(wait * 2, retry.maxWaitMs);
+        const last = Date.now() + wait > until;
+        try {
+          const res = await send(agentId, route, body);
+          if (!RESTARTING.has(res.status) || last) return res;
+        } catch (err) {
+          if (last) throw err;
+        }
+      }
+    };
+    let res: Response | undefined;
+    try {
+      res = await send(agentId, route, body);
+      if (!RESTARTING.has(res.status) || !hasMessageId(msg)) return res;
+    } catch (err) {
+      if (!hasMessageId(msg)) throw err;
+    }
+    console.error(`[gatekeeper-ingress] ${route} ${agentId}: the factory is not answering${res ? ` (${res.status})` : ''}; trying again`);
+    const before = waiting.get(agentId);
+    const mine = (before ?? Promise.resolve()).then(again);
+    const settled = mine.then(
+      () => undefined,
+      () => undefined,
+    );
+    waiting.set(agentId, settled);
+    void settled.then(() => {
+      if (waiting.get(agentId) === settled) waiting.delete(agentId);
+    });
+    return mine;
+  };
+  const send = (agentId: string, route: 'wake' | 'conversation', body: string | undefined) =>
     doFetch(`${base}/api/v1/agents/${encodeURIComponent(agentId)}/${route}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}) },
@@ -113,19 +206,21 @@ export function createWakePath(opts: { factoryUrl: string; token?: string; fetch
     });
   const path: WakePath = {
     async wake(agentId, msg, requester) {
-      const res = await post(agentId, 'wake', wakeBody(msg, requester));
+      const res = await post(agentId, 'wake', wakeBody(msg, requester), msg);
       if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
-      const body = (await res.json().catch(() => ({}))) as { runId?: unknown };
+      const body = (await res.json().catch(() => ({}))) as StartAnswer;
+      if (notStarted(body)) throw new NotStartedError();
       return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
     },
     async handoff(agentId, msg, requester) {
-      const res = await post(agentId, 'conversation', wakeBody(msg ?? {}, requester));
+      const res = await post(agentId, 'conversation', wakeBody(msg ?? {}, requester), msg);
       if (res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { runId?: unknown; woke?: unknown };
+        const body = (await res.json().catch(() => ({}))) as StartAnswer & { woke?: unknown };
+        if (notStarted(body)) throw new NotStartedError();
         return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
       }
       const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
-      if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError) throw failure;
+      if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError || failure instanceof TeamRefusedError) throw failure;
       console.error(`[gatekeeper-ingress] handoff ${agentId} ${res.status}`);
     },
     deliver: (agentId, msg, requester, state) => (state.asleep ? path.wake(agentId, msg, requester) : path.handoff(agentId, msg, requester)),

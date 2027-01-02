@@ -28,23 +28,55 @@ export function roleSource(w: Whoami | null | undefined): string {
 
 const list = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
-/** The read-only line in the header. */
-export function decideSummary(w: Whoami | null | undefined): string {
-  if (!w) return '';
-  if (isFleetAdmin(w)) return `Admin: decides everything except decision holds (${roleSource(w)})`;
+/** Agent id to the name a person knows it by; an id with no name shows as itself. */
+export type AgentNames = Readonly<Record<string, string>>;
+
+/** The person's role in a few words, and what it lets them do (GAP-438: one line, said the same everywhere). */
+export interface RoleLine {
+  /** "Admin", "Operator", "Owner of Ada", "Can chat with Ada", "Viewer". */
+  title: string;
+  /** "can chat with Ada and approve what Ada asks for". */
+  detail: string;
+}
+
+const agentsWith = (w: Whoami, privilege: string): string[] =>
+  Object.entries(w.privileges?.agents ?? {}).filter(([, p]) => p.includes(privilege)).map(([id]) => id).sort();
+
+/**
+ * GAP-438 (d17 #1378): the one plain role line. The header shows it, the side panel and the welcome say the same thing.
+ * A fleet viewer who owns one agent is the owner of that agent, never "an agent owner for the whole factory".
+ */
+export function roleLine(w: Whoami | null | undefined, names: AgentNames = {}): RoleLine | null {
+  if (!w) return null;
+  const named = (ids: string[]) => list(ids.map((id) => names[id] || id));
+  if (isFleetAdmin(w)) return { title: 'Admin', detail: 'can change everything, and decide any approval except one that names another person' };
   const owned = decidableAgents(w);
-  const operatesAgents = Object.entries(w.privileges?.agents ?? {}).filter(([, p]) => p.includes('agents.wake')).map(([id]) => id).sort();
-  const isOperator = Boolean(w.roles?.includes('operator'));
-  const head = isOperator ? 'Operator' : operatesAgents.length ? 'Agent owner' : w.roles?.includes('viewer') ? 'Viewer' : 'No role';
-  const runs = isOperator ? 'runs agents' : operatesAgents.length ? `runs ${list(operatesAgents)}` : '';
-  const decides = owned.length ? `approves for ${list(owned)}` : 'approves nothing unless named on a hold';
-  return `${head}: ${[runs, decides].filter(Boolean).join(', ')} (${roleSource(w)})`;
+  const approves = owned.length ? `approve what ${named(owned)} ${owned.length === 1 ? 'asks' : 'ask'} for` : 'approve holds that name you';
+  if (w.roles?.includes('operator')) return { title: 'Operator', detail: `can run every agent and ${approves}` };
+  const chats = agentsWith(w, 'agents.converse');
+  if (owned.length) {
+    const chatsOwned = owned.filter((id) => chats.includes(id));
+    const does = chatsOwned.length ? `chat with ${named(chatsOwned)}` : `run ${named(owned)}`;
+    return { title: `Owner of ${named(owned)}`, detail: `can ${does} and ${approves}` };
+  }
+  if (chats.length) return { title: `Can chat with ${named(chats)}`, detail: 'and approve holds that name you' };
+  if (w.roles?.includes('viewer')) return { title: 'Viewer', detail: 'can look at agents, costs and approvals, and approve holds that name you' };
+  return { title: 'No role', detail: 'can approve only holds that name you' };
+}
+
+/** The read-only line in the header, in plain words: what this person can run, chat with and approve. */
+export function decideSummary(w: Whoami | null | undefined, names: AgentNames = {}): string {
+  const line = roleLine(w, names);
+  if (!line) return '';
+  return line.title.startsWith('Can chat with') ? `${line.title} ${line.detail}` : `${line.title}: ${line.detail}`;
 }
 
 export type ApprovalForDecide = { kind?: string; agentId: string; hold?: { approvers?: string[] } };
 
 /** Whether this person can decide this approval: an admin, the agent's owner, or a person named on a decision hold. */
-export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDecide): boolean {
+export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDecide & { change?: { type?: string } }): boolean {
+  // M6: access to a model kept for approved agents is given by whoever manages the factory's models, never the owner.
+  if (a.kind === 'change' && a.change?.type === 'model-access') return Boolean(w?.roles?.includes('admin') || w?.privileges?.fleet?.includes('models.manage'));
   if (isFleetAdmin(w) && a.kind !== 'decision') return true;
   if (a.kind === 'decision') {
     const me = w?.githubLogin?.toLowerCase();
@@ -57,7 +89,8 @@ export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDe
 }
 
 /** The line shown when the decide control is off: who can decide this approval. */
-export function whoCanDecide(a: ApprovalForDecide & { hold?: { approvers?: string[] } }): string {
+export function whoCanDecide(a: ApprovalForDecide & { hold?: { approvers?: string[] }; change?: { type?: string } }): string {
+  if (a.kind === 'change' && a.change?.type === 'model-access') return 'Only an admin can decide this.';
   if (a.kind === 'change') return `Only an admin or an owner of ${a.agentId} can decide this.`;
   if (a.kind === 'decision') {
     const named = (a.hold?.approvers ?? []).filter((x) => typeof x === 'string' && x.trim());

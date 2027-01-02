@@ -6,7 +6,7 @@ This landing zone provisions the reference Agent Factory architecture on AWS ECS
 
 | Tier | Subnets | Route out | Runs |
 |---|---|---|---|
-| Edge | public, one per AZ (`az_count`: 2 or 3, default 2) | IGW | ALB (HTTPS only, :80 redirects), and the egress point (the `dual_homed` host's second interface, or one NAT gateway per AZ in `nat` mode) |
+| Edge | public, one per AZ (`az_count`: 1, 2 or 3, default 2) | IGW | ALB (HTTPS only, :80 redirects) unless `enable_public_alb` is false, and the egress point (the `dual_homed` host's second interface, or one NAT gateway per AZ in `nat` mode) |
 | Service | private, one per AZ | the egress point: `dual_homed` default route via the gatekeeper-egress host, `nat` one default route per AZ to its own NAT gateway, `none` no route | control plane (1 task, the single ledger writer), gatekeeper-egress, gatekeeper-ingress, console (`console_count`) |
 | Agents | private, one per AZ | **none** — no NAT, no IGW | one Fargate task per run, started by the control plane |
 
@@ -23,12 +23,16 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 | Ingress Rule (`local.ingress`) | Destination SG | Port | Source SG / CIDR | Purpose |
 |---|---|---|---|---|
 | `cp_from_alb` | `control_plane` | 8088 | `alb` | API & MCP tools via ALB |
-| `garrison_from_alb` | `control_plane` | 3000 | `alb` | Garrison Web UI via ALB |
-| `garrison_from_cp` | `control_plane` | 3000 | `control_plane` | Garrison 3D proxy from console (`factory.<domain>/garrison`) |
-| `cp_from_cp` | `control_plane` | 8088 | `control_plane` | Garrison/internal proxy loopback |
+| `console_from_alb` | `console` | 3000 | `alb` | Console via ALB |
+| `console_probe_alb` | `console` | 3001 | `alb` | Console private health probe |
+| `garrison_from_alb` | `garrison` | 3000 | `alb` | Garrison Web UI via ALB (only with Garrison on) |
+| `garrison_from_console` | `garrison` | 3000 | `console` | Garrison 3D proxy from console (`factory.<domain>/garrison`; only with Garrison on) |
+| `cp_from_console`, `cp_from_garrison` | `control_plane` | 8088 | `console`, `garrison` | Factory API for the console and Garrison |
+| `cp_from_cp` | `control_plane` | 8088 | `control_plane` | Control plane loopback |
 | `cp_from_ag` | `control_plane` | 8088 | `agents` | Agent input/result/heartbeat/mailbox |
 | `cp_from_gw` | `control_plane` | 8088 | `gatekeeper_egress` | Run context, ledger sync, connection tokens, catalog sync |
-| `cp_from_dm` | `control_plane` | 8088 | `gatekeeper_ingress` | Ingress wake / handoff |
+| `cp_from_dm` | `control_plane` | 8088 | `gatekeeper_ingress` | Ingress wake / handoff. When the public ALB is omitted, this same rule also carries the API from the Cloudflare tunnel sidecar |
+| `console_from_tunnel` | `console` | 3000 | `gatekeeper_ingress` | Console via Cloudflare tunnel sidecar, when the public ALB is omitted |
 | `gw_from_ag` | `gatekeeper_egress` | 8081 | `agents` | Agent LLM & API tool calls |
 | `gw_from_cp` | `gatekeeper_egress` | 8081 | `control_plane` | Control plane model discovery (`/internal/vendor-models`) |
 | `dm_from_cp` | `gatekeeper_ingress` | 8090 | `control_plane` | Typing activity indicator & presence |
@@ -37,11 +41,15 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 
 - **Agents Egress:** Strictly bounded to `control_plane` (8088), `gatekeeper_egress` (8081), and VPC endpoints (443). Internet route table entry and NAT gateways are omitted (E1, E6).
 - **Services Egress:** `control_plane`, `gatekeeper_egress`, `gatekeeper_ingress`, and `alb` are permitted outbound `0.0.0.0/0` to reach model providers, Discord gateway, IdPs, and webhook targets.
+- **Console and Garrison (P3):** each has its own security group and its own task role with no policies. They reach the control plane, each other's port, add-ons (console only), DNS, and what ECS needs to start and log. They have no path to the ledger file system. On the first upgrade to this layout the console is unreachable for the few minutes its new task takes to replace the old one.
 
+
+- **Start-up identities (P3):** platform services, agents and add-ons each start with their own execution role. The agents' role, and every role the control plane creates, is denied the platform's own secrets, gatekeeper-held keys and Keymaster grants. The add-ons' role reads no secret. The gatekeeper-egress is denied the platform's own secrets.
+- **Endpoints and DNS (E6):** every interface endpoint accepts only this account's identities. Lookups made in the agents' VPC are logged to `/aws/vendedlogs/route53resolver/<name>` for 30 days. `dns_threat_detection = "alert"` or `"block"` adds AWS's detection of data carried in lookups; it has a fixed monthly fee and is off by default. It needs `cloudformation:*` on the deploying role.
 
 ## Resilience and availability
 
-`az_count` (2 or 3, default 2) places the edge, service and agents subnets, the ALB, the EFS mount targets and the interface endpoints across the first N availability zones the region reports. `egress_mode` (default `dual_homed`) decides how many egress points there are. The table says which tiers keep working when one AZ is lost. "Redundant" means a surviving AZ keeps that tier serving without an operator step. The numbers are the defaults unless a row says otherwise.
+`az_count` (1, 2 or 3, default 2) places the edge, service and agents subnets, the ALB, the EFS mount targets and the interface endpoints across the first N availability zones the region reports. `az_count = 1` is for a new Starter install. Lowering `az_count` on an existing install is unsupported. `egress_mode` (default `dual_homed`) decides how many egress points there are. The table says which tiers keep working when one AZ is lost. "Redundant" means a surviving AZ keeps that tier serving without an operator step. The numbers are the defaults unless a row says otherwise.
 
 | Tier | Component | Placement | Redundant? | If one AZ is lost |
 |---|---|---|---|---|
@@ -51,7 +59,7 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 | Edge | Egress point, `none` | none | n/a | No egress, by design (`acknowledge_no_egress`) |
 | Service | Control plane | 1 task (`desired_count = 1`) | **Not redundant** (single ledger writer) | Replacement in a surviving AZ. Under `dual_homed`, if AZ 0 is lost, the replacement control plane starts in a surviving AZ (AZ 1 or AZ 2) but its service-subnet default route goes through the AZ 0 egress host, so it has no outbound internet (IdPs, providers, Cloudflare Access JWKS, webhooks) until AZ 0 returns or the install uses `egress_mode = nat`. See the failover expectation below |
 | Service | gatekeeper-egress, `dual_homed` | 1 task, pinned to the AZ 0 host (`service[0]`) | **Not redundant** | Agent model and tool calls fail until the task runs again in AZ 0 |
-| Service | gatekeeper-egress, `nat` or `none` | `gatekeeper_egress_count` tasks (default 1) on Fargate Spot, across the service subnets | **Only at a count of 2 or more** | With 1 task, a replacement starts in a surviving AZ. With 2 or more, the survivors keep serving |
+| Service | gatekeeper-egress, `nat` or `none` | `gatekeeper_egress_count` tasks (default 1), the first on demand and the rest on Fargate Spot, across the service subnets | **Only at a count of 2 or more** | With 1 task, a replacement starts in a surviving AZ. With 2 or more, the survivors keep serving |
 | Service | gatekeeper-ingress | 1 task (fixed) | **Not redundant** | The Discord and Buzz heads stop until the task restarts. Agents do not use this path |
 | Service | Console | `console_count` tasks (default 1) behind the ALB | **Only at a count of 2 or more, with `FACTORY_CONSOLE_BEARER` off** | With bearer sessions on, a second task breaks sign-in, because session state lives in one task's memory |
 | Service | Garrison (opt-in) | 1 task (fixed), FARGATE_SPOT with no on-demand base | **Not redundant** | The UI is offline until the task restarts |
@@ -75,9 +83,36 @@ A deploy is the same kind of outage: the old task stops before the new one start
 - **The control plane.** One task. Availability is a restart, not a failover.
 - **The `dual_homed` egress point and gatekeeper-egress.** Both are in AZ 0. Adding AZs does not add egress redundancy here (see the next section).
 - **gatekeeper-ingress and Garrison.** Each is one task by design. Ingress holds per-task Discord and Buzz sessions. Garrison is Spot with no on-demand base, so its count is capped at 1.
-- **Defaults.** `gatekeeper_egress_count` and `console_count` are 1 until you raise them. Raising `gatekeeper_egress_count` on `nat` puts model and tool traffic on Fargate Spot with no on-demand fallback.
+- **Defaults.** `gatekeeper_egress_count` and `console_count` are 1 until you raise them. On `nat` the first gatekeeper-egress task is on demand; tasks above it run on Fargate Spot. Keep it at 1 for now: spending limits are not yet counted across several tasks.
 - **Agent runs.** Each run is a single task.
 - **Cross-region.** Nothing here is multi-region. EFS and S3 are not replicated to another region.
+
+### Failed deploys, health and alarms (R5)
+
+- **Rollback.** Every service has ECS's deployment circuit breaker with rollback. After a few failed starts ECS puts the last working version back by itself. The control plane still stops before it starts (LG1), so it is unavailable until the old version is up again. `factory status` then reports the service as rolled back. The next apply tries the new version again. A first install has no earlier version to go back to.
+- **Health.** The control plane, both gatekeepers and the console have a container health check, so ECS replaces a task that hangs. Garrison has only the load balancer's check, because its image is built elsewhere.
+- **Alarms.** Set `alarm_topic_arn` to an SNS topic you made. You hear when a service has had no running task for 5 minutes, when the outbound host stops, when the load balancer returns many server errors, when a read of a factory secret is refused, and when the services report trouble themselves: a ledger checkpoint not written, an event dropped, the ledger out of reach, or many failed model calls. Without a topic the alarms still show in CloudWatch.
+- **What the account must have.** The refused-read alarm needs a CloudTrail trail that records management events. Turning on GuardDuty is recommended. This module makes neither.
+- **Behind the Cloudflare tunnel** there is no load balancer, so there is no server-error alarm yet.
+- **The outbound host** (`dual_homed`) is recovered when its hardware fails, rebooted when its system hangs, and patched weekly (`egress_host_patch_schedule`, default Sunday 03:00 UTC). A patch that needs a reboot stops outbound traffic for a few minutes. The first upgrade to this layout replaces the host once, with the same short stop.
+
+### Platform keys (K7)
+
+`FACTORY_TOKEN`, `GATEKEEPER_INGRESS_TOKEN`, `FACTORY_CALLBACK_SIGNING_KEY`, `FACTORY_AS_SIGNING_KEY` (signs sign-in and run tokens; the control plane alone reads it) and `ECHO_WEBHOOK_SECRET` (the example agent's) live under `factory/<environment>/` in Secrets Manager. Terraform never makes them or holds their values.
+
+- **With the installer**, nothing to do: it creates the missing ones before the apply and passes their ARNs.
+- **With Terraform alone**, create them once before the first apply, with the account's credentials: `node packages/installer/src/service-keys.mjs create --environment prod`. The module then finds them by name. An install from before `FACTORY_AS_SIGNING_KEY` needs this once too: the command makes only what is missing.
+- **Upgrading an install where Terraform made them.** The apply drops them from the state and leaves the secrets as they are, so nothing changes for a running factory. Older versions of the state still hold the old values, so **rotate right after that apply, in the same maintenance window**: run the rotate command below as the last step of the upgrade.
+- **Rotating:** `node packages/installer/src/service-keys.mjs rotate --environment prod --yes`, or one key with `--key <NAME>`. It gives each key a new value and restarts the services that read it. A new `FACTORY_AS_SIGNING_KEY` ends every live run and signs everyone out, and the control plane is unavailable for a minute or two, so pick a quiet time.
+- **Run tokens** are signed with the control plane's private key, and the gatekeeper-egress checks them with the public one. **This needs control-plane and gatekeeper-egress images that support it (TSK-684, TSK-689). With older images the gatekeeper-egress does not start**, so deploy the images and this landing zone together. Runs in progress at that moment end.
+- **Left over:** `FACTORY_RUN_TOKEN_KEY`, `GATEKEEPER_INGRESS_OPERATOR_TOKEN` and `GATEKEEPER_EGRESS_TOKEN` from older installs are read by nothing. Delete them in Secrets Manager when you rotate.
+
+### Private systems, client addresses and agent images
+
+- **Private systems.** Agents reach a private host only if you name it in `gatekeeper_private_hosts` (`host` or `host:port`) and their policy allows it. **When you upgrade, list the private hosts your agents use**, or they stop reaching them.
+- **Undeclared actions.** An action at a connected system that the agent does not declare, or no admin has approved, is refused (`enforce_declared_actions`, on by default). `false` records such actions and still sends them.
+- **Client addresses.** Limits count by the address our own proxies report. The module works out how many there are: 2 behind Cloudflare's proxy and the load balancer, otherwise 1.
+- **Agent image tags** in `factory-dynamic-agents` cannot be moved once published. Deploy the control plane from the same release together with this setting: an older one fails when it rebuilds an existing tag.
 
 ### `dual_homed` pins egress to AZ 0
 
@@ -98,12 +133,10 @@ The agents' subnets carry these interface endpoints (`aws_vpc_endpoint.interface
 | `bedrock-runtime` | Interface |
 | `sts` | Interface |
 | `ecs` | Interface |
-| `ssm` | Interface |
-| `monitoring` | Interface |
 | `s3` (mind bucket and ECR layers only) | Gateway endpoint, no hourly charge |
 | `s3` and `dynamodb` for the service tables | Gateway endpoint, no hourly charge |
 
-**Price.** An interface endpoint bills per hour for each AZ it spans, and per GB processed. At an approximate AWS list price of $0.01 per endpoint-hour per AZ (about $7.30 a month), the nine interface endpoints cost about $0.09 an hour, roughly $66 a month, for each AZ they span. Going from 2 AZs to 3 adds that amount plus data processing. These are approximate list prices. They vary by region, so check the AWS pricing page for your region before you budget.
+**Price.** An interface endpoint bills per hour for each AZ it spans, and per GB processed. At an approximate AWS list price of $0.01 per endpoint-hour per AZ (about $7.30 a month), the seven interface endpoints cost about $0.07 an hour, roughly $51 a month, for each AZ they span. Going from 2 AZs to 3 adds that amount plus data processing. These are approximate list prices. They vary by region, so check the AWS pricing page for your region before you budget.
 
 **NAT gateways** (`nat` mode) bill hourly per NAT gateway and per GB processed. Three AZs mean three NAT gateways' hourly charges.
 
@@ -125,7 +158,37 @@ It also changes `FACTORY_ECS_SUBNETS`, which the control plane receives as the l
 
 ### Lowering `az_count` is not supported
 
-The variable accepts 2 or 3, so a plan that lowers 3 to 2 is valid. It destroys the removed AZ's subnets and EFS mount target and, in `nat` mode, its NAT gateway, EIP and service table. No guard blocks this. A `prevent_destroy` would block teardown for every install, so it is not used. Do not lower `az_count` on a live install.
+The variable accepts 1, 2 or 3, so a plan that lowers 3 to 2 or 2 to 1 is valid Terraform. It destroys the removed AZ's subnets and EFS mount target and, in `nat` mode, its NAT gateway, EIP and service table. No guard blocks this. A `prevent_destroy` would block teardown for every install, so it is not used. Do not lower `az_count` on a live install. `az_count = 1` is supported only for a new install.
+
+## Composable install options
+
+`landing-zones/aws` is one installation. Every resource is driven by the individual option variables below. Starter, Standard and Enterprise are installer t-shirt-size presets: bulk selections of these knobs, not separate Terraform code paths. An install that does not choose a preset keeps today's defaults (`az_count = 2`, `vpc_endpoints_mode = all`, Container Insights on, public ALB on, tunnel off). Any combination of the knobs is valid unless a variable's own validation says otherwise.
+
+| Knob | Default | Example preset: smaller | Example preset: default size | Example preset: larger |
+|---|---|---|---|---|
+| `az_count` | 2 | 1 | 2 | 3 |
+| `control_plane_cpu` / memory | 1024 / 2048 | 512 / 1024 | 1024 / 2048 | 2048 / 4096 |
+| `egress_mode` | `dual_homed` | `dual_homed` | `dual_homed` | `nat` |
+| `vpc_endpoints_mode` | `all` | `minimal` | `minimal` | `all` |
+| `enable_waf` | true | optional | optional | optional |
+| `enable_container_insights` | true | false | true | true |
+| `enable_flow_logs` | true | false | true | true |
+| `enable_public_alb` | true | optional | optional | optional |
+| `enable_cloudflare_tunnel` | false | optional | optional | optional |
+
+`vpc_endpoints_mode = minimal` keeps only the four Interface endpoints an agent or add-on task needs to start: `ecr.api`, `ecr.dkr`, `logs` and `secretsmanager` (about $29 a month for each AZ), with the free S3 and DynamoDB gateway endpoints. Platform services reach the other AWS APIs through the egress point. `off` is the old name for `minimal` and gives the same result. In every mode the agent subnets have no internet route (E6).
+
+**Images for agents and add-ons come from this account's ECR.** The agent subnets reach no other registry, so an image named by a public registry does not start. Copy it into ECR first.
+
+**Upgrading an install that used `off`.** One apply creates the four endpoints, then removes the old route and rules, so agents keep starting throughout. The endpoints' private names apply to the whole VPC: platform services use them too, as they already do in the `all` mode. Before the upgrade, check that no agent or add-on uses an image from another registry.
+
+WAF is optional. `enable_waf` turns AWS WAF on the ALB. `enable_cloudflare_tunnel` turns the Cloudflare Free tunnel (and Cloudflare Free WAF at the edge). The two flags are independent. AWS WAF associates only when the ALB exists. This module does not call the Cloudflare API.
+
+Optional Cloudflare Free tunnel (`enable_cloudflare_tunnel`, default false): the adopter hands the installer the Cloudflare Tunnel token. The installer writes that token into AWS Secrets Manager and passes `cloudflare_tunnel_token_secret_arn` to Terraform. `cloudflared` runs as a sidecar on `gatekeeper-ingress` and reads the token from that secret. The token never goes in tfvars. The ingress security group then allows outbound TCP and UDP 7844 so the sidecar can reach Cloudflare. When the public ALB is omitted, public DNS for factory, auth, and api is a CNAME to `<tunnel-id>.cfargotunnel.com`, not to a load balancer. The installer also writes the tunnel's public hostname routes so those three names reach `console.factory.internal:3000` (or `control-plane.factory.internal:8088` when no console image is set). Those Cloud Map names stay valid when a task restarts.
+
+Example smaller install + Cloudflare Free values: [`examples/starter-cloudflare.tfvars.example`](examples/starter-cloudflare.tfvars.example). Fill the live account, certificate, hostnames and the installer-written secret ARN at apply time. Useful outputs: `alb_dns_name` (empty when the public ALB is omitted), `cloudflare_tunnel_enabled`, `public_alb_enabled`, `vpc_endpoints_mode`, `cloudflare_tunnel_token_secret_arn`.
+
+Changing `vpc_endpoints_mode`, `egress_mode`, the tunnel, the public ALB or WAF on an existing install must not destroy EFS, S3, DynamoDB gateway endpoints, Secrets Manager secrets or agent data. Lowering `az_count` remains unsupported.
 
 ### Migration
 
@@ -159,7 +222,7 @@ All values below are examples.
 |---|---|---|
 | `existing_vpc_id` | `vpc-example` | Enters the mode. Default `null`. |
 | `egress_mode` | `"nat"` | **Required.** `dual_homed` and `none` are rejected with an existing VPC. |
-| `az_count` | `2` | 2 or 3. Every list below must have exactly this many entries. |
+| `az_count` | `2` | 2 or 3 in existing-VPC mode. Every list below must have exactly this many entries. |
 | `existing_edge_subnet_ids` | `["subnet-example-a", "subnet-example-b"]` | One ALB subnet per AZ, in distinct AZs. |
 | `existing_service_subnet_ids` | `["subnet-example-c", "subnet-example-d"]` | One private subnet per AZ, in distinct AZs. |
 | `existing_service_route_table_ids` | `["rtb-example-a", "rtb-example-b"]` | **Explicit.** The route table of each service subnet, one per subnet, never the VPC main table. |
@@ -191,7 +254,7 @@ All are off by default, so the allowlist equals `gatekeeper_egress_routes`. Any 
 
 - Agents subnets (one per AZ) with one route table whose only routes are to the service subnet CIDRs through the peering, and the S3 gateway endpoint route.
 - The island agents security group: egress to the service subnets on 8088 and 8081, and to the endpoints on 443.
-- Interface endpoints `ecr.api`, `ecr.dkr` and `logs`, plus `secretsmanager` only when some agent defines secrets. The other endpoints in the table above are not created in the island.
+- Interface endpoints `ecr.api`, `ecr.dkr`, `logs` and `secretsmanager`. The other endpoints in the table above are not created in the island.
 - An S3 gateway endpoint on the agents route table, with the mind-bucket policy.
 - An association of the island VPC with the factory namespace's private hosted zone, so agents resolve the factory's private names. Under island placement the zone lives in the island VPC instead, and the edge VPC is associated with it.
 
@@ -451,7 +514,7 @@ terraform apply \
 The credentials of systems an admin adds in the console live in Secrets Manager under one reserved prefix, `factory/<environment>/runtime/` (the segment is `runtime_secret_prefix`, default `runtime`), so adding a system needs no Terraform change. Access is one-way:
 
 - The control plane may only write there (`PutSecretValue`, `CreateSecret`, `DescribeSecret`) and is explicitly denied reading (`NeverReadRuntimeSecrets`). The Keymaster's allow on the factory secret wildcard (`KeymasterAgentSecrets`) is unchanged and stays write-only (no read action), so it cannot read the prefix either.
-- The shared execution role and the agent role boundary explicitly deny reading and creating under the prefix, whatever inline policy an agent role is given.
+- The agent start-up role and the agent role boundary explicitly deny reading and creating under the prefix, whatever inline policy an agent role is given.
 - The gatekeeper-egress is the only reader, through its existing allow on the factory prefix (no new Allow).
 - `held_secret_names` and the `NeverReadProviderKeys` deny are unchanged. A secret under the reserved prefix is never injected into an agent container (the ecs.tf agent secrets filter and `agentContainerSecrets` skip it) and is held by the control plane (pre-flight never reads it). If `FACTORY_RUNTIME_SECRET_PREFIX` is unset, only the name list is in force (fail-open, by design).
 - The control plane and the gatekeeper-egress receive the prefix as one new environment entry, `FACTORY_RUNTIME_SECRET_PREFIX`.
@@ -525,4 +588,4 @@ Every task image comes from a variable (`control_plane_image`, `gatekeeper_egres
 
 ## Cost notes
 
-At the defaults (`dual_homed`) there are no NAT gateways. Fixed costs are the ALB, the nine interface endpoints (billed hourly per AZ, two AZs; see [Interface endpoints and their cost](#interface-endpoints-and-their-cost)), EFS, and the always-on control plane, gatekeeper-egress and gatekeeper-ingress tasks. Agents cost nothing while idle.
+At the defaults (`dual_homed`) there are no NAT gateways. Fixed costs are the ALB, the seven interface endpoints (billed hourly per AZ, two AZs; see [Interface endpoints and their cost](#interface-endpoints-and-their-cost)), EFS, and the always-on control plane, gatekeeper-egress and gatekeeper-ingress tasks. Agents cost nothing while idle.

@@ -12,6 +12,7 @@ Work in this order, and do not skip ahead:
 4. When the skill needs an external system, list the factory's systems. If that domain is absent, propose it and say clearly that an admin still has to approve it and that unapproved egress is not bound.
 5. Otherwise draft a `spec: 1` Python skill: a manifest, a module whose `tools()` returns a list of dicts, deterministic tests, and a smoke entry with `dryRun: true`. Pure-Python dependencies belong in `vendor/`. Do not fetch them from the network.
 6. When validation returns diagnostics, fix that defect and try again. Stop after the bounded number of attempts.
-7. Register the package and attach it to the target agent only after validation passes.
+7. Register the package only after validation passes. Validation reads the package and does not run it, so never say the skill was run or tested.
+8. A registered skill waits for the factory's checks and a person's approval. Say so. Attach it to the target agent only once it is approved.
 
 A skill file must not import a provider SDK, open a socket, or shell out. Visibility and owner stay out of `skill.yaml`.

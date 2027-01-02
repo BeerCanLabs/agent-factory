@@ -14,8 +14,8 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { pullMind, pushMind } from '@beercanlabs/factory-hydrate';
-import { activeRun, effectiveMindPrefix } from '@beercanlabs/factory-property-manager';
+import { openMind } from '@beercanlabs/factory-hydrate';
+import { effectiveMindPrefix, liveRuns } from '@beercanlabs/factory-property-manager';
 import { canReadSettings, settingsOf } from './agent-settings.js';
 import { findAgentRecord, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 
@@ -49,6 +49,9 @@ type ParsedAppend = {
   turns: MemoryTurnInput[];
 };
 
+const APPEND_TRIES = 3;
+class NotebookBusyError extends Error {}
+
 export async function handleAgentMemory(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -67,6 +70,9 @@ export async function handleAgentMemory(
   }
   return false;
 }
+
+/** The live run that holds the agent's own notebook. RT9: a team's run holds that team's, not this one. */
+const holderOf = (state: FactoryState, agentId: string) => liveRuns(state, agentId).find((r) => !r.teamId);
 
 async function handleAppend(
   state: FactoryState,
@@ -89,7 +95,7 @@ async function handleAppend(
     json(res, 400, { error: 'invalid_memory_turns', message: parsed.error });
     return;
   }
-  const live = activeRun(state, agentId);
+  const live = holderOf(state, agentId);
   if (live) {
     res.setHeader('Retry-After', '15');
     json(res, 409, {
@@ -102,14 +108,19 @@ async function handleAppend(
   const prefix = mindPrefixOf(state, agentId);
   try {
     const result = await withMindLock(state, prefix, async () => {
-      const dest = mkdtempSync(join(tmpdir(), `factory-mind-${agentId}-`));
-      try {
-        pullMind(state.mind!.store, prefix, dest);
-        const written = appendTurns(join(dest, NOTEBOOK_FILE), parsed.value);
-        pushMind(state.mind!.store, prefix, dest);
-        return written;
-      } finally {
-        rmSync(dest, { recursive: true, force: true });
+      // AM6: a run can start and save while this is written. The append is then made again on what that run saved.
+      for (let attempt = 1; ; attempt++) {
+        const dest = mkdtempSync(join(tmpdir(), `factory-mind-${agentId}-`));
+        try {
+          const mind = await openMind(state.mind!.store, prefix, dest, { runId: 'memory-append', dropOnConflict: true });
+          const written = appendTurns(join(dest, NOTEBOOK_FILE), parsed.value);
+          // A run that began meanwhile has read the notebook as it was: saving now would set that run's own saves aside.
+          if (holderOf(state, agentId)) throw new NotebookBusyError();
+          if ((await mind.save()) !== 'conflict') return written;
+          if (attempt >= APPEND_TRIES) throw new NotebookBusyError();
+        } finally {
+          rmSync(dest, { recursive: true, force: true });
+        }
       }
     });
     json(res, 201, {
@@ -120,6 +131,11 @@ async function handleAppend(
       channel: parsed.value.channel,
     });
   } catch (err) {
+    if (err instanceof NotebookBusyError) {
+      res.setHeader('Retry-After', '15');
+      json(res, 409, { error: 'notebook_in_use', message: 'a run is using this agent\'s notebook; retry after it ends' });
+      return;
+    }
     console.error(`[control-plane] memory append for ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
     json(res, 500, { error: 'memory_append_failed' });
   }
@@ -146,13 +162,13 @@ async function handleSummary(
   const turnsLimit = boundedInt(url.searchParams.get('turns'), 20, 1, MAX_TURNS_PER_SESSION);
   const settings = settingsOf(state, agentId);
   const seesSoul = canReadSettings(state, principal, agentId);
-  const live = activeRun(state, agentId);
+  const live = holderOf(state, agentId);
   const prefix = mindPrefixOf(state, agentId);
   try {
     const recentSessions = await withMindLock(state, prefix, async () => {
       const dest = mkdtempSync(join(tmpdir(), `factory-mind-${agentId}-`));
       try {
-        pullMind(state.mind!.store, prefix, dest);
+        await openMind(state.mind!.store, prefix, dest);
         return readSummary(join(dest, NOTEBOOK_FILE), sessionLimit, turnsLimit);
       } finally {
         rmSync(dest, { recursive: true, force: true });

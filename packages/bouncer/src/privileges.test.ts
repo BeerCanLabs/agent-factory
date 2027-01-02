@@ -53,6 +53,7 @@ const CENSUS: Record<string, Role> = {
   'egress.routes.read': 'gatekeeper-egress',
   'egress.models.read': 'gatekeeper-egress',
   'egress.connections.token': 'gatekeeper-egress',
+  'egress.addons.assertion': 'gatekeeper-egress',
   'egress.subscription-windows.read': 'gatekeeper-egress',
   'egress.subscription-windows.write': 'gatekeeper-egress',
   'registry.register': 'admin',
@@ -123,12 +124,17 @@ const CENSUS: Record<string, Role> = {
   'subscriptions.manage': 'admin',
   'subscriptions.own': 'viewer',
   'fleet.state.set': 'admin',
+  'addons.read': 'admin',
+  'addons.manage': 'admin',
 };
 // Held by one service role alone; an admin does not hold them. `runs.attest-requester` moved from `operator` to
 // `gatekeeper-ingress` (TSK-111): the old rule no longer matches it, so the proof below reads it from here.
 const EXCLUSIVE: Record<string, Role> = {
   'ledger.attest-run-actor': 'gatekeeper-egress',
   'egress.connections.token': 'gatekeeper-egress',
+  'egress.addons.assertion': 'gatekeeper-egress',
+  // S1 (GAP-522): a gated secret goes only to the service that injects it.
+  'egress.keymaster.checkout': 'gatekeeper-egress',
   'egress.models.failover': 'gatekeeper-egress',
   'egress.subscription-windows.read': 'gatekeeper-egress',
   'egress.subscription-windows.write': 'gatekeeper-egress',
@@ -160,7 +166,7 @@ const principal = (roles: Role[]): Principal => ({ actor: 'test:a', roles });
 
 describe('authorize', () => {
   it('the census has exactly the PRIVILEGES names', () => {
-    assert.equal(PRIVILEGES.length, 113);
+    assert.equal(PRIVILEGES.length, 116);
     assert.deepEqual([...PRIVILEGES].sort(), Object.keys(CENSUS).sort());
   });
 

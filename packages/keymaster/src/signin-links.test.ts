@@ -16,4 +16,15 @@ describe('K4 sign-in link rule', () => {
     assert.equal(r.removed, 3);
     assert.ok(!r.text.includes('http'));
   });
+
+  it('a connect link on the console host is kept, and one on any other host is removed', () => {
+    const consoleLink = 'https://console.example.test/api/v1/connections/ga-owner-check/google/start?scopes=email';
+    const kept = stripSignInLinksFromText(`${consoleLink} ${INVENTED}`, ['https://api.example.test', 'https://console.example.test']);
+    assert.equal(kept.removed, 2);
+    assert.ok(kept.text.includes(consoleLink));
+    assert.ok(!kept.text.includes('linkedin.com'));
+    const stripped = stripSignInLinksFromText(consoleLink, 'https://api.example.test');
+    assert.equal(stripped.removed, 1);
+    assert.ok(!stripped.text.includes('console.example.test'));
+  });
 });

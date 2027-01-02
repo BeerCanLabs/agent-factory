@@ -8,28 +8,30 @@
  * Stored in the control-plane data directory (`tour-seen.json`), keyed by the person's principal.
  */
 import type http from 'node:http';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { personOf } from './identity-links.js';
 
 export type TourSeen = { welcome: boolean; setup: boolean };
 
-let tmpSeq = 0;
+type Doc = { version: 1; people: Record<string, Partial<TourSeen>> };
 
 export class TourSeenStore {
   private readonly byPerson = new Map<string, TourSeen>();
 
-  constructor(private readonly filePath?: string) {
-    if (filePath && existsSync(filePath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as { people?: Record<string, Partial<TourSeen>> };
-        for (const [who, v] of Object.entries(parsed?.people ?? {})) {
-          if (v && typeof v === 'object') this.byPerson.set(who, { welcome: v.welcome === true, setup: v.setup === true });
-        }
-      } catch {
-        // An unreadable file starts empty: the worst case is a tour shown once more.
-      }
+  private readonly file?: StateFile<Doc>;
+
+  constructor(filePath?: string) {
+    if (!filePath) return;
+    this.file = new StateFile<Doc>(filePath, {
+      parse: (raw) => {
+        const people = (raw as Doc | null)?.people;
+        if (!people || typeof people !== 'object') throw new Error('not a list of people');
+        return raw as Doc;
+      },
+    });
+    for (const [who, v] of Object.entries(this.file.read()?.people ?? {})) {
+      if (v && typeof v === 'object') this.byPerson.set(who, { welcome: v.welcome === true, setup: v.setup === true });
     }
   }
 
@@ -38,6 +40,7 @@ export class TourSeenStore {
   }
 
   set(person: string, patch: Partial<TourSeen>): TourSeen {
+    this.file?.assertWritable();
     const next = { ...this.get(person), ...patch };
     this.byPerson.set(person, next);
     this.save();
@@ -45,13 +48,10 @@ export class TourSeenStore {
   }
 
   private save(): void {
-    if (!this.filePath) return;
-    mkdirSync(dirname(this.filePath), { recursive: true });
+    if (!this.file) return;
     const people: Record<string, TourSeen> = {};
     for (const [k, v] of [...this.byPerson.entries()].sort(([a], [b]) => a.localeCompare(b))) people[k] = v;
-    const tmp = `${this.filePath}.${process.pid}.${++tmpSeq}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, people }, null, 2));
-    renameSync(tmp, this.filePath);
+    this.file.write({ version: 1, people });
   }
 }
 

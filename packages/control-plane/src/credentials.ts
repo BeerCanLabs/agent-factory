@@ -16,7 +16,10 @@ import { secretPresent, writableProvider, type SecretProvider } from '@beercanla
 import { assessCredentials, assessPlatformCredentials, submittableSecrets, summarize, type CredentialItem, type CredentialSummary } from '@beercanlabs/factory-keymaster';
 import { requirePrivilege, json, type FactoryState } from './app.js';
 import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';
-import { consentUnavailable, getConnections } from './connections.js';
+import { browserSessionOrigin } from './browser-origin.js';
+import { consentUnavailable, effectiveConnections, getConnections } from './connections.js';
+import { signsForTeams } from './addon-setup.js';
+import { webhookCredentials } from './webhook-triggers.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { isGithubAppKeyMaterial } from './github-app-setup.js';
 import { invalidateGithubApp } from './github-app-install.js';
@@ -39,7 +42,7 @@ const presence = new WeakMap<FactoryState, Map<string, { at: number; present: Pr
 export function invalidateCredentials(state: FactoryState): void {
   summaries.delete(state);
   presence.delete(state);
-  for (const p of state.providers) listings.delete(p);
+  for (const p of state.providers ?? []) listings.delete(p);
 }
 
 /** Cached presence check; concurrent callers share one lookup, and a failed lookup is not cached. */
@@ -99,11 +102,13 @@ export async function agentCredentials(state: FactoryState, agentId: string): Pr
   if (isBuiltin(agent)) return [];
   const km = getConnections(state);
   const enc = encodeURIComponent(agentId);
-  const base = state.publicBaseUrl?.replace(/\/$/, '') ?? '';
+  // The consent link a person opens. The session cookie is host-only, so this is the console (or login) host,
+  // not the API public base, when those differ.
+  const base = browserSessionOrigin(state) ?? '';
   const items = await assessCredentials({
     agentId,
-    secrets: declaredCredentials(agent),
-    connections: agent.connections ?? [],
+    secrets: [...declaredCredentials(agent), ...webhookCredentials(state, agent)],
+    connections: await effectiveConnections(state, agentId),
     getProvider: (name) => state.systems?.getConnectionProvider(name),
     gatekeeperEgressHeld: state.gatekeeperEgressHeldSecrets ?? new Set(),
     present: (name) => cachedPresent(state, name),
@@ -180,8 +185,8 @@ async function submitCredential(state: FactoryState, req: http.IncomingMessage, 
   const held = state.gatekeeperEgressHeldSecrets ?? new Set<string>();
   if (held.has(name)) return noStore(res, 409, { error: 'managed_by_platform', name, message: 'the factory gatekeeper-egress holds this credential for every agent; supply it as a platform credential', path: platformSubmitPath(name) });
   const allowed = submittableSecrets({
-    secrets: declaredCredentials(agent),
-    connections: agent.connections ?? [],
+    secrets: [...declaredCredentials(agent), ...webhookCredentials(state, agent)],
+    connections: await effectiveConnections(state, agentId),
     gatekeeperEgressHeld: held,
     getProvider: (name) => state.systems?.getConnectionProvider(name),
   });
@@ -207,6 +212,9 @@ async function writeCredential(state: FactoryState, req: http.IncomingMessage, r
   // Redact it everywhere from now on (S1 backstop), before anything else can see it.
   state.secretValues.add(value);
   const existed = await secretPresent(name, state.providers);
+  // AS7, RT9: this one lets its holder start an agent for other people's teams. Asked last, so an approval given while the
+  // value was still on its way counts.
+  if (signsForTeams(state, name) && !(await requirePrivilege(req, res, state, 'policy.set'))) return;
   try {
     await writer.put(name, value);
   } catch {

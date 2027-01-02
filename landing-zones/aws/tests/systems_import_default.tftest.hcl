@@ -52,6 +52,37 @@ variables {
 
 # Values the plan leaves unknown (generated ids and ARNs) that feed the control-plane task definition. Pinned during plan so
 # the task definition JSON is evaluable without an apply, and nothing is created (the module's prevent_destroy resources never exist).
+# §6.20 (TSK-516): the add-on host settings the control plane is given.
+override_resource {
+  target          = aws_security_group.addons
+  override_during = plan
+  values          = { id = "sg-addons" }
+}
+
+override_resource {
+  target          = aws_efs_file_system.addons
+  override_during = plan
+  values          = { id = "fs-addons", arn = "arn:aws:elasticfilesystem:us-example-1:123456789012:file-system/fs-addons" }
+}
+
+override_resource {
+  target          = aws_iam_role.addon_task
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/addon-task" }
+}
+
+override_resource {
+  target          = aws_iam_role.execution
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/execution" }
+}
+
+override_resource {
+  target          = aws_service_discovery_private_dns_namespace.factory
+  override_during = plan
+  values          = { id = "ns-example", hosted_zone = "Z0000000000000" }
+}
+
 override_resource {
   target          = aws_security_group.agents
   override_during = plan
@@ -71,14 +102,25 @@ override_resource {
 }
 
 override_resource {
+  target          = aws_iam_role.addon_execution
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example" }
+}
+
+override_resource {
   target          = aws_iam_role.accountant
   override_during = plan
   values          = { arn = "arn:aws:iam::123456789012:role/example" }
 }
 
 override_resource {
-  target          = aws_secretsmanager_secret.generated
+  target          = aws_iam_role.memory_access
   override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example" }
+}
+
+override_data {
+  target          = data.aws_secretsmanager_secret.platform_key
   values          = { arn = "arn:aws:secretsmanager:us-example-1:123456789012:secret:example" }
 }
 
@@ -108,6 +150,39 @@ run "default_is_empty" {
   assert {
     condition     = local.gatekeeper_egress_allowlist == var.gatekeeper_egress_routes
     error_message = "with every feature off the allowlist is the model routes unchanged"
+  }
+}
+
+# §6.20 AS6 (GAP-540): the gatekeeper-egress is told where add-ons are; the agents are not.
+run "gatekeeper_egress_knows_the_addon_address" {
+  command = plan
+
+  assert {
+    condition     = [for e in jsondecode(aws_ecs_task_definition.gatekeeper_egress[0].container_definitions)[0].environment : e.value if e.name == "FACTORY_GATEKEEPER_ADDON_UPSTREAM"] == ["http://factory-addon-{name}.${local.ns}:{port}"]
+    error_message = "the gatekeeper-egress task has the add-on address, as the console has"
+  }
+}
+
+# E11 (GAP-070): an undeclared action is refused unless the operator turns that off.
+run "undeclared_actions_are_refused_by_default" {
+  command = plan
+
+  assert {
+    condition     = [for e in jsondecode(aws_ecs_task_definition.gatekeeper_egress[0].container_definitions)[0].environment : e.value if e.name == "FACTORY_ENFORCE_DECLARED_ACTIONS"] == ["true"]
+    error_message = "the gatekeeper-egress refuses undeclared actions by default"
+  }
+}
+
+run "refusing_undeclared_actions_can_be_turned_off" {
+  command = plan
+
+  variables {
+    enforce_declared_actions = false
+  }
+
+  assert {
+    condition     = [for e in jsondecode(aws_ecs_task_definition.gatekeeper_egress[0].container_definitions)[0].environment : e.value if e.name == "FACTORY_ENFORCE_DECLARED_ACTIONS"] == ["false"]
+    error_message = "enforce_declared_actions = false reaches the gatekeeper-egress"
   }
 }
 

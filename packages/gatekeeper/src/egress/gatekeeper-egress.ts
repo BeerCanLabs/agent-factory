@@ -3,23 +3,33 @@ import https from 'node:https';
 import net from 'node:net';
 import stream from 'node:stream';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { RunTokens } from '@beercanlabs/factory-auth';
-import { canonicalizeRouteRequest, checkHold, checkToolApproval, describeHeldRequest, type HoldRule, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
+import type { RunTokenVerifier } from '../run-token/index.js';
+import { canonicalizeRouteRequest, checkHold, gatedSecretOf, shownHeaders, type SecretCheckout, type SecretCheckoutOutcome, isDeclaredAction, isGrantedAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
+import { checkStanding, costUsd, isZeroPrice, priceFor, workOfCall, type Price, type WorkKind } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, addUsage, applyMaxTokens, badRequestReason, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, modelForWork, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type EmptyAnswers, type ModelAdapter, type ModelCatalog, type ModelPolicy, type ModelsByWork, type ModelUsage, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
-import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, newToolResults, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
+import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, carriesEarlierTurns, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, newToolResults, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
 import { readOnlyVerdict } from './read-only.js';
 import { readDocsBody, SKILL_DOCS_ROUTE_ID, type DocsRouteLike } from './skill-docs.js';
 import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, parseBillingSecret, signBillingRequest } from './aws-billing.js';
 import { gcpBillingActionOf, gcpTokenCache, isGcpSaJwt, mintGcpAccessToken, parseServiceAccount } from './gcp-billing.js';
 import { ProgressCall, ProgressEmitter, type ProgressEvent, type ProgressOptions } from '@beercanlabs/factory-inspector';
 import { handleBuzzRoute } from './buzz.js';
+import { BudgetHolds, estimateInputTokens, type Hold, type Payer } from './holds.js';
+import { CredentialCache } from './credential-cache.js';
+import { EchoGuard } from './echo-guard.js';
+import { notByHostBody, notDeclaredBody, notGrantedBody } from './action-grants.js';
+import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
+import { ADDON_ASSERTION_HEADER } from '@beercanlabs/factory-auth';
+import { addonRoute, isAddonHost, type CiJob, type WorkspaceSetting } from '@beercanlabs/factory-contract';
+import { addonHeaders, addonTemplateProblem, addonUpstream, matchAddonAction, parseAddonUrl, type RunAddon } from './addon-route.js';
+import { ciCall, download, type CiCall } from './ci-jobs.js';
+import { MAX_PUSH_BYTES, defaultBranchOf, readPush, workspaceCall } from './workspace.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
 export type Route = {
@@ -101,10 +111,29 @@ export type Policy = {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  /** M2 (GAP-552): the approved model the owner chose for scheduled, background or helper work. */
+  modelsByWork?: ModelsByWork;
+  /** RT10: the repositories and package sites of the agent's workspace. */
+  workspace?: WorkspaceSetting;
+  /** RT10: the CI jobs the agent may start. */
+  ciJobs?: CiJob[];
 };
 
 export type RunContext = {
-  run: { runId: string; agentId: string; state: string; live: boolean; model?: string };
+  /** §6.20 AS6: the add-ons this run may call, and what it may do there. Absent (an older control plane): none. */
+  addons?: RunAddon[];
+  /** Changes whenever a credential this agent may use is replaced, revoked or removed (K3). Absent: kept ones expire by time. */
+  credentialGeneration?: number | string;
+  /** The secrets the agent declares as gated (for a helper, its parent's): each is used only for one approved request (S1). */
+  gatedSecrets?: string[];
+  /**
+   * E11: every action the agent may take at each connected system, reads included; anything else there is refused.
+   * Absent for the factory's own agents, and from an older control plane: then only `grantedActions` is judged.
+   */
+  actionGrants?: SkillActionHoldRule[];
+  /** Every action the agent and its adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
+  grantedActions?: DeclaredAction[];
+  run: { runId: string; agentId: string; state: string; live: boolean; model?: string; /** What started it, from the run record (GAP-551). */ work?: WorkKind };
   agentState: string;
   isBuiltin?: boolean;
   /**
@@ -132,6 +161,11 @@ export type RunContext = {
   access?: { restricted: false } | { restricted: true; routes: Record<string, 'allowed' | 'denied'> };
   /** Whether the run requester is authorized to manage models (§6.9 M2, GAP-210, TSK-287). */
   canManageModels?: boolean;
+  /**
+   * M6 (GAP-460): the restricted catalog models this agent holds an access approval for. A restricted entry not listed
+   * is never served, in training, on a pin or in failback; absent (an older control plane) means none.
+   */
+  modelAccess?: string[];
   /** S23 (D31): effective per-action hold rules from the agent's adopted skills (`manifestHold || overrideHold`). */
   skillHolds?: SkillActionHoldRule[];
   /**
@@ -147,6 +181,12 @@ export type RunContext = {
 
 /** S24: header a runtime sets on a factory model API call made on behalf of one of its adopted skills. */
 export const SKILL_CONTEXT_HEADER = 'x-factory-skill';
+
+/**
+ * GAP-552: the header a runtime sets to `background` on a model call for a background task, which runs inside the
+ * conversation's own run. Only the runtime knows this, so it is a claim, believed for no more than `workOfCall` allows.
+ */
+export const WORK_HEADER = 'x-factory-work';
 
 export type RunModelsInfo = {
   agentId: string;
@@ -166,6 +206,8 @@ export type ControlClient = {
   consumeApproval(approvalId: string): Promise<boolean>;
   /** E9: hold a request for review, or find the hold for the identical request. Absent: held routes refuse every hold. */
   holdRequest?(req: HoldRequest): Promise<HoldOutcome>;
+  /** S1: a gated secret's value for one approved request; it uses up the approval. Absent: gated secrets cannot be used. */
+  checkoutSecret?(req: SecretCheckout): Promise<SecretCheckoutOutcome>;
   /** Keymaster access token for a live run's agent connection (§6.11). */
   connectionToken?(req: { runId: string; agentId: string; connection: string; scopes?: string[] }): Promise<ConnectionTokenResult>;
   /**
@@ -189,6 +231,9 @@ export type ControlClient = {
     | { connection: string; action: 'open'; kind: 'plan-limit' | 'tier-refused'; code: string; resetAt?: string }
     | { connection: string; action: 'close'; by: 'reset' | 'probe' }
     | { connection: string; action: 'probe' }): Promise<{ opened?: boolean; closed?: boolean; granted?: boolean; window?: LimitWindowView }>;
+  /** §6.20 AS6: the factory's signed word for who is calling one add-on, for one call. Absent, or any failure: the call is not sent. */
+  addonAssertion?(req: { runId: string; agentId: string; addon: string }): Promise<{ ok: true; assertion: string; jti: string } | { ok: false; status: number; error: string }>;
+  /** Resolves once the control plane has accepted the row; rejects when it was refused, failed or never arrived (E5). */
   ledger(event: Record<string, unknown>): Promise<void>;
   /** Circuit breaker: returns false when the ledger endpoint is known-unreachable. */
   ledgerAvailable?(): boolean;
@@ -221,7 +266,7 @@ export type ControlClient = {
 export type GatekeeperEgressOptions = {
   routes: Route[];
   prices: Record<string, Price>;
-  runTokens: RunTokens;
+  runTokens: RunTokenVerifier;
   control: ControlClient;
   providers: SecretProvider[];
   /**
@@ -237,6 +282,12 @@ export type GatekeeperEgressOptions = {
   maxBodyBytes?: number;
   /** Inactivity timeout on the upstream socket. Defaults to 180s so a long upload or a slow origin can finish. */
   upstreamTimeoutMs?: number;
+  /** M2: how long one factory model API call may take in all. Must be under the agent runtime's own limit (300 s). Default 285 s. */
+  modelDeadlineMs?: number;
+  /** M2: how long a provider may send nothing before the next model is tried. Default 60 s. */
+  modelSilenceMs?: number;
+  /** Tests: replaces the wait before a busy provider is tried once more. */
+  busyRetryWaitMs?: () => number;
   meter?: Meter;
   /** Offered models for the `models` route (operations config, M3). */
   modelCatalog?: ModelCatalog;
@@ -255,14 +306,35 @@ export type GatekeeperEgressOptions = {
   subscriptionWindowCacheMs?: number;
   /** How often to look for plan-limit windows that need a probe (ms); default 60_000. 0 turns the timer off (probes then run only when a call meets the window). */
   subscriptionProbeIntervalMs?: number;
-  /** The factory's public URL (K4): the only host a sign-in link in a message may point at. */
+  /** The factory's public URL (K4): a host a sign-in link in a message may point at. */
   factoryPublicUrl?: string;
+  /**
+   * Other factory hosts a person's browser session lives on (the console, the login host).
+   * A connect link on one of these is the factory's own link. Any other sign-in URL is still removed.
+   */
+  factoryBrowserUrls?: readonly string[];
   /** Batching for run progress events (defaults: every 250 ms, 50 per batch, at most 1000 queued). */
   progress?: ProgressOptions;
   /** How often to refresh routes from control plane (ms); default 10_000. */
   routeRefreshIntervalMs?: number;
   /** Delays between start-up route fetch attempts (bounded; then routes load lazily on use). Default about 30 s in all. */
   routeStartRetryMs?: number[];
+  /**
+   * E1: private hosts the operator lets agents reach, by name (`host` or `host:port`). Without an entry, a granted host
+   * or a factory system that resolves to a private or loopback address is refused. Never link-local or metadata.
+   */
+  privateHosts?: readonly string[];
+  /** §6.20 AS6: where this landing zone puts add-ons, as `http://factory-addon-{name}[.<namespace>]:{port}` or Cloud Run's address. Absent: none can be reached. */
+  addonUpstream?: string;
+  /** §6.20 AS6: where the platform itself checks who calls an add-on (Cloud Run), a token that names this process to one address. */
+  addonIdentity?: (origin: string) => Promise<string>;
+  /** Tests: replaces the system resolver for agents' connections. */
+  resolveHost?: Resolve;
+  /** How often each open tunnel's run is checked (default 1 s), and how long a tunnel outlives checks that fail (default 30 s). */
+  tunnelCheckMs?: number;
+  tunnelGraceMs?: number;
+  /** E11: refuse an undeclared action. On unless it is exactly false, when it is only recorded. */
+  enforceDeclaredActions?: boolean;
   /** Tests only: accept factory systems with an http upstream (production systems must be https). */
   allowHttpSystems?: boolean;
   /** Bearer the control plane presents on POST /internal/vendor-models. Absent: that route is not served. */
@@ -337,6 +409,7 @@ const STRIP = new Set([
   'authorization',
   'x-api-key',
   'x-factory-run-token',
+  'x-factory-work',
   'x-upstream-authorization',
   // GAP-256: the org hint for a GraphQL call is the gatekeeper's, never GitHub's.
   'x-github-org',
@@ -344,6 +417,12 @@ const STRIP = new Set([
   'cookie',
 ]);
 
+
+/**
+ * RT3: on a refusal, says that nothing of this request was sent on, so sending it again cannot post or bill twice. Set
+ * only on a refusal for want of the control plane, and only when nothing had gone upstream; absent means not known.
+ */
+export const NOT_SENT_HEADER = 'x-factory-not-sent';
 
 function send(res: http.ServerResponse, status: number, body: unknown) {
   if (res.headersSent) return res.end();
@@ -398,26 +477,12 @@ function budgetError(ctx: { budgetOf?: 'parent' }): string {
   return ctx.budgetOf === 'parent' ? 'supervising_agent_out_of_budget' : 'budget_exceeded';
 }
 
-function isHostAllowed(policy: Policy, routes: Map<string, Route>, destHost: string): boolean {
-  const allowed = new Set(policy.hosts ?? []);
-  for (const rId of policy.routes) {
-    const r = routes.get(rId);
-    // Connection routes are reachable only through the gatekeeper-egress's token injection, never as a raw tunnel host.
-    // E3.1: neither are read-only routes; a raw tunnel would skip the read-only check.
-    // E1/S1: neither are buzz routes; agents publish only via signed /publish and never get raw relay access.
-    if (r?.upstream && r.kind !== 'buzz' && !r.connection && !r.readOnly) {
-      try {
-        allowed.add(new URL(r.upstream).hostname);
-      } catch {}
-    }
-  }
-  if (allowed.has('*') || allowed.has(destHost)) return true;
-  for (const h of allowed) {
-    if (h.startsWith('*.') && (destHost === h.slice(2) || destHost.endsWith('.' + h.slice(2)))) {
-      return true;
-    }
-  }
-  return false;
+/**
+ * E1: a tunnel or proxied connection needs its own `policy.hosts` grant for this host and port; a route grant never
+ * opens one. E5: a model provider's host never gets one, whatever is granted.
+ */
+function isHostAllowed(policy: Policy, destHost: string, destPort: number): boolean {
+  return !MODEL_PROVIDER_HOST.test(normalHost(destHost)) && (hostGranted(policy.hosts, destHost, destPort) || hostGranted(policy.workspace?.packageSites, destHost, destPort));
 }
 
 /**
@@ -457,6 +522,23 @@ function roleDeniedHost(access: RoleAccess, routes: Map<string, Route>, host: st
   return false;
 }
 
+/**
+ * E11: the connected system a raw host belongs to, when the agent's policy allows that system. Its actions are judged on
+ * its own route, so its host is not a way around them.
+ */
+function grantedSystemOfHost(ctx: RunContext, routes: Map<string, Route>, host: string): Route | undefined {
+  if (!ctx.actionGrants) return undefined;
+  const norm = (h: string) => h.toLowerCase().replace(/\.$/, '');
+  return ctx.policy.routes.map((id) => routes.get(id)).find((r) => {
+    if (r?.kind !== 'http' || !r.upstream) return false;
+    try {
+      return norm(new URL(r.upstream).hostname) === norm(host);
+    } catch {
+      return false;
+    }
+  });
+}
+
 function tryJson(buf: Buffer): unknown {
   if (!buf.length) return undefined;
   try {
@@ -464,6 +546,112 @@ function tryJson(buf: Buffer): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** Longest model name a request may carry, and the longest tool or method name a ledger row or progress event keeps. */
+const MAX_NAME_CHARS = 128;
+/** Backstop for every other string in a ledger row, so no row can outgrow what the control plane accepts. */
+const MAX_ROW_STRING_CHARS = 512;
+
+function clip(s: string, max = MAX_NAME_CHARS): string {
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** E3: the row with every string bounded. */
+function boundedRow(event: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(event, (_key, value) => (typeof value === 'string' ? clip(value, MAX_ROW_STRING_CHARS) : value))) as Record<string, unknown>;
+}
+
+type JsonWithSource = {
+  parse(text: string, reviver: (key: string, value: unknown, context?: { source?: string }) => unknown): unknown;
+  rawJSON?(text: string): unknown;
+};
+
+/**
+ * E4: a request body read as plain JSON (strict UTF-8, no byte-order mark), and the bytes to forward: that value
+ * serialised again, so the upstream reads exactly what was checked. A number JavaScript would write differently (a long
+ * id, `1.0`) keeps its digits: `exact` is the value to serialise, `value` the one to read. Undefined when the body is not plain JSON.
+ */
+function readPlainJson(raw: Buffer): { value: unknown; exact: unknown; body: Buffer } | undefined {
+  const json = JSON as unknown as JsonWithSource;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+    const value = JSON.parse(text) as unknown;
+    const exact = json.parse(text, (_key, v, context) =>
+      typeof v === 'number' && context?.source !== undefined && context.source !== String(v) && json.rawJSON ? json.rawJSON(context.source) : v,
+    );
+    return { value, exact, body: Buffer.from(JSON.stringify(exact)) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** E5: what a provider-native route serves. Each one is metered, or lists models; anything else is refused. */
+const NATIVE_MODEL_LIST = /^\/v1\/models(?:\/(?!\.+$)[A-Za-z0-9._:-]+)?$/;
+const NATIVE_ANTHROPIC_POSTS = new Set(['/v1/messages']);
+const NATIVE_OPENAI_POSTS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/embeddings']);
+
+function nativeEndpointServed(provider: string, method: string | undefined, rest: string): boolean {
+  const path = rest.split('?')[0];
+  if (method === 'GET') return NATIVE_MODEL_LIST.test(path);
+  return method === 'POST' && (provider === 'anthropic' ? NATIVE_ANTHROPIC_POSTS : NATIVE_OPENAI_POSTS).has(path);
+}
+
+/** How long a provider holds a cached prompt after it was last used. */
+const PROMPT_CACHE_MS = 5 * 60_000;
+
+/** E4: the most output tokens counted for one generated image. */
+const IMAGE_OUTPUT_TOKENS = 8_000;
+
+/**
+ * E4: the most output tokens a provider-native request may produce, over all its answers. `set` names the field to add
+ * when the request has no usable limit: OpenAI's formats allow that, Anthropic's does not.
+ */
+function nativeOutputCeiling(provider: string, path: string, body: Record<string, unknown>): { tokens: number; perAnswer: number; set?: string } {
+  if (path === '/v1/embeddings') return { tokens: 0, perAnswer: 0 };
+  const limits = [body.max_completion_tokens, body.max_output_tokens, body.max_tokens].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const fallback = applyMaxTokens(typeof body.model === 'string' ? body.model : '');
+  const own = path === '/v1/responses' ? body.max_output_tokens : (body.max_completion_tokens ?? body.max_tokens);
+  const unset = provider === 'openai' && !(typeof own === 'number' && own > 0);
+  const perAnswer = Math.ceil(Math.max(unset ? fallback : 0, ...limits)) || fallback;
+  const answers = typeof body.n === 'number' && body.n > 1 ? Math.ceil(body.n) : 1;
+  const best = typeof body.best_of === 'number' && body.best_of > answers ? Math.ceil(body.best_of) : answers;
+  if (!unset) return { tokens: perAnswer * best, perAnswer };
+  const responses = path === '/v1/responses';
+  return { tokens: perAnswer * best, perAnswer, set: responses ? 'max_output_tokens' : 'max_completion_tokens' };
+}
+
+/** Tools the caller runs itself; a request may declare these. Any other kind runs at the provider, at its own price. */
+const CALLER_RUN_TOOL = /^(function|custom|bash|text_editor|computer|memory|local_shell|shell|apply_patch)(_|$)/;
+
+/**
+ * E5: what a provider-native request asks for that the factory has no price for, or undefined: work that goes on after
+ * the answer, a faster or priority tier, tools the provider runs, or another model in this one's place.
+ */
+export function unpricedOption(provider: string, path: string, body: Record<string, unknown>): string | undefined {
+  const set = (k: string) => body[k] !== undefined && body[k] !== null && body[k] !== false && !(Array.isArray(body[k]) && !(body[k] as unknown[]).length);
+  for (const k of ['background', 'deferred', 'mcp_servers', 'container', 'fallbacks', 'web_search_options', 'search_parameters', 'prediction']) if (set(k)) return k;
+  if (set('speed') && body.speed !== 'standard') return 'speed';
+  if (set('service_tier') && !['auto', 'default', 'standard', 'standard_only', 'flex'].includes(String(body.service_tier))) return 'service_tier';
+  if (Array.isArray(body.modalities) && body.modalities.some((m) => m !== 'text')) return 'modalities';
+  if (path === '/v1/embeddings' || !Array.isArray(body.tools)) return undefined;
+  for (const t of body.tools as Array<{ type?: unknown } | null>) {
+    const type = t?.type ?? (provider === 'anthropic' ? 'custom' : 'function');
+    if (typeof type !== 'string' || !CALLER_RUN_TOOL.test(type)) return `tools.${clip(String(type), 64)}`;
+  }
+  return undefined;
+}
+
+/** A reply's usage in the factory model API's format: cached tokens are part of the prompt, thinking of the completion. */
+function chatUsage(u: ModelUsage): Record<string, unknown> {
+  const prompt = u.input + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: u.output,
+    total_tokens: prompt + u.output,
+    ...(u.cacheRead ? { prompt_tokens_details: { cached_tokens: u.cacheRead } } : {}),
+    ...(u.reasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}),
+  };
 }
 
 type JsonRpc = { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: unknown; arguments?: unknown } };
@@ -474,6 +662,8 @@ type JsonRpc = { jsonrpc?: string; id?: unknown; method?: string; params?: { nam
  */
 export function routeProblem(r: Route, system = false, allowHttp = false): string | undefined {
   if (!r || typeof r.id !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(r.id)) return 'invalid id';
+  if (r.id === 'addons') return 'addons is the route agents reach add-on services on (AS6)';
+  if (typeof r.upstream === 'string' && URL.canParse(r.upstream) && isAddonHost(new URL(r.upstream).hostname)) return 'an add-on is reached at /addons/<name> only (AS6)';
   if (r.connection && r.credential) return 'a connection route must not also carry a static credential';
   if (r.connection && r.kind !== 'http') return 'connections are supported on http routes only';
   if (r.maxContentChars !== undefined && !(Number.isInteger(r.maxContentChars) && r.maxContentChars > 0)) return 'maxContentChars must be a positive integer';
@@ -486,7 +676,7 @@ export function routeProblem(r: Route, system = false, allowHttp = false): strin
 }
 
 /** Model provider hosts (E5): reachable only through landing-zone provider routes, never as a factory system. */
-const MODEL_PROVIDER_HOST = /(^|\.)(api\.anthropic\.com|api\.openai\.com|api\.x\.ai|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|openai\.azure\.com)$|^bedrock(-runtime)?[.-]/;
+const MODEL_PROVIDER_HOST = /(^|\.)(api\.anthropic\.com|api\.openai\.com|api\.x\.ai|generativelanguage\.googleapis\.com|openai\.azure\.com)$|(^|[.-])aiplatform\.googleapis\.com$|(^|\.)bedrock(-[a-z-]+)?\.[a-z0-9.-]*(amazonaws\.com(\.cn)?|api\.aws)$|^bedrock(-runtime)?[.-]/;
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -511,11 +701,48 @@ export function detectToolSyntaxLeak(content: string, toolNames: string[]): stri
   return undefined;
 }
 
+/** How a forwarded call ended. No `status`: no answer had begun. `mayBeBilled`: a provider may charge for it all the same. */
+type Ended = { status?: number; broken: boolean; mayBeBilled: boolean };
+/** `finishWhenGone`: the call goes on when the caller leaves (its cost is known only at the end). `idleMs`: 0 for no limit. */
+type Flow = { finishWhenGone?: boolean; idleMs?: number };
+
+/** K3: the longest a route's or connection's credential, and a model provider's key, may be used after its source changed. */
+const ROUTE_CREDENTIAL_MS = 60_000;
+const PROVIDER_KEY_MS = 5 * 60_000;
+
+/** The most of a JSON answer kept to read its usage from. */
+const MAX_KEPT_ANSWER_BYTES = 16 * 1024 * 1024;
+/** How long a model provider may stay silent. Long answers that are not streamed arrive all at once. */
+const MODEL_IDLE_MS = 300_000;
+
+/** M2: under the agent runtime's 300 s, with room for the answer to reach it. */
+const MODEL_DEADLINE_MS = 285_000;
+
+/** M2: how long a provider that was asked for a stream may send nothing while another model could still answer. */
+const MODEL_SILENCE_MS = 60_000;
+
+/** The caller closed its connection before it was answered. */
+function callerLeft(res: http.ServerResponse): boolean {
+  return res.destroyed && !res.writableFinished;
+}
+
+/** E3: what a graceful shutdown needs from the gatekeeper-egress. See `installGracefulShutdown`. */
+export type EgressDrain = { idle(): Promise<void>; abandon(): void; flush(): Promise<void> };
+const drains = new WeakMap<http.Server, EgressDrain>();
+
+export function egressDrain(server: http.Server): EgressDrain {
+  const d = drains.get(server);
+  if (!d) throw new Error('not a gatekeeper-egress server');
+  return d;
+}
+
 export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Server {
   for (const r of opts.routes) {
     const problem = routeProblem(r);
     if (problem) throw new Error(`route ${r.id}: ${problem}`);
   }
+  const badTemplate = opts.addonUpstream ? addonTemplateProblem(opts.addonUpstream) : undefined;
+  if (badTemplate) throw new Error(`the add-on address ${badTemplate}`);
   /** Landing-zone routes (model routes, §6.9): fixed for this process. Factory systems (E10) never replace one. */
   const staticRoutes = new Map(opts.routes.map((r) => [r.id, r]));
   /** Static routes plus the factory's approved systems, rebuilt whole on every refresh so a removed system stops at once. */
@@ -534,9 +761,21 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const cachedPlatformCredentials = new Set<string>();
   /** Hosts each platform credential may be sent to: the upstreams of the approved systems that hold it (GAP-182). */
   const cachedCredentialHosts = new Map<string, Set<string>>();
-  /** Refresh factory systems when stale or on an unknown id; concurrent callers share one fetch. */
+  let lastRouteFailure = 0;
+  /**
+   * Refresh factory systems when stale or on an unknown id; concurrent callers share one fetch. A call waits for it only
+   * when the systems it would be judged on are well out of date; a refresh that has just failed is not waited for again.
+   */
   async function ensureRoutes(targetRouteId?: string): Promise<void> {
     if (!opts.control.systemRoutes) return;
+    const now = Date.now();
+    const known = lastRouteRefresh > 0 && (!targetRouteId || routes.has(targetRouteId));
+    if (known && now - lastRouteFailure < MISS_REFRESH_INTERVAL_MS) return;
+    if (known && now - lastRouteRefresh < 2 * ROUTE_REFRESH_INTERVAL_MS) return void refreshShared(targetRouteId);
+    return refreshShared(targetRouteId);
+  }
+
+  async function refreshShared(targetRouteId?: string): Promise<void> {
     if (inflight) return inflight;
     inflight = refreshRoutes(targetRouteId).finally(() => (inflight = undefined));
     return inflight;
@@ -555,6 +794,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // Keep the last known systems: a control-plane restart must not cut every agent off.
       console.error(`[gatekeeper-egress] system routes refresh: ${err instanceof Error ? err.message : String(err)}`);
       routesFailed = true;
+      lastRouteFailure = Date.now();
       return;
     }
     const remote = Array.isArray(remotePayload) ? remotePayload : remotePayload?.routes;
@@ -659,16 +899,102 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   void ensureCatalog();
 
   const ttl = opts.contextTtlMs ?? 1000;
+  const nowMs = opts.now ?? Date.now;
+
+  const privateHosts = new Set((opts.privateHosts ?? []).map((h) => h.trim().toLowerCase().replace(/\.(?=$|:)/, '')).filter(Boolean));
+  for (const h of privateHosts) {
+    if (!isAddonHost(h)) continue;
+    // §6.20 AS6: listing an add-on's address must not open a second way to it.
+    privateHosts.delete(h);
+    console.error(`[gatekeeper-egress] private host ${h} ignored: an add-on is reached at /addons/<name> only`);
+  }
+  const listedPrivate = (host: string, port: number): boolean => privateHosts.has(normalHost(host)) || privateHosts.has(`${normalHost(host)}:${port}`);
+  /** §6.20 AS6: the routes handleAddon made. Nothing else in this process can make a route that may reach an add-on. */
+  const addonRoutes = new WeakSet<Route>();
+  /** E1: how far a route may reach. A landing-zone route is the operator's own choice and may be private. */
+  function reachOf(route: Route, dest: URL): Reach {
+    if (addonRoutes.has(route)) return 'private';
+    if (staticRoutes.get(route.id) === route || opts.allowHttpSystems === true) return 'private';
+    return listedPrivate(dest.hostname, Number(dest.port) || (dest.protocol === 'https:' ? 443 : 80)) ? 'private' : 'public';
+  }
+
+  type Tunnel = { runId: string; agentId: string; host: string; port: number; close(reason: string): void };
+  const tunnels = new Set<Tunnel>();
+  let tunnelTimer: NodeJS.Timeout | undefined;
+  /** When each run with an open tunnel was last known to be allowed, and the runs being checked now. */
+  const lastAllowed = new Map<string, number>();
+  const checking = new Set<string>();
+
+  /** E4: why an open tunnel must close, or undefined. The same rules that admitted it. */
+  function tunnelProblem(ctx: RunContext | null, t: Tunnel): string | undefined {
+    if (!ctx || ctx.run.agentId !== t.agentId || !ctx.run.live) return 'run_not_live';
+    const halted = haltedReason(ctx);
+    if (halted) return halted;
+    if (roleDeniedHost(readRoleAccess(ctx.access), routes, t.host)) return 'role_not_allowed';
+    return ctx.helperOf || !isHostAllowed(ctx.policy, t.host, t.port) ? 'host_not_allowed' : undefined;
+  }
+
+  async function checkTunnelsOf(runId: string): Promise<void> {
+    if (checking.has(runId)) return;
+    checking.add(runId);
+    try {
+      const ctx = await opts.control.runContext(runId);
+      lastAllowed.set(runId, Date.now());
+      for (const t of [...tunnels]) {
+        const why = t.runId === runId ? tunnelProblem(ctx, t) : undefined;
+        if (why) t.close(why);
+      }
+    } catch {
+      // A control-plane restart is short: a tunnel outlives it, but not a run nobody can vouch for.
+    } finally {
+      checking.delete(runId);
+    }
+  }
+
+  function sweepTunnels(): void {
+    const now = Date.now();
+    for (const runId of new Set([...tunnels].map((t) => t.runId))) {
+      if (now - (lastAllowed.get(runId) ?? now) > (opts.tunnelGraceMs ?? 30_000)) for (const t of [...tunnels]) if (t.runId === runId) t.close('run_unchecked');
+      void checkTunnelsOf(runId);
+    }
+  }
+
+  function trackTunnel(t: Tunnel): void {
+    tunnels.add(t);
+    if (!lastAllowed.has(t.runId)) lastAllowed.set(t.runId, Date.now());
+    tunnelTimer ??= setInterval(sweepTunnels, opts.tunnelCheckMs ?? 1000);
+    tunnelTimer.unref?.();
+  }
+
+  function untrackTunnel(t: Tunnel): void {
+    tunnels.delete(t);
+    if (![...tunnels].some((o) => o.runId === t.runId)) lastAllowed.delete(t.runId);
+    if (!tunnels.size && tunnelTimer) {
+      clearInterval(tunnelTimer);
+      tunnelTimer = undefined;
+    }
+  }
+
+  /** E3: calls in progress (each entry ends one) and rows on their way, so a shutdown can wait for both. */
+  const active = new Set<() => void>();
+  const pendingRows = new Set<Promise<void>>();
+  let stopping = false;
 
   const limit = opts.maxBodyBytes ?? 10 * 1024 * 1024;
-  const upstreamTimeoutMs = opts.upstreamTimeoutMs ?? 180_000;
+  const upstreamTimeoutMs = opts.upstreamTimeoutMs;
   const ctxCache = new Map<string, { at: number; ctx: RunContext }>();
-  /** Spend settled here whose ledger write the control plane has not yet acknowledged. */
-  const unacked = new Map<string, number>();
+  /** E4: budget held for model calls, and spend whose ledger write the control plane has not yet acknowledged. */
+  const holds = new BudgetHolds();
+  /** When each context was asked for: a cost accepted after that is not in its `spend`. */
+  const contextAsOf = new WeakMap<RunContext, number>();
   const tpm = new Map<string, { windowStart: number; tokens: number }>();
-  const credCache = new Map<string, string>();
+  /** K3: route credentials by name, connection tokens by agent, and provider keys: each kept for a short time only. */
+  const credCache = new CredentialCache<string>(ROUTE_CREDENTIAL_MS, nowMs);
+  const providerKeys = new CredentialCache<string>(PROVIDER_KEY_MS, nowMs);
+  /** What the control plane last said about each agent's credentials (H4): a change drops what is kept. */
+  const credentialGenerations = new Map<string, unknown>();
   /** Keymaster access tokens by agent × connection, until 60s before expiry. */
-  const connCache = new Map<string, { token: string; expiresAtMs: number }>();
+  const connCache = new CredentialCache<{ token: string; expiresAtMs: number }>(ROUTE_CREDENTIAL_MS, nowMs);
   /** #777: resolved 1:1 Buzz DM channels cached by `(wsUrl, agentId, recipientPubkey)`. */
   const buzzDmChannels = new Map<string, string>();
   const secretValues = new Set<string>();
@@ -711,6 +1037,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // GAP-182: a key goes only to its built-in vendor host, the upstream of an approved system that holds it, or a host
     // the operator trusts. Nothing is read for any other destination.
     if (!(await keyBoundTo(secretName, target.host))) throw new Error(`secret ${secretName} is not bound to host ${target.host.toLowerCase()}`);
+    return (await providerKeys.get(secretName, async () => (await readProviderKey(secretName)) || undefined)) ?? '';
+  };
+  const readProviderKey = async (secretName: string): Promise<string> => {
     // 1. SecretProvider takes precedence over ambient container env (§6.9 M3, §6.11 K5)
     if (opts.providers && opts.providers.length > 0) {
       try {
@@ -735,7 +1064,24 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (ambient && ambient.length >= 4) secretValues.add(ambient);
     return ambient;
   };
-  const modelAdapters = opts.modelAdapters ?? defaultModelAdapters({ resolveSecret, fetch: opts.modelFetch });
+  const modelAdapters = Object.fromEntries(
+    Object.entries(opts.modelAdapters ?? defaultModelAdapters({ resolveSecret, fetch: opts.modelFetch })).map(([provider, adapter]): [string, ModelAdapter] => [
+      provider,
+      {
+        async complete(entry, req, call) {
+          const started = nowMs();
+          try {
+            return await adapter.complete(entry, req, call);
+          } catch (err) {
+            // K3: a kept key the provider rejects may have been rotated: read it again and try once more.
+            const rejected = err instanceof ModelUpstreamError && err.upstreamStatus === 401;
+            if (rejected && providerKeys.drop(undefined, started)) return adapter.complete(entry, req, call);
+            throw err;
+          }
+        },
+      },
+    ]),
+  );
 
   // ---- subscription models (M5(3), (6), (7)) ------------------------------------------------------
   // The Responses adapter asks the Keymaster (through the control plane) for the connection's access token on every call
@@ -756,7 +1102,6 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const adaptersFor = (entry: CatalogEntry): Record<string, ModelAdapter> => (isSubscriptionEntry(entry) ? { [entry.provider]: subscriptionAdapter } : modelAdapters);
 
   /** M5(7a), (8): the control plane holds the windows and per-agent daily caps; this is a few seconds' cache of its list. */
-  const nowMs = opts.now ?? Date.now;
   const WINDOW_CACHE_MS = opts.subscriptionWindowCacheMs ?? 5_000;
   const RECONSENT_CACHE_MS = 5_000;
   let windowCache: { at: number; map: Map<string, LimitWindowView>; caps: Map<string, SubscriptionCapView> } | undefined;
@@ -923,6 +1268,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const probeTimer = (opts.subscriptionProbeIntervalMs ?? 60_000) > 0 ? setInterval(() => void probeTick(), opts.subscriptionProbeIntervalMs ?? 60_000) : undefined;
   probeTimer?.unref();
   const progress = opts.control.progress ? new ProgressEmitter((events) => opts.control.progress!(events), opts.progress) : undefined;
+  /** Who asked for the call each response answers, for a refusal found while its answer is forwarded. */
+  const askedBy = new WeakMap<http.ServerResponse, { ctx: RunContext; route: Route }>();
   /** The progress record of the call each response answers (§6.5). */
   const calls = new WeakMap<http.ServerResponse, ProgressCall>();
 
@@ -940,6 +1287,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return call;
   }
 
+  /** RT3: requests of which something may have gone upstream. */
+  const sentOn = new WeakSet<http.ServerResponse>();
+  function sayNotSent(res: http.ServerResponse) {
+    if (!sentOn.has(res) && !res.headersSent) res.setHeader(NOT_SENT_HEADER, '1');
+  }
+
   function markOutcome(res: http.ServerResponse, outcome: 'denied' | 'timeout' | 'error') {
     const call = calls.get(res);
     if (call && !call.outcome) call.outcome = outcome;
@@ -949,16 +1302,61 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         requests: opts.meter.createCounter('factory.gatekeeper-egress.requests', { description: 'Egress requests by route and outcome' }),
         latency: opts.meter.createHistogram('factory.gatekeeper-egress.upstream.duration', { unit: 's' }),
         tokens: opts.meter.createCounter('factory.gatekeeper-egress.tokens', { description: 'Metered LLM tokens' }),
+        rowsLost: opts.meter.createCounter('factory.gatekeeper-egress.ledger.unaccepted', { description: 'Ledger rows the control plane did not accept' }),
         cost: opts.meter.createCounter('factory.gatekeeper-egress.cost', { unit: 'USD' }),
+        // The names a landing zone alarms on (SERVICE_METRICS in packages/inspector). One series each, so no attributes.
+        ledgerUnavailable: opts.meter.createCounter('factory.ledger.unavailable', { description: 'Calls refused because the ledger could not be reached' }),
+        modelErrors: opts.meter.createCounter('factory.model.errors', { description: 'Model calls that failed at the provider' }),
       }
     : undefined;
+
+  /**
+   * Counts a model call that failed at the provider: a fault of its own, too busy, no whole answer, or our credential
+   * refused. Not a request it found wrong, nor a caller that left. `upstream` is absent when no answer came.
+   */
+  function countModelError(upstream: number | undefined, status = upstream ?? 502) {
+    if (upstream === undefined ? status >= 500 : upstream >= 500 || [401, 403, 408, 429].includes(upstream)) m?.modelErrors.add(1);
+  }
 
   async function context(runId: string): Promise<RunContext | null> {
     const hit = ctxCache.get(runId);
     if (hit && Date.now() - hit.at < ttl) return hit.ctx;
-    const ctx = await opts.control.runContext(runId);
-    if (ctx) ctxCache.set(runId, { at: Date.now(), ctx });
+    return loadContext(runId);
+  }
+
+  async function loadContext(runId: string): Promise<RunContext | null> {
+    const asOf = Date.now();
+    let ctx: RunContext | null;
+    try {
+      ctx = await opts.control.runContext(runId);
+    } catch (err) {
+      console.error(`[gatekeeper-egress] run ${runId}: ${err instanceof Error ? err.message : String(err)}`);
+      throw Object.assign(new Error('control_plane_unavailable'), { status: 503, retryAfter: 2, controlPlaneAway: true });
+    }
+    if (ctx) {
+      contextAsOf.set(ctx, asOf);
+      // K3 (H4): the control plane changes this whenever a credential this agent may use is replaced, revoked or removed.
+      const { agentId } = ctx.run;
+      if (ctx.credentialGeneration !== undefined && ctx.credentialGeneration !== credentialGenerations.get(agentId)) {
+        if (credentialGenerations.has(agentId)) {
+          credCache.drop();
+          providerKeys.drop();
+          connCache.drop((k) => k.startsWith(`${agentId}\u0000`));
+        }
+        credentialGenerations.set(agentId, ctx.credentialGeneration);
+      }
+      ctxCache.set(runId, { at: Date.now(), ctx });
+    }
     return ctx;
+  }
+
+  function payerOf(ctx: RunContext): Payer {
+    return { runId: ctx.run.runId, agentId: ctx.run.agentId, helperOf: ctx.helperOf, limits: ctx.policy.budgetUsd, spend: ctx.spend, asOf: contextAsOf.get(ctx) ?? 0 };
+  }
+
+  /** E4: the factory's own services have no budget to fit in; every other payer does. */
+  function budgeted(ctx: RunContext): boolean {
+    return !(ctx.isBuiltin || SYSTEM_SERVICE_IDS.has(ctx.run.agentId));
   }
 
   function credentialSecretName(route: Route, ctx?: RunContext): string {
@@ -971,38 +1369,48 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return name;
   }
 
+  /** Every name a route's credential may be read under, in order. */
+  function credentialNames(route: Route, ctx?: RunContext): string[] {
+    if (!route.credential) return [];
+    const name = credentialSecretName(route, ctx);
+    return [
+      name,
+      name.toLowerCase(),
+      name.toLowerCase().replace(/_/g, '-'),
+      // A per-agent secret ({agent}_X) falls back to the shared X. Never to another route's secret: that would
+      // send one service's credential to a different upstream.
+      ...(route.credential.fallback === false ? [] : [route.credential.secret.replace(/\$\{agent\}|\{agent\}[_-]?/gi, '')]),
+    ];
+  }
+
   function evictCredential(route: Route, ctx?: RunContext) {
     if (!route.credential) return;
     const name = credentialSecretName(route, ctx);
-    if (name) credCache.delete(name);
-    credCache.delete(route.credential.secret);
+    const { secret } = route.credential;
+    credCache.drop((k) => k === name || k === secret);
   }
 
   async function credential(route: Route, ctx?: RunContext): Promise<string | undefined> {
     if (!route.credential) return undefined;
+    // S1: a gated secret comes only from its checkout, for one approved request.
+    if (gatedSecretOf(credentialNames(route, ctx), ctx?.gatedSecrets)) return undefined;
     const name = credentialSecretName(route, ctx);
-    let value = credCache.get(name);
-    if (!value) {
-      const candidates = [
-        name,
-        name.toLowerCase(),
-        name.toLowerCase().replace(/_/g, '-'),
-        // A per-agent secret ({agent}_X) falls back to the shared X. Never to another route's secret: that would
-        // send one service's credential to a different upstream.
-        ...(route.credential.fallback === false ? [] : [route.credential.secret.replace(/\$\{agent\}|\{agent\}[_-]?/gi, '')]),
-      ];
-      for (const cand of candidates) {
+    const value = await credCache.get(name, async () => {
+      for (const cand of credentialNames(route, ctx)) {
         if (!cand) continue;
         const bound = await bindSecrets([cand], opts.providers);
         if (bound.ok && bound.env[cand]) {
-          value = bound.env[cand];
-          credCache.set(name, value);
-          if (value.length >= 4) secretValues.add(value);
-          break;
+          if (bound.env[cand].length >= 4) secretValues.add(bound.env[cand]);
+          return bound.env[cand];
         }
       }
-    }
-    if (!value) return undefined;
+      return undefined;
+    });
+    return value ? formatCredential(route, value) : undefined;
+  }
+
+  function formatCredential(route: Route & { credential?: Route['credential'] }, value: string): string {
+    if (!route.credential) return value;
     // Signing encodings need the JSON secret intact; `{}` in the body must not be treated as a format placeholder.
     if (route.credential.encoding === 'aws-sigv4' || route.credential.encoding === 'gcp-sa-jwt') return value;
     const formatted = (route.credential.format ?? '{}').replace('{}', value);
@@ -1039,6 +1447,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       return false;
     }
     return githubAppHosts[host] === 'api' && rest.split('?')[0].replace(/\/+$/, '') === '/graphql';
+  }
+
+  /** Whether a route leads to GitHub's REST API or to its git service. */
+  function githubKindOf(route: Route): 'api' | 'git' | undefined {
+    return route.upstream && URL.canParse(route.upstream) ? githubAppHosts[new URL(route.upstream).hostname.toLowerCase()] : undefined;
   }
 
   /** #334: the GitHub org (owner) a call on a github.com route is for, or undefined (e.g. `/user`). */
@@ -1096,19 +1509,23 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   async function connectionToken(route: Route, ctx: RunContext): Promise<ConnectionTokenResult> {
     if (!opts.control.connectionToken) return { ok: false, status: 503, error: 'connections_unavailable' };
     const key = `${ctx.run.agentId}\u0000${route.connection}\u0000${(route.scopes ?? []).join(' ')}`;
-    const hit = connCache.get(key);
-    if (hit && hit.expiresAtMs - 60_000 > Date.now()) return { ok: true, accessToken: hit.token, expiresAt: new Date(hit.expiresAtMs).toISOString() };
-    const r = await opts.control.connectionToken({
-      runId: ctx.run.runId,
-      agentId: ctx.run.agentId,
-      connection: route.connection!,
-      ...(route.scopes?.length ? { scopes: route.scopes } : {}),
-    });
-    if (r.ok) {
-      if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
-      connCache.set(key, { token: r.accessToken, expiresAtMs: Date.parse(r.expiresAt) || Date.now() + 5 * 60_000 });
-    }
-    return r;
+    let refusal: ConnectionTokenResult | undefined;
+    const kept = await connCache.get(
+      key,
+      async () => {
+        const r = await opts.control.connectionToken!({
+          runId: ctx.run.runId,
+          agentId: ctx.run.agentId,
+          connection: route.connection!,
+          ...(route.scopes?.length ? { scopes: route.scopes } : {}),
+        });
+        if (!r.ok) return void (refusal = r);
+        if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
+        return { token: r.accessToken, expiresAtMs: Date.parse(r.expiresAt) || nowMs() + 5 * 60_000 };
+      },
+      (t) => t.expiresAtMs - 60_000,
+    );
+    return kept ? { ok: true, accessToken: kept.token, expiresAt: new Date(kept.expiresAtMs).toISOString() } : refusal!;
   }
 
   /** Forward an HTTP route call with the agent's Keymaster connection token injected (§6.11 K3/K4). */
@@ -1132,36 +1549,105 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const status = await forward(req, res, route, rest, raw, `Bearer ${tok.accessToken}`);
     if (status === 401) {
       // The upstream rejected the token: drop it so the next call asks the Keymaster again.
-      for (const k of connCache.keys()) if (k.startsWith(`${ctx.run.agentId}\u0000${route.connection}\u0000`)) connCache.delete(k);
+      connCache.drop((k) => k.startsWith(`${ctx.run.agentId}\u0000${route.connection}\u0000`));
     }
-    if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
+    sawAnswer(ctx, route, req.method, status);
     ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS', connection: route.connection, host, status });
   }
 
+  /** Every ledger row leaves through here, so none is unbounded. */
+  const writeRow = (event: Record<string, unknown>): Promise<void> => {
+    const row = opts.control.ledger(boundedRow(event));
+    const settledRow = row.then(() => {}, () => {}).finally(() => pendingRows.delete(settledRow));
+    pendingRows.add(settledRow);
+    return row;
+  };
+
   /** Resolves true once the control plane has accepted the event. */
   function ledger(ctx: RunContext, route: Route, event: Record<string, unknown>): Promise<boolean> {
-    return opts.control
-      .ledger({
+    return writeRow({
         agentId: ctx.run.agentId,
         runId: ctx.run.runId,
         actor: `run:${ctx.run.agentId}`,
         route: route.id,
         ...event,
-      })
-      .then(
+      }).then(
         () => true,
         (err) => {
-          console.error(`[gatekeeper-egress] ledger write failed: ${err instanceof Error ? err.message : String(err)}`);
+          m?.rowsLost.add(1, { route: route.id, agent: ctx.run.agentId });
+          console.error(`[gatekeeper-egress] ledger write failed for ${ctx.run.runId}: ${err instanceof Error ? err.message : String(err)}`);
           return false;
         },
       );
   }
 
+  /** Why this run may send nothing at all right now, or undefined. */
+  function haltedReason(ctx: RunContext): 'isolated' | 'paused' | 'unhealthy' | undefined {
+    if (ctx.agentState === 'ISOLATED') return 'isolated';
+    if (ctx.agentState === 'PAUSED') return 'paused';
+    return ctx.run.state === 'BLOCKED_UNHEALTHY' ? 'unhealthy' : undefined;
+  }
+
+  /** The row for a halted run refused on a proxied host, which has no route. */
+  function recordHalted(ctx: RunContext, reason: string, host: string | undefined): void {
+    void writeRow({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: `EGRESS_DENIED_${reason.toUpperCase()}`, host }).catch(() => {});
+  }
+
   function deny(res: http.ServerResponse, ctx: RunContext, route: Route, status: number, reason: string, extra: Record<string, unknown> = {}) {
     markOutcome(res, 'denied');
     m?.requests.add(1, { route: route.id, outcome: reason, agent: ctx.run.agentId });
-    ledger(ctx, route, { type: 'action', action: `EGRESS_DENIED_${reason.toUpperCase()}` });
+    // A budget refusal names its period (E4), so that its owner can be told once per period: `per_run`, `per_day`, `per_month` or `blocked`.
+    ledger(ctx, route, { type: 'action', action: `EGRESS_DENIED_${reason.toUpperCase()}`, ...(status === 402 && typeof extra.window === 'string' ? { reason: extra.window.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`) } : {}) });
     send(res, status, { error: reason, ...extra });
+  }
+
+  /** E1: the refusal, and its row, for a connection whose address may not be reached. */
+  function refuseAddress(res: http.ServerResponse, ctx: RunContext, route: Route, err: AddressRefusedError): void {
+    markOutcome(res, 'denied');
+    m?.requests.add(1, { route: route.id, outcome: 'address_not_allowed', agent: ctx.run.agentId });
+    ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ADDRESS_NOT_ALLOWED', host: err.host, reason: err.reason });
+    send(res, 403, { error: 'address_not_allowed', host: err.host });
+  }
+
+  /** RT10: a CI job's log or output file, fetched from where GitHub keeps it. */
+  async function sendCiResult(res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, call: Extract<CiCall, { kind: 'download' }>, credHeader: string | undefined, cred: string | undefined): Promise<void> {
+    const target = resolveUpstreamTarget(route.upstream!, rest);
+    if (!target.ok) return deny(res, ctx, route, 400, 'bad_path');
+    const gone = new AbortController();
+    const onGone = () => gone.abort();
+    res.once('close', onGone);
+    const got = await download({
+      url: target.dest,
+      headers: { 'user-agent': 'factory', accept: 'application/vnd.github+json', ...(credHeader && cred ? { [credHeader]: cred } : {}) },
+      log: call.log,
+      addressesOf: (url, own) => resolveChecked(url.hostname, own ? reachOf(route, url) : 'public', opts.resolveHost),
+      signal: gone.signal,
+    });
+    res.off('close', onGone);
+    if (!got.ok) return deny(res, ctx, route, got.status, got.error);
+    // S1: an answer that holds a credential is not passed on.
+    if ([...secretValues].some((v) => got.body.includes(v))) {
+      ledger(ctx, route, { type: 'action', action: 'SECRET_ECHO_BLOCKED', host: got.host });
+      return deny(res, ctx, route, 502, 'secret_echo_blocked');
+    }
+    ledger(ctx, route, { type: 'action', action: got.status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS', host: got.host, bytes: got.body.length });
+    if (got.status === 401) evictCredential(route, ctx);
+    if (got.status >= 200 && got.status < 300) replies.sawDataRead(ctx.run.runId);
+    m?.requests.add(1, { route: route.id, outcome: String(got.status) });
+    res.writeHead(got.status, { 'content-type': got.type, 'content-length': String(got.body.length), ...(got.truncated ? { 'x-factory-truncated': '1' } : {}) });
+    res.end(got.body);
+  }
+
+  /**
+   * E4: the checked JSON of a model or MCP request, or undefined after refusing it. Sets the content type that is
+   * forwarded with the body, so the upstream reads it the way it was read here.
+   */
+  function plainJson(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, raw: Buffer): { value: object; exact: object; body: Buffer } | undefined {
+    if (req.headers['content-encoding'] !== undefined) return void deny(res, ctx, route, 415, 'content_encoding_not_supported');
+    const read = readPlainJson(raw);
+    if (!read || typeof read.value !== 'object' || read.value === null) return void deny(res, ctx, route, 400, 'invalid_json');
+    req.headers['content-type'] = 'application/json';
+    return { value: read.value, exact: read.exact as object, body: read.body };
   }
 
   function resolveUpstreamTarget(
@@ -1186,7 +1672,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
   }
 
-  function forward(
+  /** Throws AddressRefusedError (E1) before anything is sent; the request handler answers and records it. */
+  async function forward(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     route: Route,
@@ -1194,28 +1681,37 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     body: Buffer,
     authHeader: string | undefined,
     onResponse?: (status: number, isSse: boolean) => { chunk: (b: Buffer) => void },
-    beforeEnd?: () => void,
+    beforeEnd?: (ended: Ended) => void,
     authHeaderName?: string,
     signed?: { dest: URL; headers: Record<string, string> },
+    flow?: Flow,
   ): Promise<number> {
     const t0 = performance.now();
     const done = (status: number) => {
       m?.requests.add(1, { route: route.id, outcome: String(status) });
       m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
     };
+    if (!route.upstream) {
+      send(res, 500, { error: 'route_has_no_upstream' });
+      return 500;
+    }
+    const target = signed ? { ok: true as const, dest: signed.dest } : resolveUpstreamTarget(route.upstream, rest);
+    if (!target.ok) {
+      send(res, 400, { error: 'bad_path' });
+      return 400;
+    }
+    const dest = target.dest;
+    let addresses: Address[];
+    try {
+      addresses = await resolveChecked(dest.hostname, reachOf(route, dest), opts.resolveHost);
+    } catch (err) {
+      if (err instanceof AddressRefusedError) throw err;
+      markOutcome(res, 'error');
+      console.error(`[gatekeeper-egress] upstream ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+      send(res, 502, { error: 'upstream_unreachable' });
+      return 502;
+    }
     return new Promise<number>((resolve) => {
-      if (!route.upstream) {
-        send(res, 500, { error: 'route_has_no_upstream' });
-        resolve(500);
-        return;
-      }
-      const target = signed ? { ok: true as const, dest: signed.dest } : resolveUpstreamTarget(route.upstream, rest);
-      if (!target.ok) {
-        send(res, 400, { error: 'bad_path' });
-        resolve(400);
-        return;
-      }
-      const dest = target.dest;
       const headers: Record<string, string | string[]> = {};
       if (signed) {
         // S1: only the SigV4 headers the gatekeeper computed go upstream, never the agent's token or the raw key.
@@ -1247,50 +1743,117 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         }
       }
       const transport = dest.protocol === 'https:' ? https : http;
-      const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: upstreamTimeoutMs }, (upRes) => {
+      const sentHeaders = Object.values(headers).flat().map((v) => (/^basic /i.test(v) ? `${v}\n${Buffer.from(v.slice(6), 'base64').toString('utf8')}` : v)).join('\n');
+      const echo = new EchoGuard([...secretValues].filter((v) => sentHeaders.includes(v)));
+      const idleMs = flow?.idleMs ?? upstreamTimeoutMs ?? 180_000;
+      let settled = false;
+      let timedOut = false;
+      let connected = false;
+      let gone = false;
+      let answer: http.IncomingMessage | undefined;
+      /** Ends the call once, however it ended: the caller's hook (metering) runs first, then the client is answered. */
+      const finish = (status: number, ended: Ended, respond: () => void) => {
+        if (settled) return;
+        settled = true;
+        active.delete(abandon);
+        res.off('close', onGone);
+        if (beforeEnd) {
+          try {
+            beforeEnd(ended);
+          } catch (err) {
+            console.error('[gatekeeper-egress] forward beforeEnd error:', err);
+          }
+        }
+        respond();
+        done(status);
+        resolve(status);
+      };
+      /** The answer stopped before its end: the client's connection is broken too, so it cannot look complete. */
+      const broke = () => {
+        if (settled) return;
+        markOutcome(res, timedOut ? 'timeout' : 'error');
+        finish(gone ? 499 : timedOut ? 504 : 502, { status: answer?.statusCode, broken: true, mayBeBilled: connected }, () => (res.headersSent ? res.destroy() : send(res, timedOut ? 504 : 502, { error: timedOut ? 'upstream_timeout' : addonRoutes.has(route) ? 'upstream_unreachable' : 'upstream_broken' })));
+      };
+      sentOn.add(res);
+      const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: idleMs, lookup: pinned(addresses) }, (upRes) => {
+        answer = upRes;
         const status = upRes.statusCode ?? 502;
         const outHeaders = { ...upRes.headers };
         delete outHeaders['content-length'];
         delete outHeaders['transfer-encoding'];
-        res.writeHead(status, outHeaders);
+        // RT3: only this service says whether something was sent.
+        delete outHeaders[NOT_SENT_HEADER];
+        if (addonRoutes.has(route)) delete outHeaders['set-cookie'];
         const isSse = String(upRes.headers['content-type'] ?? '').includes('text/event-stream');
+        if (echo.watching && echo.found(Object.values(upRes.headers).flat().join('\n'))) return echoed();
+        // Sent with the first bytes of the answer, so a refusal before then is still a proper one.
+        const head = () => void (gone || res.headersSent || res.writeHead(status, outHeaders));
         const tap = onResponse?.(status, isSse);
         upRes.on('data', (c: Buffer) => {
           tap?.chunk(c);
-          res.write(c);
-        });
-        upRes.on('end', () => {
-          if (beforeEnd) {
-            try {
-              beforeEnd();
-            } catch (err) {
-              console.error('[gatekeeper-egress] forward beforeEnd error:', err);
-            }
+          // A client that reads slowly holds the provider back; nothing piles up here.
+          const safe = echo.push(c);
+          if (!safe) return echoed();
+          if (safe.length) head();
+          if (!gone && safe.length && !res.write(safe)) {
+            upRes.pause();
+            res.once('drain', () => upRes.resume());
           }
-          res.end();
-          done(status);
-          resolve(status);
         });
-        upRes.on('error', () => {
-          res.end();
-          resolve(502);
-        });
+        upRes.on('end', () => (upRes.complete ? finish(status, { status, broken: false, mayBeBilled: true }, () => (head(), res.end(echo.flush()))) : broke()));
+        upRes.on('error', broke);
+        upRes.on('close', broke);
+      });
+      /** S1: the answer holds the credential sent with this request. Nothing more of it goes on. */
+      const echoed = () => {
+        if (settled) return;
+        console.error(`[gatekeeper-egress] upstream ${route.id} returned the credential it was sent; the answer was cut`);
+        const who = askedBy.get(res);
+        if (who) ledger(who.ctx, who.route, { type: 'action', action: 'SECRET_ECHO_BLOCKED', host: dest.hostname });
+        markOutcome(res, 'denied');
+        finish(502, { status: answer?.statusCode, broken: true, mayBeBilled: true }, () => (res.headersSent ? res.destroy() : send(res, 502, { error: 'secret_echo_blocked' })));
+        up.destroy();
+      };
+      const abandon = () => up.destroy(new Error('gatekeeper-egress is stopping'));
+      active.add(abandon);
+      const onGone = () => {
+        gone = true;
+        if (flow?.finishWhenGone) answer?.resume();
+        else up.destroy(new Error('the caller left'));
+      };
+      res.once('close', onGone);
+      up.on('socket', (socket) => {
+        const ready = () => (connected = true);
+        if (socket.connecting) socket.once(dest.protocol === 'https:' ? 'secureConnect' : 'connect', ready);
+        else ready();
+      });
+      up.on('timeout', () => {
+        timedOut = true;
+        up.destroy(Object.assign(new Error('the upstream did not answer in time'), { code: 'ETIMEDOUT' }));
       });
       up.on('error', (err) => {
+        if (answer) return broke();
         const code = (err as NodeJS.ErrnoException).code ?? '';
-        markOutcome(res, code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT' || /timed? ?out/i.test(err.message) ? 'timeout' : 'error');
+        const late = code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT' || /timed? ?out/i.test(err.message);
+        markOutcome(res, late ? 'timeout' : 'error');
         console.error(`[gatekeeper-egress] upstream ${route.id}: ${err.message}`);
-        send(res, 502, { error: 'upstream_unreachable' });
-        resolve(502);
+        // Sent and never answered: the provider may bill it. A connection that failed was never a call.
+        const ended = { broken: true, mayBeBilled: connected && (timedOut || gone || stopping) };
+        if (late) finish(504, ended, () => send(res, 504, { error: 'upstream_timeout' }));
+        else finish(gone ? 499 : 502, ended, () => send(res, 502, { error: 'upstream_unreachable' }));
       });
+      // Gone while the address or a credential was being looked up: its `close` has already been and will not come again.
+      if (callerLeft(res)) onGone();
       if (body.length) up.write(body);
       up.end();
     });
   }
 
   /** What the Executive needs to decide whether this run may use a model (E4, E7): shared by provider routes and the factory model API. */
-  function modelPolicyOf(ctx: RunContext, skillModel?: string): ModelPolicy {
+  function modelPolicyOf(ctx: RunContext, skillModel?: string, work?: WorkKind): ModelPolicy {
     return {
+      modelsByWork: ctx.policy.modelsByWork,
+      work,
       allowedModels: ctx.policy.models,
       defaultModel: activeDefaultModel,
       training: ctx.agentState === 'TRAINING',
@@ -1301,6 +1864,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       secondaryModel: ctx.policy.secondaryModel,
     };
   }
+
+  /** GAP-552: what this call is for: the run's own kind, or background when the runtime says so and the run allows it. */
+  function workOfRequest(ctx: RunContext, req: http.IncomingMessage): WorkKind {
+    return workOfCall(ctx.run.work ?? 'unknown', req.headers[WORK_HEADER] === 'background');
+  }
+
+  /** The part of a model call's ledger row that says it was background work; the factory adds every other kind itself. */
+  const workMeta = (work: WorkKind) => (work === 'background' ? { work } : {});
 
   /** S24: the bound model for the skill named by the call's skill-context header, when granted to this run. */
   function skillModelFor(
@@ -1323,11 +1894,16 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return { ok: true, model: granted.training || allowed.includes(bound) ? bound : undefined };
   }
 
-  /** M5(1) (`D24` / `D15`): enforce personal BYOM scope & active owner match at call time. */
+  /**
+   * M5(1) (`D24` / `D15`): enforce personal BYOM scope & active owner match at call time. M6(4): a restricted entry is
+   * served only to an agent with access to it (`modelAccess`), whatever selected it.
+   */
   function personalEntryViolation(
     entry: CatalogEntry,
     ctx: RunContext,
-  ): 'personal_model_team_forbidden' | 'personal_model_owner_mismatch' | undefined {
+    name?: string,
+  ): 'personal_model_team_forbidden' | 'personal_model_owner_mismatch' | 'model_restricted' | undefined {
+    if (entry.restricted && (!name || !(ctx.modelAccess ?? []).includes(name))) return 'model_restricted';
     if (!isSubscriptionEntry(entry) || entry.scope !== 'personal') return undefined;
     if (ctx.agentKind !== 'personal') return 'personal_model_team_forbidden';
     if (!entry.ownerPrincipalId || ctx.activeOwnerPrincipalId !== entry.ownerPrincipalId) {
@@ -1402,11 +1978,134 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return ctx.policy.tokensPerMinute !== undefined && !!w && nowMs() - w.windowStart < 60_000 && w.tokens >= ctx.policy.tokensPerMinute;
   }
 
+  /** E4: the refusal of a model call whose estimated highest cost does not fit what is left. */
+  function denyBudget(res: http.ServerResponse, ctx: RunContext, route: Route, fit: { window?: string; estimatedUsd: number; remainingUsd: number }): void {
+    deny(res, ctx, route, 402, budgetError(ctx), budgetDetail(fit));
+  }
+
+  function budgetDetail(fit: { window?: string; estimatedUsd: number; remainingUsd: number }): Record<string, unknown> {
+    const usd = (n: number) => Math.round(n * 1e6) / 1e6;
+    return { window: fit.window, estimatedUsd: usd(fit.estimatedUsd), remainingUsd: usd(fit.remainingUsd) };
+  }
+
+  /** AP3.2: notes what a run did through a route that answered 2xx: consulted a system, or changed one. Discord traffic consults nothing. */
+  function sawAnswer(ctx: RunContext, route: Route, method: string | undefined, status: number | undefined): void {
+    if (status === undefined || status < 200 || status >= 300) return;
+    if (!isReadMethod(method)) replies.sawWrite(ctx.run.runId);
+    else if (!isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
+  }
+
+  /**
+   * M2 (GAP-576): asks again for an answer that holds nothing, and lets the call fail when it stays so. A conversation may
+   * end in silence. Other work that has changed nothing yet is asked once more before its silence is believed.
+   */
+  function askAgainWhenEmpty(ctx: RunContext, route: Route, model: string, entry: CatalogEntry, work: WorkKind, messages: unknown, requestId: string): EmptyAnswers {
+    const job = !['conversation', 'checks', 'unknown'].includes(work);
+    return {
+      unattended: job,
+      endsInSilence: !job || replies.wroteAnything(ctx.run.runId),
+      canDropHistory: carriesEarlierTurns(messages),
+      waitMs: opts.busyRetryWaitMs,
+      onRetry: (finishReason) => void ledger(ctx, route, { type: 'action', action: 'MODEL_EMPTY_RETRY', model, provider: entry.provider, requestId, finishReason }),
+    };
+  }
+
+  /** M2: one more try at a briefly busy provider, on the same model, recorded like any other call that failed (E3). */
+  function retryOnce(ctx: RunContext, route: Route, model: string, entry: CatalogEntry) {
+    return {
+      waitMs: opts.busyRetryWaitMs,
+      onRetry: (err: ModelUpstreamError) => void ledger(ctx, route, { type: 'action', action: 'MODEL_BUSY_RETRY', model, provider: entry.provider, status: err.upstreamStatus }),
+    };
+  }
+
+  /** When each run last called each model, for as long as the provider would still hold its prompt. */
+  const lastPrompt = new Map<string, number>();
+
+  /**
+   * E5: whether this prompt is likely to be sent again within the cache's lifetime, so that caching it saves money: the
+   * turn is already using tools, or the run called this model moments ago. A single call is never marked, since writing
+   * a cache costs more than plain input. Only for a model whose cache prices are known.
+   */
+  function likelyResent(ctx: RunContext, model: string, price: Price, messages: unknown): boolean {
+    if (price.cacheWritePerMTok === undefined || price.cacheReadPerMTok === undefined) return false;
+    const now = nowMs();
+    const key = `${ctx.run.runId}\u0000${model}`;
+    const recent = now - (lastPrompt.get(key) ?? -Infinity) < PROMPT_CACHE_MS;
+    if (lastPrompt.size > 10_000) for (const [k, at] of lastPrompt) if (now - at >= PROMPT_CACHE_MS) lastPrompt.delete(k);
+    lastPrompt.set(key, now);
+    return recent || (Array.isArray(messages) && messages.some((m) => (m as { role?: unknown } | null)?.role === 'tool'));
+  }
+
+  /** A signal that ends a provider call when its time is up, or when a shutdown cannot wait for it any longer. */
+  function stoppable(limitMs?: number): { signal: AbortSignal; done(): void } {
+    const c = new AbortController();
+    const timer = limitMs === undefined ? undefined : setTimeout(() => c.abort(new DOMException('the time for this call is up', 'TimeoutError')), Math.max(0, limitMs));
+    const abandon = () => c.abort(new Error('gatekeeper-egress is stopping'));
+    active.add(abandon);
+    if (stopping) abandon();
+    return { signal: c.signal, done: () => (clearTimeout(timer), void active.delete(abandon)) };
+  }
+
+  /** One factory model API call: its hold, and what its provider calls used in all (E5). */
+  type HeldCall = { hold: Hold; guard: CallGuard; counted(): { usage: Usage; action?: string; usd: number; any: boolean } };
+
+  /** E4: the hold for one factory model API call, and the guard that extends it before each provider call it makes. */
+  function heldCall(ctx: RunContext, price: Price, call: { route: Route; res: http.ServerResponse; model: string; entry: CatalogEntry; work: WorkKind }): HeldCall {
+    const hold = holds.open(payerOf(ctx));
+    let known: ModelUsage | null = null;
+    let missing: ModelUsage | null = null;
+    // Priced call by call: several short prompts together are not one long prompt at the higher rate.
+    let usd = 0;
+    return {
+      hold,
+      counted() {
+        const u = addUsage(known, missing) ?? { input: 0, output: 0 };
+        return { usage: { cacheRead: 0, cacheWrite: 0, ...u, model: call.model }, action: missing ? 'METERING_GAP' : undefined, usd, any: Boolean(known || missing) };
+      },
+      guard: {
+        before(req) {
+          // Nobody is waiting: what was already sent finishes, nothing more starts.
+          if (callerLeft(call.res)) return { ok: false, status: 499, code: 'caller_left' };
+          sentOn.add(call.res);
+          const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(req), maxTokens: req.maxTokens, lower: true, limited: budgeted(ctx) });
+          return fit.ok ? fit : { ok: false, status: 402, code: budgetError(ctx), detail: budgetDetail(fit) };
+        },
+        after(usage, sent, error) {
+          // A refused call used nothing. One that was sent and gave no answer may be billed, so it is counted in its own row.
+          if (usage === undefined) {
+            hold.used(0);
+            if (!error?.detail.mayBeBilled) return;
+            const gap: Usage = { model: call.model, input: estimateInputTokens(sent), output: sent.maxTokens ?? 0, cacheRead: 0, cacheWrite: 0 };
+            recordUsage(ctx, call.route, {
+              usage: gap,
+              model: call.model,
+              price,
+              request: sent,
+              requestId: randomUUID(),
+              action: 'METERING_GAP',
+              hold: holds.open(payerOf(ctx)),
+              dailyTokenCap: call.entry.dailyTokenCap,
+              extra: { provider: call.entry.provider, upstreamModel: call.entry.id, ...catalogEntryLedgerMeta(call.entry), ...workMeta(call.work) },
+            });
+            return;
+          }
+          // No usage reported: charge the most the request allowed rather than nothing.
+          const count = usage ?? { input: estimateInputTokens(sent), output: sent.maxTokens ?? 0 };
+          if (usage) known = addUsage(known, count);
+          else missing = addUsage(missing, count);
+          const cost = costUsd({ cacheRead: 0, cacheWrite: 0, ...count }, price);
+          usd += cost;
+          hold.used(cost);
+        },
+      },
+    };
+  }
+
   /** Meter, count against the budget, and ledger one model call (E5). Never records prompt bodies. */
   function recordUsage(
     ctx: RunContext,
     route: Route,
-    call: { usage: Usage; model: string | undefined; price: Price | undefined; request: unknown; requestId: string; action?: string; extra?: Record<string, unknown>; dailyTokenCap?: number },
+    call: { usage: Usage; /** What it cost, when more than one provider call is in it. */ usd?: number; model: string | undefined; price: Price | undefined; request: unknown; requestId: string; action?: string; extra?: Record<string, unknown>; dailyTokenCap?: number; hold: Hold },
     res?: http.ServerResponse,
   ) {
     const { usage, model, price } = call;
@@ -1419,7 +2118,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         };
       }
     }
-    const cost = price ? costUsd(usage, price) : 0;
+    const cost = call.usd ?? (price ? costUsd(usage, price) : 0);
     const attrs = { route: route.id, model: usage.model ?? model ?? 'unknown', agent: ctx.run.agentId };
     m?.tokens.add(usage.input + usage.cacheRead + usage.cacheWrite, { ...attrs, direction: 'input' });
     m?.tokens.add(usage.output, { ...attrs, direction: 'output' });
@@ -1441,12 +2140,15 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
     }
     const runId = ctx.run.runId;
-    unacked.set(runId, (unacked.get(runId) ?? 0) + cost);
+    const settled = call.hold.settle(cost);
     void ledger(ctx, route, {
       type: 'llm',
       model: usage.model ?? model,
       inputTokens: usage.input + usage.cacheRead + usage.cacheWrite,
       outputTokens: usage.output,
+      ...(usage.cacheRead ? { cacheReadTokens: usage.cacheRead } : {}),
+      ...(usage.cacheWrite ? { cacheWriteTokens: usage.cacheWrite } : {}),
+      ...(usage.reasoning ? { thinkingTokens: usage.reasoning } : {}),
       costUsd: cost,
       requestId: call.requestId,
       payloadSha256: payloadHash(call.request),
@@ -1455,7 +2157,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }).then((accepted) => {
       // Until the control plane has counted it, this spend keeps counting against the budget here.
       if (!accepted) return;
-      unacked.set(runId, (unacked.get(runId) ?? 0) - cost);
+      settled.accepted();
       ctxCache.delete(runId);
       if (capKey) {
         const curCap = localAgentDayTokens.get(capKey);
@@ -1469,70 +2171,122 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   async function handleLlm(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer) {
     const provider = route.provider ?? 'openai';
-    const parsed = tryJson(raw) as Record<string, unknown> | undefined;
+    if (!nativeEndpointServed(provider, req.method, rest)) return deny(res, ctx, route, 403, 'endpoint_not_allowed');
+    let body = raw;
+    let parsed: Record<string, unknown> | undefined;
+    let exact: object | undefined;
+    if (req.method === 'POST') {
+      const plain = plainJson(req, res, ctx, route, raw);
+      if (!plain) return;
+      if (Array.isArray(plain.value)) return deny(res, ctx, route, 400, 'invalid_json');
+      parsed = plain.value as Record<string, unknown>;
+      exact = plain.exact;
+      body = plain.body;
+    } else if (raw.length) return deny(res, ctx, route, 400, 'body_not_allowed');
     const model = typeof parsed?.model === 'string' ? parsed.model : undefined;
+    if (model && model.length > MAX_NAME_CHARS) return deny(res, ctx, route, 400, 'model_name_too_long', { limit: MAX_NAME_CHARS });
     calls.get(res)?.start(model);
-    if (req.method === 'POST' && parsed) {
+    if (parsed) {
       // AP3: provider-native answers are not recorded, so this run's replies are never labelled "no model".
       replies.sawNativeModelCall(ctx.run.runId);
       if (!model) return deny(res, ctx, route, 400, 'model_required');
       const check = checkModel(modelPolicyOf(ctx), model);
       if (!check.allowed) return deny(res, ctx, route, check.status, check.code, check.detail);
+      // M6(4): a native request that names a restricted catalog entry is served only to an agent with access.
+      // The name may be the catalog name or the provider's own model id: either way the agent needs access to that entry.
+      const restrictedHit = Object.entries(activeCatalog).find(([name, e]) => e.restricted && (name === model || e.id === model) && !(ctx.modelAccess ?? []).includes(name));
+      if (restrictedHit) return deny(res, ctx, route, 403, 'model_restricted', { model });
       if (!priceFor(opts.prices, model)) return deny(res, ctx, route, 403, 'unpriced_model', { model });
     }
+    const unpriced = parsed ? unpricedOption(provider, rest.split('?')[0], parsed) : undefined;
+    if (unpriced) return deny(res, ctx, route, 400, 'option_not_priced', { option: unpriced });
     if (throttled(ctx)) return deny(res, ctx, route, 429, 'throttled');
+    const ceiling = parsed ? nativeOutputCeiling(provider, rest.split('?')[0], parsed) : undefined;
+    if (ceiling?.set) {
+      // E4: a call with no output limit gets the model's default one.
+      parsed = { ...parsed, [ceiling.set]: ceiling.perAnswer };
+      exact = { ...exact, [ceiling.set]: ceiling.perAnswer };
+      body = Buffer.from(JSON.stringify(exact));
+    }
 
-    let body = raw;
     const streaming = parsed?.stream === true;
     if (streaming && provider === 'openai' && parsed && typeof parsed.input === 'undefined') {
-      body = Buffer.from(JSON.stringify({ ...parsed, stream_options: { ...(parsed.stream_options as object), include_usage: true } }));
+      body = Buffer.from(JSON.stringify({ ...exact, stream_options: { ...(parsed.stream_options as object), include_usage: true } }));
     }
 
     const cred = await credential(route, ctx);
     if (route.credential && !cred) return deny(res, ctx, route, 503, 'credential_unbound');
     const requestId = randomUUID();
     const price = priceFor(opts.prices, model);
+    const hold = holds.open(payerOf(ctx));
+    if (parsed && price) {
+      const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(parsed), maxTokens: ceiling?.tokens ?? 0, lower: false, limited: budgeted(ctx) });
+      if (!fit.ok) {
+        hold.release();
+        return denyBudget(res, ctx, route, fit);
+      }
+    }
     let jsonChunks: Buffer[] = [];
+    let jsonBytes = 0;
     let meter: SseMeter | undefined;
     let recordedUsage: Usage | null = null;
     let respBody: Buffer | undefined;
 
-    const beforeEnd = () => {
-      if (req.method !== 'POST' || !parsed) return;
+    const beforeEnd = (ended: Ended) => {
+      if (!parsed) return;
       respBody = meter ? undefined : Buffer.concat(jsonChunks);
       let usage: Usage | null = meter ? meter.result() : usageFromJson(provider, tryJson(respBody!));
       let action: string | undefined;
-      if (!usage && res.statusCode < 400) {
-        const maxOut = typeof parsed.max_tokens === 'number' ? parsed.max_tokens : typeof parsed.max_output_tokens === 'number' ? parsed.max_output_tokens : 4096;
-        usage = { model, input: 0, output: maxOut, cacheRead: 0, cacheWrite: 0 };
+      const final = meter ? meter.final(ended.broken) : usage !== null;
+      const served = ended.status === undefined ? ended.mayBeBilled : ended.status < 400;
+      if (!final && served) {
+        // The provider's final count never came: its input count if it gave one, and all the output it was allowed.
+        usage = { cacheRead: 0, cacheWrite: 0, input: estimateInputTokens(parsed), ...usage, model: usage?.model ?? model, output: ceiling?.tokens ?? 0 };
         action = 'METERING_GAP';
       }
       if (usage) {
         recordedUsage = usage;
-        recordUsage(ctx, route, { usage, model, price, request: parsed, requestId, action }, res);
+        recordUsage(ctx, route, { usage, model, price, request: parsed, requestId, action, hold }, res);
       }
     };
 
-    const status = await forward(
-      req,
-      res,
-      route,
-      rest,
-      body,
-      cred,
-      (_s, isSse) => {
-        if (isSse) meter = new SseMeter(provider, opts.traces?.enabled ? 1_000_000 : 0);
-        return { chunk: (c) => (meter ? meter.feed(c) : jsonChunks.push(c)) };
-      },
-      beforeEnd,
-    );
+    let status: number;
+    try {
+      status = await forward(
+        req,
+        res,
+        route,
+        rest,
+        body,
+        cred,
+        (_s, isSse) => {
+          if (isSse) meter = new SseMeter(provider, opts.traces?.enabled ? 1_000_000 : 0);
+          return { chunk: (c) => {
+              if (meter) return meter.feed(c);
+              jsonBytes += c.length;
+              if (jsonBytes <= MAX_KEPT_ANSWER_BYTES) jsonChunks.push(c);
+              else jsonChunks = [];
+            } };
+        },
+        beforeEnd,
+        undefined,
+        undefined,
+        { finishWhenGone: Boolean(parsed) && !streaming, idleMs: upstreamTimeoutMs ?? MODEL_IDLE_MS },
+      );
+    } finally {
+      hold.release();
+    }
 
+    if (parsed) countModelError(status);
     if (status === 401) {
       evictCredential(route, ctx);
       ledger(ctx, route, { type: 'action', action: 'RUNTIME_AUTH_FAILURE' });
       return;
     }
-    if (req.method !== 'POST' || !parsed) return;
+    if (!parsed) {
+      ledger(ctx, route, { type: 'action', action: 'EGRESS' });
+      return;
+    }
 
     if (!recordedUsage && !meter && jsonChunks.length) {
       respBody = Buffer.concat(jsonChunks);
@@ -1562,12 +2316,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
    * name the image model; current and primary chat slots are not applied. A run pin still binds via checkModel.
    */
   async function handleModelImages(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, raw: Buffer) {
-    const parsed = tryJson(raw) as Record<string, unknown> | undefined;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
+    const parsed = plainJson(req, res, ctx, route, raw)?.value as Record<string, unknown> | undefined;
+    if (!parsed) return;
+    if (Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
     const prompt = parsed.prompt;
     if (typeof prompt !== 'string' || !prompt.trim()) return deny(res, ctx, route, 400, 'missing_prompt');
     const requestedName = typeof parsed.model === 'string' && parsed.model ? parsed.model : undefined;
     if (!requestedName) return deny(res, ctx, route, 400, 'model_required');
+    if (requestedName.length > MAX_NAME_CHARS) return deny(res, ctx, route, 400, 'model_name_too_long', { limit: MAX_NAME_CHARS });
     const check = checkModel(modelPolicyOf(ctx), requestedName);
     if (!check.allowed) return deny(res, ctx, route, check.status, check.code, check.detail);
 
@@ -1576,7 +2332,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const entry = findModel(activeCatalog, requestedName);
     if (!entry) return deny(res, ctx, route, 503, 'model_not_offered', { model: requestedName });
 
-    const personalViolation = personalEntryViolation(entry, ctx);
+    const personalViolation = personalEntryViolation(entry, ctx, requestedName);
     if (personalViolation) return deny(res, ctx, route, 403, personalViolation, { model: requestedName });
 
     if (!isSubscriptionEntry(entry)) {
@@ -1595,7 +2351,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       const standing = checkStanding({
         limits: ctx.policy.budgetUsd,
         spend: ctx.spend,
-        pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+        ...holds.pending(payerOf(ctx)),
         selectedModelIsZeroPrice: zeroPrice,
       });
       if (!standing.inGoodStanding) {
@@ -1622,12 +2378,18 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       ...(typeof parsed.aspect_ratio === 'string' ? { aspect_ratio: parsed.aspect_ratio } : {}),
     };
 
+    const hold = holds.open(payerOf(ctx));
+    const stop = stoppable();
+    const images = typeof parsed.n === 'number' && parsed.n > 1 ? parsed.n : 1;
     try {
-      const result = await generateSubscriptionImage(subscriptionOptions, entry, imageReq);
+      const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(imageReq), maxTokens: images * IMAGE_OUTPUT_TOKENS, lower: false, limited: budgeted(ctx) });
+      if (!fit.ok) return denyBudget(res, ctx, route, fit);
+      sentOn.add(res);
+      const result = await generateSubscriptionImage(subscriptionOptions, entry, imageReq, stop.signal);
       m?.requests.add(1, { route: route.id, outcome: '200' });
       m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
       const usage: Usage = result.usage
-        ? { model: requestedName, input: result.usage.input, output: result.usage.output, cacheRead: 0, cacheWrite: 0 }
+        ? { cacheRead: 0, cacheWrite: 0, ...result.usage, model: requestedName }
         : { model: requestedName, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       recordUsage(
         ctx,
@@ -1638,6 +2400,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           price,
           request: parsed,
           requestId,
+          hold,
           extra: {
             provider: entry.provider,
             upstreamModel: entry.id,
@@ -1668,17 +2431,25 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return deny(res, ctx, route, status, reason, { model: requestedName, ...(opened.resetAt ? { resetAt: opened.resetAt } : {}) });
       }
       const e = err instanceof ModelUpstreamError ? err : undefined;
+      if (e?.detail.mayBeBilled) {
+        const usage: Usage = { model: requestedName, input: estimateInputTokens(imageReq), output: images * IMAGE_OUTPUT_TOKENS, cacheRead: 0, cacheWrite: 0 };
+        recordUsage(ctx, route, { usage, model: requestedName, price, request: parsed, requestId, action: 'METERING_GAP', hold, extra: { provider: entry.provider, upstreamModel: entry.id, endpoint: 'images/generations', ...catalogEntryLedgerMeta(entry) } });
+      }
       const message = err instanceof Error ? err.message : String(err);
       const outcome = /timeout|timed out/i.test(`${e?.code ?? ''} ${message}`) ? 'timeout' : 'error';
       markOutcome(res, outcome);
       m?.requests.add(1, { route: route.id, outcome: e?.code ?? 'upstream_error', agent: ctx.run.agentId });
       console.error(`[gatekeeper-egress] images ${requestedName} via ${entry.provider}: ${e?.code ?? 'error'} ${e?.upstreamStatus ?? ''} ${message}`);
-      ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: requestedName, provider: entry.provider, upstreamStatus: e?.upstreamStatus, requestId, endpoint: 'images/generations' });
+      countModelError(e?.upstreamStatus, e?.status);
+      ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: requestedName, provider: entry.provider, status: e?.upstreamStatus, upstreamStatus: e?.upstreamStatus, requestId, endpoint: 'images/generations' });
       return send(res, e?.status ?? 502, {
         error: e?.code ?? 'upstream_error',
         message: redactSecrets(message, secretValues),
         ...(e?.upstreamStatus ? { upstreamStatus: e.upstreamStatus } : {}),
       });
+    } finally {
+      stop.done();
+      hold.release();
     }
   }
 
@@ -1698,7 +2469,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (req.method === 'GET' && path === '/v1/models') {
       const offered = offeredModels(modelPolicyOf(ctx), Object.keys(catalog)).filter((id) => {
         const e = findModel(catalog, id);
-        return !e || !personalEntryViolation(e, ctx);
+        return !e || !personalEntryViolation(e, ctx, id);
       });
       return send(res, 200, {
         object: 'list',
@@ -1717,11 +2488,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       });
     }
     if (req.method === 'POST' && path === '/v1/images/generations') return handleModelImages(req, res, ctx, route, raw);
-    if (req.method !== 'POST' || path !== '/v1/chat/completions') return send(res, 404, { error: 'unknown_endpoint' });
+    if (req.method !== 'POST' || path !== '/v1/chat/completions') return deny(res, ctx, route, 404, 'unknown_endpoint');
 
-    const parsed = tryJson(raw) as Record<string, unknown> | undefined;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
+    const parsed = plainJson(req, res, ctx, route, raw)?.value as Record<string, unknown> | undefined;
+    if (!parsed) return;
+    if (Array.isArray(parsed)) return deny(res, ctx, route, 400, 'invalid_json');
     if (parsed.stream === true) return deny(res, ctx, route, 400, 'streaming_not_supported');
+    if (typeof parsed.model === 'string' && parsed.model.length > MAX_NAME_CHARS) return deny(res, ctx, route, 400, 'model_name_too_long', { limit: MAX_NAME_CHARS });
     // AP3: this process saw the run use the factory model API (answered or not).
     replies.sawModelApiCall(ctx.run.runId);
     // AP3.2: only reads made before this request can be in its prompt.
@@ -1733,8 +2506,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // result once, as the request that first carries it arrives: a progress event (counted by the Discord and Buzz
     // turn summaries) and a ledger row with the tool's name, never its arguments or result.
     for (const ran of newToolResults(parsed.messages, ['factory_get_models', 'factory_set_models'])) {
-      if (progress) new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tool:${ran.name}`).end(ran.ok ? 200 : 500);
-      ledger(ctx, route, { type: 'action', action: ran.ok ? 'AGENT_TOOL_RESULT' : 'AGENT_TOOL_ERROR', mcpName: ran.name });
+      if (progress) new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tool:${clip(ran.name)}`).end(ran.ok ? 200 : 500);
+      ledger(ctx, route, { type: 'action', action: ran.ok ? 'AGENT_TOOL_RESULT' : 'AGENT_TOOL_ERROR', mcpName: clip(ran.name) });
     }
     // M2 (GAP-181): agents never choose. The factory serves the pin, the policy's first model or the default, whatever
     // model name the call carries; a differing name is recorded as `requestedModel`.
@@ -1744,7 +2517,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const skillBinding = skillModelFor(ctx, req, catalog);
     if (!skillBinding.ok) return deny(res, ctx, route, skillBinding.status, skillBinding.code, skillBinding.detail);
     const skillModel = skillBinding.model;
-    const selection = selectModel(modelPolicyOf(ctx, skillModel), requestedName);
+    const work = workOfRequest(ctx, req);
+    const selection = selectModel(modelPolicyOf(ctx, skillModel, work), requestedName);
     if (!selection.ok) return deny(res, ctx, route, selection.status, selection.code, 'detail' in selection ? selection.detail : undefined);
 
     const isBuiltin = Boolean(ctx.isBuiltin || SYSTEM_SERVICE_IDS.has(ctx.run.agentId));
@@ -1806,10 +2580,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       resetAt?: string;
       detail?: Record<string, unknown>;
       outcome?: 'error' | 'timeout';
+      /** The model answered with nothing. That is about this prompt, so it never changes the owner's selection. */
+      empty?: boolean;
     };
 
-    let totalInputTokens = 0;
-    let totalOutputTokens = 0;
+    let total: ModelUsage = { input: 0, output: 0 };
+    // M2: every attempt and round shares one deadline, so the caller is still there for the answer.
+    const deadline = Date.now() + (opts.modelDeadlineMs ?? MODEL_DEADLINE_MS);
     let finalReply: any;
     let finalModel = '';
     let finalEntry: CatalogEntry | undefined;
@@ -1820,11 +2597,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     let round = 0;
 
     while (round < MAX_ROUNDS) {
-      const candidates = failbackCandidates(modelPolicyOf(ctx, skillModel), round === 0 ? requestedName : undefined);
+      const candidates = failbackCandidates(modelPolicyOf(ctx, skillModel, work), round === 0 ? requestedName : undefined);
       const failures: Failure[] = [];
       // A call that names one entry and never walks failback (a pinned run, or a training run's requested model, M2) is
       // refused, never served elsewhere, when that entry's subscription cannot serve it (M5(6), (7), (8)).
-      const named = modelPolicyOf(ctx, skillModel);
+      const named = modelPolicyOf(ctx, skillModel, work);
       const namedOnly = Boolean(named.pinnedModel) || (named.training && round === 0 && Boolean(requestedName));
       // Entries skipped because their subscription connection is limited, needs re-consent, or hit per-agent daily cap;
       // such a call is served by the next candidate without changing any selection (no `POLICY_UPDATED`).
@@ -1842,7 +2619,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
-        if (i > 0 && throttled(ctx)) {
+        if (callerLeft(res)) return deny(res, ctx, route, 499, 'caller_left');
+        // The tokens of empty answers count for the calls after this one: they do not keep the next model from answering it.
+        const admitted = failures.some((f) => f.empty);
+        if (i > 0 && !admitted && throttled(ctx)) {
           return deny(res, ctx, route, 429, 'throttled');
         }
 
@@ -1858,7 +2638,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           continue;
         }
 
-        const personalViolation = personalEntryViolation(entry, ctx);
+        const personalViolation = personalEntryViolation(entry, ctx, candidate);
         if (personalViolation) {
           if (namedOnly) {
             return deny(res, ctx, route, 403, personalViolation, { model: candidate });
@@ -1895,7 +2675,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           const standing = checkStanding({
             limits: ctx.policy.budgetUsd,
             spend: ctx.spend,
-            pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+            ...holds.pending(payerOf(ctx)),
             selectedModelIsZeroPrice: zeroPrice,
           });
           if (!standing.inGoodStanding) {
@@ -1924,14 +2704,47 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
-        if (throttled(ctx)) {
+        if (!admitted && throttled(ctx)) {
           return deny(res, ctx, route, 429, 'throttled');
         }
 
         calls.get(res)?.start(candidate);
         const requestId = randomUUID();
         const t0 = performance.now();
-        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody });
+        const held = heldCall(ctx, price, { route, res, model: candidate, entry, work });
+        const { hold, guard } = held;
+        // While another candidate remains, one attempt may use half of what is left.
+        const left = deadline - Date.now();
+        const another = i < candidates.length - 1 && !namedOnly;
+        const stop = stoppable(another ? left / 2 : left);
+        // With nothing to change to, a slow model keeps all its time.
+        const stream = another ? { silenceMs: opts.modelSilenceMs ?? MODEL_SILENCE_MS } : {};
+        const done = await complete({ stream, entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, candidate, price, upstreamBody.messages), retryBusy: retryOnce(ctx, route, candidate, entry), empty: askAgainWhenEmpty(ctx, route, candidate, entry, work, upstreamBody.messages, requestId) });
+        stop.done();
+        const { usage, action, usd, any } = held.counted();
+        const finishReason = done.ok ? (done.result.stopReason ?? done.result.finishReason) : done.kind === 'upstream' ? (done.error.detail.stopReason ?? done.emptyStop) : undefined;
+        // E5: one row for all that was asked of this model, also when its answers were empty and the call failed.
+        if (done.ok || any) {
+          recordUsage(ctx, route, {
+            usage,
+            usd,
+            model: candidate,
+            price,
+            request: parsed,
+            requestId,
+            action,
+            hold,
+            dailyTokenCap: entry.dailyTokenCap,
+            extra: {
+              provider: entry.provider,
+              upstreamModel: entry.id,
+              ...catalogEntryLedgerMeta(entry),
+              ...(selection.requested ? { requestedModel: selection.requested } : {}),
+              ...(finishReason ? { finishReason } : {}),
+              ...workMeta(work),
+            },
+          }, res);
+        } else hold.release();
 
         if (!done.ok && done.kind === 'upstream' && isSubscriptionEntry(entry)) {
           // M5(6), (7): a re-consent or a plan limit is not a model failure. The connection is skipped for every agent; this
@@ -1966,6 +2779,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
+        if (!done.ok && done.kind === 'refused' && (done.status === 402 || done.status === 499)) return deny(res, ctx, route, done.status, done.code, done.detail);
+
         if (!done.ok && done.kind === 'refused') {
           failures.push({
             status: done.status,
@@ -1983,43 +2798,28 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           markOutcome(res, outcome);
           m?.requests.add(1, { route: route.id, outcome: e.code, agent: ctx.run.agentId });
           console.error(`[gatekeeper-egress] models ${candidate} via ${entry.provider}: ${e.code} ${e.upstreamStatus ?? ''} ${e.message}`);
-          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, upstreamStatus: e.upstreamStatus, requestId });
+          countModelError(e.upstreamStatus, e.status);
+          ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, status: e.upstreamStatus, upstreamStatus: e.upstreamStatus, requestId, ...(finishReason ? { finishReason } : e.upstreamStatus === 400 ? { reason: badRequestReason(e.message) } : {}) });
           failures.push({
             status: e.status,
             body: { error: e.code, message: redactSecrets(e.message, secretValues), ...(e.upstreamStatus ? { upstreamStatus: e.upstreamStatus } : {}) },
             reason: e.code,
             outcome,
+            ...(finishReason ? { empty: true } : {}),
           });
+          // M2: what one provider's safety filter stopped is never tried at another model.
+          if (e.detail.blocked) {
+            markOutcome(res, outcome);
+            return send(res, e.status, failures.at(-1)!.body);
+          }
           continue;
         }
 
-        const { request: chat, result } = done;
+        const { result } = done;
         m?.requests.add(1, { route: route.id, outcome: '200' });
         m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
 
-        let usage: Usage;
-        let action: string | undefined;
-        if (result.usage) usage = { model: candidate, input: result.usage.input, output: result.usage.output, cacheRead: 0, cacheWrite: 0 };
-        else {
-          // No usage reported: charge the worst case the request allowed rather than nothing.
-          usage = { model: candidate, input: 0, output: chat.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
-          action = 'METERING_GAP';
-        }
-        recordUsage(ctx, route, {
-          usage,
-          model: candidate,
-          price,
-          request: parsed,
-          requestId,
-          action,
-          dailyTokenCap: entry.dailyTokenCap,
-          extra: {
-            provider: entry.provider,
-            upstreamModel: entry.id,
-            ...catalogEntryLedgerMeta(entry),
-            ...(selection.requested ? { requestedModel: selection.requested } : {}),
-          },
-        }, res);
+        if (callerLeft(res)) return;
 
         if (allToolNames.length > 0 && (!result.toolCalls || result.toolCalls.length === 0)) {
           const leakedTool = detectToolSyntaxLeak(result.content, allToolNames);
@@ -2040,6 +2840,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
               },
               reason: 'malformed_tool_syntax',
             });
+            if (result.finishReason === 'content_filter') return send(res, 422, failures.at(-1)!.body);
             continue;
           }
         }
@@ -2076,17 +2877,36 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return send(res, lastFailure?.status ?? 500, lastFailure?.body ?? { error: 'model_call_failed' });
       }
 
-      if (succeeded.index > 0) {
-        const fromModel = candidates[0];
+      // GAP-552: a model chosen for a kind of work leads only that work. When it did not answer, the call goes on to the
+      // current model and that is recorded, but the agent's current model changes only if it failed too.
+      const workModel = named.pinnedModel ? undefined : modelForWork(named.modelsByWork, named.work);
+      const lead = succeeded.index > 0 && workModel === candidates[0] && workModel !== (named.currentModel ?? undefined) ? 1 : 0;
+      if (lead) {
+        const f = failures[0];
+        ledger(ctx, route, {
+          type: 'action',
+          action: 'MODEL_FAILOVER',
+          model: succeeded.candidate,
+          requestedModel: candidates[0],
+          models: [candidates[0], succeeded.candidate],
+          ...(f?.reason ? { failoverReason: f.reason } : {}),
+          ...(f?.connection ? { connection: f.connection } : {}),
+          ...(f?.resetAt ? { resetAt: f.resetAt } : {}),
+        });
+        if (f?.isSkip) skippedEntries.shift();
+        replies.recordFailover(ctx.run.runId, candidates[0], succeeded.candidate);
+      }
+      if (succeeded.index > lead) {
+        const fromModel = candidates[lead];
         const toModel = succeeded.candidate;
-        const firstFailure = failures[0];
+        const firstFailure = failures[lead];
         const firstFailureReason = firstFailure?.reason;
 
-        if (firstFailure?.isSkip) {
+        if (firstFailure?.isSkip || firstFailure?.empty) {
           // M5(6), (7), (8): candidate 0 (`fromModel`) was skipped for a subscription limit window, needs-re-consent, or
           // per-agent daily cap, which is temporary. Only MODEL_FAILOVER is written; the policy route (which writes
           // `POLICY_UPDATED` and sets `currentModel`) is never called, even if a later candidate failed ordinarily before
-          // `toModel` succeeded, so the owner's selection stays as it is.
+          // `toModel` succeeded, so the owner's selection stays as it is. An empty answer is as temporary (GAP-576).
           ledger(ctx, route, {
             type: 'action',
             action: 'MODEL_FAILOVER',
@@ -2097,7 +2917,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             ...(firstFailure.connection ? { connection: firstFailure.connection } : {}),
             ...(firstFailure.resetAt ? { resetAt: firstFailure.resetAt } : {}),
           });
-          for (const extraSkip of skippedEntries.slice(1)) {
+          for (const extraSkip of skippedEntries.slice(firstFailure.isSkip ? 1 : 0)) {
             ledger(ctx, route, {
               type: 'action',
               action: 'MODEL_FAILOVER',
@@ -2154,11 +2974,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
-        replies.recordFailover(ctx.run.runId, fromModel, toModel);
+        if (!lead) replies.recordFailover(ctx.run.runId, fromModel, toModel);
       }
 
-      totalInputTokens += succeeded.usage.input;
-      totalOutputTokens += succeeded.usage.output;
+      total = addUsage(total, succeeded.usage)!;
       finalReply = succeeded.done.result;
       finalModel = succeeded.candidate;
       finalEntry = succeeded.entry;
@@ -2166,7 +2985,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       finalRequestId = succeeded.requestId;
 
       const factoryCalls = (finalReply.toolCalls ?? []).filter((tc: any) => injectedToolNames.includes(tc.function?.name));
-      if (factoryCalls.length === 0) {
+      // A caller that offered no tools has no answer for a call the model made up; it gets one here. Text beside it is the answer already.
+      if (factoryCalls.length === 0 && (toolsOffered || !finalReply.toolCalls?.length || finalReply.content?.trim())) {
         break;
       }
 
@@ -2177,8 +2997,17 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
       // Execute factory tool calls transparently (§6.9 M2, GAP-210)
       const toolMessages: unknown[] = [];
-      for (const tc of factoryCalls) {
-        if (tc.function?.name === 'factory_get_models') {
+      for (const tc of finalReply.toolCalls) {
+        if (!injectedToolNames.includes(tc.function?.name)) {
+          // Every call needs its result: a provider refuses the whole request when one is missing (GAP-577).
+          toolMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: callerToolNames.includes(tc.function?.name)
+              ? 'error: not run, because it was called together with a factory tool. Call it again if you still need it.'
+              : 'error: this tool is not available. Answer without it.',
+          });
+        } else if (tc.function?.name === 'factory_get_models') {
           const rawInfo = opts.control.getRunModels
             ? await opts.control.getRunModels({ runId: ctx.run.runId, runToken: presentedToken(req) ?? '' })
             : undefined;
@@ -2203,7 +3032,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           const info = sanitizeRunModelsInfo(rawSetInfo, catalog);
           if (info) {
             ctxCache.delete(ctx.run.runId);
-            const fresh = await opts.control.runContext(ctx.run.runId);
+            const fresh = await loadContext(ctx.run.runId);
             if (fresh) ctx = fresh;
             else if (info.currentModel) ctx.policy.currentModel = info.currentModel;
           }
@@ -2235,9 +3064,20 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const price = finalPrice!;
     const requestId = finalRequestId;
 
+    if (!toolsOffered && finalReply.toolCalls?.length) {
+      // The model still calls tools in its last answer. The caller offered none, so only text is an answer to it.
+      if (!finalReply.content?.trim()) {
+        markOutcome(res, 'error');
+        countModelError(undefined, 502);
+        ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model, provider: entry.provider, requestId, finishReason: 'tool_calls' });
+        return send(res, 502, { error: 'empty_model_answer', message: 'the model only called tools, and this call offered none' });
+      }
+      finalReply = { ...finalReply, toolCalls: undefined, finishReason: 'stop' };
+    }
+
     // AP3: a final answer (no tool calls) given with tools offered and no tool result in this turn is ungrounded.
     let reply = finalReply;
-    let replyUsage = { input: totalInputTokens, output: totalOutputTokens };
+    let replyUsage = total;
     // AP3.2: grounded by tool results the model was given, or by data this run fetched through a route since its last answer.
     const grounded = !toolsOffered || toolResultsInTurn(upstreamBody.messages as any) || readsGround;
     const retryAffordable =
@@ -2245,37 +3085,44 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       checkStanding({
         limits: ctx.policy.budgetUsd,
         spend: ctx.spend,
-        pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+        ...holds.pending(payerOf(ctx)),
         selectedModelIsZeroPrice: isZeroPrice(price),
       }).inGoodStanding;
-    if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && retryAffordable && !throttled(ctx)) {
+    if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && reply.finishReason !== 'content_filter' && retryAffordable && !throttled(ctx)) {
       // AP3.3: one more turn with the notice; metered, inside the budget and throttle, and held to AP1 like any answer.
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
-      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody });
+      const held = heldCall(ctx, price, { route, res, model, entry, work });
+      const { hold, guard } = held;
+      const stop = stoppable(deadline - Date.now());
+      const again = await complete({ stream: {}, entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal, cachePrompt: likelyResent(ctx, model, price, retryBody.messages), retryBusy: retryOnce(ctx, route, model, entry) });
+      stop.done();
       if (!again.ok) {
+        hold.release();
         ledger(ctx, route, { type: 'action', action: 'GROUNDING_RETRY_FAILED', model, requestId });
       } else {
         const retryId = randomUUID();
         const r2 = again.result;
-        const u2: Usage = r2.usage ? { model, input: r2.usage.input, output: r2.usage.output, cacheRead: 0, cacheWrite: 0 } : { model, input: 0, output: again.request.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
+        const { usage: u2, action, usd } = held.counted();
         recordUsage(
           ctx,
           route,
           {
             usage: u2,
+            usd,
             model,
             price,
             request: retryBody,
             requestId: retryId,
-            action: r2.usage ? undefined : 'METERING_GAP',
+            action,
+            hold,
             dailyTokenCap: entry.dailyTokenCap,
-            extra: { provider: entry.provider, upstreamModel: entry.id, ...catalogEntryLedgerMeta(entry) },
+            extra: { provider: entry.provider, upstreamModel: entry.id, ...catalogEntryLedgerMeta(entry), ...workMeta(work) },
           },
           res,
         );
         const leaked = !r2.toolCalls?.length && detectToolSyntaxLeak(r2.content, allToolNames);
         ledger(ctx, route, { type: 'action', action: 'GROUNDING_RETRY', model, requestId, retryRequestId: retryId, toolCalled: Boolean(r2.toolCalls?.length) });
-        replyUsage = { input: replyUsage.input + u2.input, output: replyUsage.output + u2.output };
+        replyUsage = addUsage(replyUsage, u2)!;
         // A retry that imitates a tool call, or says nothing, leaves the first answer in place.
         if (!leaked && (r2.toolCalls?.length || r2.content.trim())) reply = r2;
       }
@@ -2285,7 +3132,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       replies.remember(ctx.run.runId, reply.content, grounded ? undefined : NO_TOOLS_FOOTNOTE);
       // A helper call without tools (summarise, extract) is not the turn's answer and uses up nothing.
       if (toolsOffered) replies.answered(ctx.run.runId, readMark);
-      ledger(ctx, route, { type: 'action', action: grounded ? 'MODEL_REPLY' : 'UNGROUNDED_REPLY', model, requestId, replySha256: replySha256(reply.content) });
+      ledger(ctx, route, { type: 'action', action: grounded ? 'MODEL_REPLY' : 'UNGROUNDED_REPLY', model, requestId, replySha256: replySha256(reply.content), finishReason: reply.stopReason ?? reply.finishReason });
     }
 
     const body = {
@@ -2302,7 +3149,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         },
         finish_reason: reply.finishReason,
       }],
-      usage: { prompt_tokens: replyUsage.input, completion_tokens: replyUsage.output, total_tokens: replyUsage.input + replyUsage.output },
+      usage: chatUsage(replyUsage),
     };
     send(res, 200, body);
     if (opts.traces?.enabled) {
@@ -2318,15 +3165,18 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const tool = typeof call.params?.name === 'string' ? call.params.name : '';
     const rule = ctx.policy.tools?.[route.id];
     if (!rule || (rule.allow !== '*' && !rule.allow.includes(tool))) {
-      ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: tool, action: 'TOOL_DENIED' });
+      ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: clip(tool), action: 'TOOL_DENIED' });
       return { ok: false, code: -32001, message: `tool not allowed: ${tool}` };
     }
     if (!checkToolApproval({ requireApproval: rule.requireApproval, tool }).approvalRequired) return { ok: true };
     const argsSha256 = payloadHash(call.params?.arguments ?? {});
     const approval = await opts.control.requestApproval({ runId: ctx.run.runId, route: route.id, tool, argsSha256 });
     if (approval.state === 'approved') return { ok: true, consume: approval.approvalId };
-    if (approval.state === 'rejected') return { ok: false, code: -32002, message: `tool call rejected by approver: ${tool}`, data: { approvalId: approval.approvalId } };
-    ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: tool, action: 'TOOL_APPROVAL_REQUIRED', approvalId: approval.approvalId });
+    if (approval.state === 'rejected') {
+      ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: clip(tool), action: 'TOOL_REJECTED', approvalId: approval.approvalId });
+      return { ok: false, code: -32002, message: `tool call rejected by approver: ${tool}`, data: { approvalId: approval.approvalId } };
+    }
+    ledger(ctx, route, { type: 'mcp', mcpMethod: 'tools/call', mcpName: clip(tool), action: 'TOOL_APPROVAL_REQUIRED', approvalId: approval.approvalId });
     ctxCache.delete(ctx.run.runId);
     return {
       ok: false,
@@ -2338,14 +3188,23 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   /**
    * E9: hold a request made in a person's name, or release the identical request once it is approved. Returns true when
-   * it answered the request itself (held, refused); false means approved and consumed: forward it now.
+   * it answered the request itself (held, refused); false means approved and consumed: forward it now. With `gated`, the
+   * request is also shown with the secret it needs and where it goes, and the released secret is left in `gated.value` (S1).
    */
-  async function holdOrRelease(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer): Promise<boolean> {
+  async function holdOrRelease(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer, gated?: { secret: string; destination: string; value?: string }): Promise<boolean> {
     const method = (req.method ?? 'GET').toUpperCase();
-    if (!opts.control.holdRequest) return deny(res, ctx, route, 503, 'hold_unavailable'), true;
+    if (!opts.control.holdRequest || (gated && !opts.control.checkoutSecret)) return deny(res, ctx, route, 503, 'hold_unavailable'), true;
     const described = describeHeldRequest({ method, path: rest, headers: req.headers, raw });
     if (!described.ok) return deny(res, ctx, route, 413, 'held_request_too_large', { limit: described.limit }), true;
-    const { argsSha256, request } = described;
+    let { argsSha256, request }: Pick<HoldRequest, 'argsSha256' | 'request'> = described;
+    if (gated) {
+      const own = route.credential?.header?.toLowerCase();
+      const headers = shownHeaders(req.headers, (k) => STRIP.has(k) || k === own);
+      request = { ...request, headers, gatedSecret: gated.secret, destination: gated.destination };
+      argsSha256 = payloadHash({ method, path: rest, headers, body: raw.toString('base64'), gatedSecret: gated.secret, destination: gated.destination });
+      // Only what is shown goes along.
+      req.headers = { accept: '*/*', ...headers, 'user-agent': 'agent-factory' };
+    }
     let held: HoldOutcome;
     try {
       held = await opts.control.holdRequest({
@@ -2357,6 +3216,21 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     } catch (err) {
       console.error(`[gatekeeper-egress] hold ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
       return deny(res, ctx, route, 503, 'hold_unavailable'), true;
+    }
+    if (gated && held.gatedSecret !== gated.secret) return deny(res, ctx, route, 503, 'gated_secret_not_shown'), true;
+    if (held.state === 'approved' && gated) {
+      let lease: SecretCheckoutOutcome;
+      try {
+        lease = await opts.control.checkoutSecret!({ runId: ctx.run.runId, approvalId: held.approvalId, gatedSecret: gated.secret, turnId: randomUUID(), proofHash: argsSha256 });
+      } catch (err) {
+        console.error(`[gatekeeper-egress] checkout for ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+        lease = { ok: false, status: 503, error: 'checkout_unavailable' };
+      }
+      if (!lease.ok) return deny(res, ctx, route, lease.status, lease.error, { approvalId: held.approvalId }), true;
+      if (lease.secretName !== gated.secret || !lease.value || !(Date.parse(lease.expiresAt) > Date.now())) return deny(res, ctx, route, 503, 'checkout_unusable', { approvalId: held.approvalId }), true;
+      gated.value = lease.value;
+      ledger(ctx, route, { type: 'action', action: 'GATED_SECRET_USED', gatedSecret: gated.secret, approvalId: held.approvalId, payloadSha256: argsSha256 });
+      return false;
     }
     if (held.state === 'approved') {
       if (!(await opts.control.consumeApproval(held.approvalId))) return deny(res, ctx, route, 409, 'approval_already_used', { approvalId: held.approvalId }), true;
@@ -2378,9 +3252,136 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return true;
   }
 
+  /**
+   * §6.20 AS6: an agent's call to an add-on. The run token stays here; the add-on gets a 60-second assertion signed by
+   * the factory that names the agent, the run and that add-on. One row is written for every call of an identified run.
+   */
+  async function handleAddon(req: http.IncomingMessage, res: http.ServerResponse, target: { name: string; rest: string }): Promise<void> {
+    const claims = await opts.runTokens.verify(presentedToken(req));
+    if (!claims) return void send(res, 401, { error: 'invalid_run_token' });
+    // Read again for every call: a grant that was changed, or an agent that was paused, counts from the next request.
+    const ctx = await loadContext(claims.runId);
+    if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return void send(res, 401, { error: 'run_not_live' });
+    const route: Route = { id: addonRoute(target.name || 'unknown'), kind: 'http' };
+    addonRoutes.add(route);
+    const call = track(res, ctx, route.id);
+    askedBy.set(res, { ctx, route });
+    const method = (req.method ?? 'GET').toUpperCase();
+    const addon = ctx.helperOf ? undefined : ctx.addons?.find((a) => a.name === target.name);
+    const what: { method: string; pathShape: string; assertionId?: string } = {
+      method,
+      pathShape: pathShape(target.rest, (addon?.actions ?? []).map((a) => ({ actionId: '', route: route.id, method: a.method, path: a.path })), route.id),
+    };
+    const refuse = (status: number, code: string, extra: Record<string, unknown> = {}, row: Record<string, unknown> = {}) => {
+      markOutcome(res, 'denied');
+      m?.requests.add(1, { route: route.id, outcome: code, agent: ctx.run.agentId });
+      ledger(ctx, route, { type: 'action', action: `EGRESS_DENIED_${code.toUpperCase()}`, ...what, ...row });
+      send(res, status, { error: code, ...extra });
+    };
+
+    const halted = haltedReason(ctx);
+    if (halted) return refuse(halted === 'isolated' ? 403 : 503, halted);
+    if (!addon) return refuse(403, 'addon_not_granted');
+    // E12: a person's roles decide which skills they reach through the agent, an add-on's among them.
+    const access = readRoleAccess(ctx.access);
+    if (access.kind === 'unreadable') return refuse(503, 'access_unreadable');
+    if (access.kind === 'routes' && access.routes.get(route.id) === 'denied') return refuse(403, 'role_not_allowed');
+    if (req.headers.upgrade !== undefined) return refuse(400, 'upgrade_not_supported');
+
+    const upstream = opts.addonUpstream && addonUpstream(opts.addonUpstream, addon);
+    if (!upstream) return refuse(503, 'addon_unavailable');
+    const at = resolveUpstreamTarget(upstream, target.rest);
+    if (!at.ok || at.canonical.malformed) return refuse(400, 'bad_path');
+    const sent = at.dest.pathname.slice(new URL(upstream).pathname.length) || '/';
+    const granted = matchAddonAction(addon.actions, method, sent, at.canonical.suffixCandidates);
+    if (!granted.ok) return refuse(403, 'addon_action_not_granted');
+    what.pathShape = granted.pattern;
+
+    let raw: Buffer;
+    try {
+      raw = await readBody(req, limit);
+    } catch (err) {
+      if ((err as { status?: number }).status === 413) return refuse(413, 'request_too_large');
+      throw err;
+    }
+    const override = methodOverrideOf({ path: target.rest, headers: req.headers, raw });
+    if (override) return refuse(403, 'method_override', { field: override });
+    if (!addon.running) return refuse(503, 'addon_unavailable');
+    call?.start();
+    if ((granted.hold || (namesRestliMethod(req.headers) && addon.actions.some((a) => a.hold))) && (await holdOrRelease(req, res, ctx, route, target.rest, raw))) return;
+
+    let platform: Record<string, string> = {};
+    try {
+      if (opts.addonIdentity) platform = { 'x-serverless-authorization': `Bearer ${await opts.addonIdentity(at.dest.origin)}` };
+    } catch (err) {
+      console.error(`[gatekeeper-egress] identity for ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+      return refuse(503, 'addon_unavailable', {}, { reason: 'identity_unavailable' });
+    }
+    let signed: Awaited<ReturnType<NonNullable<ControlClient['addonAssertion']>>> | undefined;
+    try {
+      signed = await opts.control.addonAssertion?.({ runId: ctx.run.runId, agentId: ctx.run.agentId, addon: addon.name });
+    } catch (err) {
+      console.error(`[gatekeeper-egress] assertion for ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!signed?.ok) {
+      // The control plane's own refusals are this route's too; anything else means it could not sign.
+      const same = signed && ['run_not_live', 'isolated', 'paused', 'unhealthy', 'addon_not_granted', 'addon_unavailable'].includes(signed.error) ? signed : undefined;
+      return refuse(same ? (same.error === 'run_not_live' ? 401 : same.status) : 503, same?.error ?? 'assertion_unavailable');
+    }
+    what.assertionId = signed.jti;
+    route.upstream = upstream;
+    let answered: number | undefined;
+    let status: number;
+    try {
+      status = await forward(req, res, route, target.rest, raw, undefined, (s) => ((answered = s), { chunk: () => {} }), undefined, undefined, {
+        dest: at.dest,
+        headers: { ...addonHeaders(req.headers), ...platform, [ADDON_ASSERTION_HEADER]: signed.assertion },
+      });
+    } catch (err) {
+      if (err instanceof AddressRefusedError) return refuse(503, 'addon_unavailable', {}, { host: err.host, reason: err.reason });
+      throw err;
+    }
+    // A 401 here is the add-on refusing the agent. No stored credential failed, so it is not RUNTIME_AUTH_FAILURE.
+    ledger(ctx, route, { type: 'action', action: 'EGRESS', ...what, ...(answered !== undefined ? { status: answered } : {}), ...(status !== answered ? { reason: status === 504 ? 'upstream_timeout' : status === 499 ? 'caller_left' : 'upstream_unreachable' } : {}) });
+    sawAnswer(ctx, route, req.method, answered);
+  }
+
+  /** The gated values in use, by how many requests: each is known for masking and echo checks only while one is under way. */
+  const gatedInUse = new Map<string, number>();
+
+  /** S1: sends one approved request with its gated secret, once. The value is forgotten as soon as the request ends. */
+  async function sendWithGatedSecret(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer, value: string | undefined) {
+    if (!value) return deny(res, ctx, route, 503, 'credential_unbound');
+    const users = gatedInUse.get(value);
+    // A value that was already known for another reason stays known.
+    if (users !== undefined || !secretValues.has(value)) gatedInUse.set(value, (users ?? 0) + 1);
+    secretValues.add(value);
+    try {
+      const status = await forward(req, res, route, rest, raw, formatCredential(route, value));
+      sawAnswer(ctx, route, req.method, status);
+      ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });
+    } finally {
+      const left = (gatedInUse.get(value) ?? 0) - 1;
+      if (left > 0) gatedInUse.set(value, left);
+      else if (gatedInUse.delete(value)) secretValues.delete(value);
+    }
+  }
+
   async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer) {
-    const parsed = tryJson(raw) as JsonRpc | JsonRpc[] | undefined;
+    // MCP over HTTP is POST with JSON-RPC, plus GET (listen) and DELETE (end the session), which carry no body.
+    if (req.method !== 'POST' && req.method !== 'GET' && req.method !== 'DELETE') return deny(res, ctx, route, 405, 'method_not_allowed');
+    let parsed: JsonRpc | JsonRpc[] | undefined;
+    let body = raw;
+    if (req.method === 'POST') {
+      const plain = plainJson(req, res, ctx, route, raw);
+      if (!plain) return;
+      parsed = plain.value as JsonRpc | JsonRpc[];
+      body = plain.body;
+    } else if (raw.length) return deny(res, ctx, route, 400, 'body_not_allowed');
     const calls = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+    const readable = (c: unknown) => typeof c === 'object' && c !== null && !Array.isArray(c) && ['string', 'undefined'].includes(typeof (c as JsonRpc).method);
+    if (parsed && (!calls.length || !calls.every(readable))) return deny(res, ctx, route, 400, 'invalid_json');
+    if (route.upstream && !resolveUpstreamTarget(route.upstream, rest).ok) return deny(res, ctx, route, 400, 'bad_path');
     const toolCalls = calls.filter((c) => c && c.method === 'tools/call');
     const decisions = await Promise.all(toolCalls.map((c) => checkTool(ctx, route, c)));
     const blocked = decisions.some((d) => !d.ok);
@@ -2395,6 +3396,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
     for (const d of decisions) {
       if (d.ok && d.consume && !(await opts.control.consumeApproval(d.consume))) {
+        ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_APPROVAL_ALREADY_USED', approvalId: d.consume });
         return send(res, 200, { jsonrpc: '2.0', id: (parsed as JsonRpc)?.id ?? null, error: { code: -32003, message: 'approval already used' } });
       }
     }
@@ -2403,12 +3405,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // AP3.2: a tool call counts as consulting only when its result is not an error (MCP reports failures inside a 200).
     const answer: Buffer[] = [];
     let answerBytes = 0;
-    const status = await forward(req, res, route, rest, raw, cred, () => ({
+    // A GET listens for messages that may be far apart; it ends when the caller leaves.
+    const status = await forward(req, res, route, rest, body, cred, () => ({
       chunk: (b) => {
         if (answerBytes < 256 * 1024) answer.push(b);
         answerBytes += b.length;
       },
-    }));
+    }), undefined, undefined, undefined, req.method === 'GET' ? { idleMs: 0 } : undefined);
     if (status === 401) {
       evictCredential(route, ctx);
       ledger(ctx, route, { type: 'action', action: 'RUNTIME_AUTH_FAILURE' });
@@ -2418,11 +3421,23 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (!c?.method) continue;
       ledger(ctx, route, {
         type: 'mcp',
-        mcpMethod: c.method,
-        mcpName: typeof c.params?.name === 'string' ? c.params.name : undefined,
+        mcpMethod: clip(c.method),
+        mcpName: typeof c.params?.name === 'string' ? clip(c.params.name) : undefined,
         action: c.method === 'tools/call' ? 'TOOL_CALL' : undefined,
         payloadSha256: payloadHash(c.params ?? {}),
       });
+    }
+    // A GET, a DELETE or a bare JSON-RPC response names no method; it is still a request that left (E3).
+    if (!calls.some((c) => c.method)) ledger(ctx, route, { type: 'action', action: 'EGRESS' });
+  }
+
+  /** Resolves once `isEmpty`, checking after each of `work` settles and once for work that is only now being queued. */
+  async function drained(isEmpty: () => boolean, work: () => Iterable<Promise<unknown>>): Promise<void> {
+    for (let quiet = 0; quiet < 2; ) {
+      if (isEmpty()) quiet++;
+      else quiet = 0;
+      const now = [...work()];
+      await (now.length ? Promise.all(now) : new Promise((r) => setTimeout(r, quiet ? 0 : 20)));
     }
   }
 
@@ -2668,6 +3683,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // Circuit breaker: refuse to proxy if the ledger is unreachable.
       // Agents must not egress without an audit trail.
       if (opts.control.ledgerAvailable?.() === false) {
+        m?.ledgerUnavailable.add(1);
+        res.setHeader('retry-after', '2');
+        sayNotSent(res);
         return send(res, 503, { error: 'ledger_unavailable' });
       }
 
@@ -2680,10 +3698,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return send(res, 401, { error: 'run_not_live' });
         const proxyCall = track(res, ctx, `proxy-${parsed.hostname}`);
         proxyCall?.start();
-        if (ctx.agentState === 'ISOLATED' || ctx.agentState === 'PAUSED' || ctx.run.state === 'BLOCKED_UNHEALTHY') markOutcome(res, 'denied');
-        if (ctx.agentState === 'ISOLATED') return send(res, 403, { error: 'isolated' });
-        if (ctx.agentState === 'PAUSED') return send(res, 503, { error: 'paused' });
-        if (ctx.run.state === 'BLOCKED_UNHEALTHY') return send(res, 503, { error: 'unhealthy' });
+        const halted = haltedReason(ctx);
+        if (halted) {
+          markOutcome(res, 'denied');
+          recordHalted(ctx, halted, parsed.hostname);
+          return send(res, halted === 'isolated' ? 403 : 503, { error: halted });
+        }
 
         if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) {
           await ensureRoutes();
@@ -2692,13 +3712,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         // E12 item 4: a skill route's own host is not a way around the route's refusal.
         if (roleDeniedHost(readRoleAccess(ctx.access), routes, parsed.hostname)) {
           markOutcome(res, 'denied');
-          void opts.control.ledger({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: parsed.hostname }).catch(() => {});
+          void writeRow({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: parsed.hostname }).catch(() => {});
           return send(res, 403, { error: 'role_not_allowed', host: parsed.hostname });
         }
 
-        if (ctx.helperOf || !isHostAllowed(ctx.policy, routes, parsed.hostname)) {
+        const proxyPort = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+        if (ctx.helperOf || !isHostAllowed(ctx.policy, parsed.hostname, proxyPort)) {
           markOutcome(res, 'denied');
-          void opts.control.ledger({
+          void writeRow({
             agentId: ctx.run.agentId,
             runId: ctx.run.runId,
             actor: `run:${ctx.run.agentId}`,
@@ -2708,10 +3729,18 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           return send(res, 403, { error: 'host_not_allowed', host: parsed.hostname });
         }
 
+        const system = opts.enforceDeclaredActions !== false ? grantedSystemOfHost(ctx, routes, parsed.hostname) : undefined;
+        if (system) {
+          markOutcome(res, 'denied');
+          ledger(ctx, system, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_GRANTED', host: parsed.hostname });
+          return send(res, 403, notByHostBody(system.id, parsed.hostname));
+        }
+
         const raw = await readBody(req, limit);
         const routeStub: Route = { id: `proxy-${parsed.hostname}`, kind: 'http', upstream: `${parsed.protocol}//${parsed.host}` };
+        askedBy.set(res, { ctx, route: routeStub });
         const status = await forward(req, res, routeStub, parsed.pathname + parsed.search, raw, undefined);
-        void opts.control.ledger({
+        void writeRow({
           agentId: ctx.run.agentId,
           runId: ctx.run.runId,
           actor: `run:${ctx.run.agentId}`,
@@ -2736,7 +3765,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!ctx.policy.routes.includes(SKILL_DOCS_ROUTE_ID)) return deny(res, ctx, stub, 403, 'route_not_allowed', { route: SKILL_DOCS_ROUTE_ID });
         if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) await ensureRoutes();
         const requested = new URL(url, 'http://gatekeeper-egress.internal').searchParams.get('url') ?? '';
-        const outcome = await readDocsBody(requested, routes.values() as Iterable<DocsRouteLike>, opts.docsFetch ?? fetch, {
+        const outcome = await readDocsBody(requested, routes.values() as Iterable<DocsRouteLike>, opts.docsFetch ?? checkedFetch(opts.resolveHost), {
           resolveDns: !opts.docsFetch,
         });
         if (!outcome.ok) {
@@ -2765,12 +3794,15 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         });
       }
 
-      const m = url.match(/^\/([A-Za-z0-9_.-]+)(\/.*)?$/);
-      if (m) await ensureRoutes(m[1]);
-      const route = m ? routes.get(m[1]) : undefined;
+      const addonCall = parseAddonUrl(url);
+      if (addonCall) return await handleAddon(req, res, addonCall);
+
+      const named = url.match(/^\/([A-Za-z0-9_.-]+)(\/.*)?$/);
+      if (named) await ensureRoutes(named[1]);
+      const route = named ? routes.get(named[1]) : undefined;
       if (!route) return send(res, 404, { error: 'unknown_route' });
 
-      const rest = m![2] ?? '/';
+      const rest = named![2] ?? '/';
 
       const claims = await opts.runTokens.verify(presentedToken(req));
       if (!claims) return send(res, 401, { error: 'invalid_run_token' });
@@ -2778,12 +3810,16 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return send(res, 401, { error: 'run_not_live' });
       // Attributed to the run only once its token is verified and live (E2): nobody else can write into its progress.
       const call = track(res, ctx, route.id);
+      askedBy.set(res, { ctx, route });
 
       if (ctx.agentState === 'ISOLATED') return deny(res, ctx, route, 403, 'isolated');
       if (ctx.agentState === 'PAUSED') return deny(res, ctx, route, 503, 'paused');
       if (ctx.run.state === 'BLOCKED_UNHEALTHY') return deny(res, ctx, route, 503, 'unhealthy');
       const modelsImplied = route.kind === 'models' && ctx.policySet === true;
-      if (!modelsImplied && !ctx.policy.routes.includes(route.id)) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
+      // RT10: a workspace is held to its approved repositories, whatever else the agent may do; a helper has none.
+      const workspace = ctx.helperOf ? undefined : workspaceCall(ctx.policy.workspace, githubKindOf(route), route.id, req.method, rest);
+      if (workspace && !workspace.ok) return deny(res, ctx, route, 403, workspace.why);
+      if (!modelsImplied && !workspace && !ctx.policy.routes.includes(route.id)) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
       // E12 item 4: a person's roles, applied before the body is read and before any credential is injected.
       const roleAccess = readRoleAccess(ctx.access);
       if (roleAccess.kind === 'unreadable') return deny(res, ctx, route, 503, 'access_unreadable');
@@ -2803,12 +3839,18 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const standing = checkStanding({
           limits: ctx.policy.budgetUsd,
           spend: ctx.spend,
-          pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+          ...holds.pending(payerOf(ctx)),
         });
         if (!standing.inGoodStanding) return deny(res, ctx, route, 402, budgetError(ctx), { window: standing.window });
       }
 
-      let raw = await readBody(req, limit);
+      let raw: Buffer;
+      try {
+        raw = await readBody(req, workspace?.push ? Math.max(limit, MAX_PUSH_BYTES) : limit);
+      } catch (err) {
+        if ((err as { status?: number }).status === 413) return deny(res, ctx, route, 413, 'request_too_large');
+        throw err;
+      }
       // E3.2 (#299): a helper is read-only on every route but the factory model API, whatever its parent may do, and
       // reaches no connection route.
       if (ctx.helperOf && route.connection) return deny(res, ctx, route, 403, 'route_not_allowed', { route: route.id });
@@ -2816,12 +3858,16 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const verdict = readOnlyVerdict(req.method, rest, req.headers, raw);
         if (!verdict.ok) return deny(res, ctx, route, 403, 'read_only_route', { reason: verdict.why });
       }
+      // E9: every rule after this judges the method the request was sent with, so it may not ask to be read as another.
+      const override = route.kind === 'models' ? undefined : methodOverrideOf({ path: rest, headers: req.headers, raw });
+      if (override) return deny(res, ctx, route, 403, 'method_override', { field: override });
       // AP3: a reply is matched to the model's answer as the agent sent it, before any rewrite (review #198).
       const sentContent = isDiscordReply(route, req.method, rest) ? (tryJson(raw) as { content?: unknown } | undefined)?.content : undefined;
       if (route.stripSignInLinks && raw.length && /json/i.test(String(req.headers['content-type'] ?? ''))) {
         const parsed = tryJson(raw);
         if (parsed !== undefined) {
-          const r = stripSignInLinksFromJson(parsed, opts.factoryPublicUrl);
+          const factoryUrls = [opts.factoryPublicUrl, ...(opts.factoryBrowserUrls ?? [])].filter((url): url is string => Boolean(url && url.trim()));
+          const r = stripSignInLinksFromJson(parsed, factoryUrls);
           if (r.removed) {
             raw = Buffer.from(JSON.stringify(r.value));
             // Never the URLs themselves: only that links were removed, and how many.
@@ -2836,10 +3882,36 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           return deny(res, ctx, route, 422, 'message_too_long', { field: 'content', limit: route.maxContentChars, length: content.length });
         }
       }
+      // S1: a gated secret is added to one approved request on an ordinary route, and nowhere else.
+      const gatedName = gatedSecretOf(credentialNames(route, ctx), ctx.gatedSecrets);
+      if (gatedName && (route.kind !== 'http' || route.connection || !route.upstream || isAwsSigV4(route.credential?.encoding) || isGcpSaJwt(route.credential?.encoding))) {
+        return deny(res, ctx, route, 403, 'gated_secret_not_supported');
+      }
+      // RT10: a push is checked just before it is sent, which only an ordinary route does.
+      if (workspace && (route.kind !== 'http' || route.connection || gatedName)) return deny(res, ctx, route, 403, 'workspace_route_not_supported');
+      // RT10: a CI job is started only when an admin approved it. Before any hold, so a person is never asked about another.
+      const sentTo = route.upstream && route.kind === 'http' ? resolveUpstreamTarget(route.upstream, rest) : undefined;
+      if (sentTo && !sentTo.ok) return deny(res, ctx, route, 400, 'bad_path');
+      const ci = sentTo && ciCall(ctx.policy.ciJobs, githubKindOf(route), route.id, req.method, rest, sentTo.dest.pathname, req.headers, raw);
+      if (ci?.kind === 'refused') return deny(res, ctx, route, 403, ci.why);
+      if (ci?.kind === 'start') raw = ci.body;
+      let gated: { secret: string; destination: string; value?: string } | undefined;
       // Model routes report their start once the model is known (handleLlm, handleModels).
       if (route.kind !== 'llm' && route.kind !== 'models') call?.start();
-      if (route.kind === 'llm') return await handleLlm(req, res, ctx, route, rest, raw);
-      if (route.kind === 'models') return await handleModels(req, res, ctx, route, rest, raw);
+      if (route.kind === 'llm' || route.kind === 'models') {
+        const handle = route.kind === 'llm' ? handleLlm : handleModels;
+        if (req.method !== 'POST') return await handle(req, res, ctx, route, rest, raw);
+        const leave = holds.enter(ctx.run.runId);
+        if (!leave) {
+          res.setHeader('retry-after', '1');
+          return deny(res, ctx, route, 429, 'too_many_model_calls');
+        }
+        try {
+          return await handle(req, res, ctx, route, rest, raw);
+        } finally {
+          leave();
+        }
+      }
       if (route.kind === 'mcp') return await handleMcp(req, res, ctx, route, rest, raw);
       // AP3.4: a Discord reply built from an answer given without tools, or from no answer at all, is footnoted.
       if (isDiscordReply(route, req.method, rest)) {
@@ -2859,21 +3931,42 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!target.ok) return deny(res, ctx, route, 400, 'bad_path');
         holdSuffixCandidates = target.canonical.suffixCandidates;
         holdMalformedPath = target.canonical.malformed;
+        if (gatedName) gated = { secret: gatedName, destination: target.dest.origin + target.dest.pathname };
+      }
+      // E11: at a connected system only an approved action goes on, reads included. The factory's own agents have no grants:
+      // for them, a write their skills do not declare is refused. The operator can have both only recorded.
+      const asked = { route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath };
+      const declared = ctx.grantedActions && [...ctx.grantedActions, ...(ctx.skillHolds ?? [])];
+      // RT10: an admin approved a workspace's calls, for its repositories, with the workspace itself.
+      if (route.kind === 'http' && !workspace && !(ctx.actionGrants ? isGrantedAction({ ...asked, actions: ctx.actionGrants }) : isDeclaredAction({ ...asked, actions: declared }))) {
+        const notApproved = ctx.actionGrants !== undefined && isGrantedAction({ ...asked, actions: declared });
+        const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest, ctx.grantedActions ?? [], route.id) };
+        if (opts.enforceDeclaredActions !== false) {
+          ledger(ctx, route, { type: 'action', action: notApproved ? 'EGRESS_DENIED_ACTION_NOT_GRANTED' : 'EGRESS_DENIED_ACTION_NOT_DECLARED', ...what });
+          markOutcome(res, 'denied');
+          return send(res, 403, (notApproved ? notGrantedBody : notDeclaredBody)(route.id, req.method, rest));
+        }
+        console.warn(`[gatekeeper-egress] undeclared action by ${ctx.run.agentId} on ${route.id}: ${what.method} ${what.pathShape}`);
+        ledger(ctx, route, { type: 'action', action: 'EGRESS_UNDECLARED_ACTION', ...what });
       }
       if (
-        checkHold({
+        (gated || checkHold({
           hold: route.hold,
-          skillActions: ctx.skillHolds,
+          skillActions: [...(ctx.skillHolds ?? []), ...(ctx.actionGrants ?? [])],
           route: route.id,
           method: req.method ?? 'GET',
           path: rest,
+          restliMethod: namesRestliMethod(req.headers),
           ...(holdSuffixCandidates !== undefined ? { suffixCandidates: holdSuffixCandidates } : {}),
           ...(holdMalformedPath !== undefined ? { malformedPath: holdMalformedPath } : {}),
-        }).held &&
-        (await holdOrRelease(req, res, ctx, route, rest, raw))
+        }).held) &&
+        (await holdOrRelease(req, res, ctx, route, rest, raw, gated))
       ) return;
+      if (gated) return await sendWithGatedSecret(req, res, ctx, route, rest, raw, gated.value);
       // Agent-authored Buzz room posts act as `agent:<id>` under its own `npub`, not impersonating a human under E9.
       if (route.kind === 'buzz') {
+        // What a Buzz post did is in its own answer, and its event id makes a repeat safe.
+        sentOn.add(res);
         return await handleBuzzRoute({
           req,
           res,
@@ -2884,6 +3977,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           buzzExchange: opts.buzzExchange,
           maxA2aHops: opts.maxA2aHops,
           allowHttpSystems: opts.allowHttpSystems === true,
+          addressesOf: (dest) => resolveChecked(dest.hostname, reachOf(route, dest), opts.resolveHost),
           runToken: presentedToken(req),
           control: opts.control,
           dmChannels: buzzDmChannels,
@@ -2966,14 +4060,31 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       const cred = appCred ?? (await credential(route, ctx));
       if (route.credential && !cred) return deny(res, ctx, route, 503, 'credential_unbound');
+      if (workspace?.push) {
+        const push = readPush(raw, req.headers['content-encoding']);
+        if (!push.ok) return deny(res, ctx, route, 403, 'push_not_allowed', { reason: push.why });
+        if (push.branches.length) {
+          const name = appCred ? 'authorization' : route.credential?.header?.toLowerCase();
+          const upstream = new URL(route.upstream!);
+          const main = await defaultBranchOf(route.upstream!, workspace.repository, name && cred ? { [name]: cred } : {}, await resolveChecked(upstream.hostname, reachOf(route, upstream), opts.resolveHost));
+          if (!main) return deny(res, ctx, route, 503, 'default_branch_unknown');
+          if (push.branches.includes(main)) return deny(res, ctx, route, 403, 'push_not_allowed', { reason: 'default_branch' });
+        }
+      }
+      if (ci?.kind === 'download') return await sendCiResult(res, ctx, route, rest, ci, appCred ? 'authorization' : route.credential?.header?.toLowerCase(), cred);
       const status = await forward(req, res, route, rest, raw, cred, undefined, undefined, appCred ? 'authorization' : undefined);
+      if (ci?.kind === 'start' && status >= 200 && status < 300) ledger(ctx, route, { type: 'action', action: 'CI_JOB_STARTED', repository: ci.job.repository, workflow: ci.job.workflow, ref: ci.job.ref });
       if (app) ledger(ctx, route, { type: 'action', action: 'GITHUB_APP_KEY_USED', org: app.org });
       // AP3.2: a successful read consults the system; a write, or anything on the Discord route, does not.
-      if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
+      sawAnswer(ctx, route, req.method, status);
       ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });
       if (status === 401) evictCredential(route, ctx);
     } catch (err) {
-      const status = (err as { status?: number }).status ?? 500;
+      const asked = askedBy.get(res);
+      if (err instanceof AddressRefusedError && asked) return refuseAddress(res, asked.ctx, asked.route, err);
+      const { status = 500, retryAfter, controlPlaneAway } = err as { status?: number; retryAfter?: number; controlPlaneAway?: boolean };
+      if (controlPlaneAway) sayNotSent(res);
+      if (retryAfter && !res.headersSent) res.setHeader('retry-after', String(retryAfter));
       send(res, status, { error: redactSecrets(err instanceof Error ? err.message : String(err), secretValues) });
     }
   });
@@ -3008,6 +4119,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       // Circuit breaker: refuse tunnels if the ledger is unreachable.
       if (opts.control.ledgerAvailable?.() === false) {
+        m?.ledgerUnavailable.add(1);
         clientSocket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
         clientSocket.destroy();
         return;
@@ -3026,8 +4138,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         clientSocket.destroy();
         return;
       }
-      const [destHost, portStr] = (req.url ?? '').split(':');
-      const destPort = parseInt(portStr || '443', 10);
+      const authority = parseAuthority(req.url);
+      const destHost = authority?.host;
+      const destPort = authority?.port ?? 0;
       const tunnel = progress && destHost ? new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tunnel-${destHost}`) : undefined;
       tunnel?.start();
       const refuse = (line: string, status: number) => {
@@ -3036,22 +4149,25 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         clientSocket.write(`HTTP/1.1 ${line}\r\n\r\n`);
         clientSocket.destroy();
       };
-      if (ctx.agentState === 'ISOLATED' || ctx.agentState === 'PAUSED' || ctx.run.state === 'BLOCKED_UNHEALTHY') return refuse('403 Forbidden', 403);
+      const halted = haltedReason(ctx);
+      if (halted) {
+        recordHalted(ctx, halted, destHost);
+        return refuse('403 Forbidden', 403);
+      }
 
-      if (!destHost || isNaN(destPort)) return refuse('400 Bad Request', 400);
+      if (!destHost) return refuse('400 Bad Request', 400);
 
       if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) {
         await ensureRoutes();
       }
 
       if (roleDeniedHost(readRoleAccess(ctx.access), routes, destHost)) {
-        void opts.control.ledger({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: destHost }).catch(() => {});
+        void writeRow({ agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', action: 'EGRESS_DENIED_ROLE_NOT_ALLOWED', host: destHost }).catch(() => {});
         return refuse('403 Forbidden', 403);
       }
 
-      if (ctx.helperOf || !isHostAllowed(ctx.policy, routes, destHost)) {
-
-        void opts.control.ledger({
+      if (ctx.helperOf || !isHostAllowed(ctx.policy, destHost, destPort)) {
+        void writeRow({
           agentId: ctx.run.agentId,
           runId: ctx.run.runId,
           actor: `run:${ctx.run.agentId}`,
@@ -3061,44 +4177,91 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return refuse('403 Forbidden', 403);
       }
 
-      const upstreamSocket = net.connect(destPort, destHost, () => {
+      const system = opts.enforceDeclaredActions !== false ? grantedSystemOfHost(ctx, routes, destHost) : undefined;
+      if (system) {
+        ledger(ctx, system, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_GRANTED', host: destHost });
+        return refuse('403 Forbidden', 403);
+      }
+
+      const row = { agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', host: destHost, port: destPort };
+      let addresses: Address[];
+      try {
+        addresses = await resolveChecked(destHost, listedPrivate(destHost, destPort) ? 'private' : 'public', opts.resolveHost);
+      } catch (err) {
+        if (err instanceof AddressRefusedError) {
+          void writeRow({ ...row, action: 'EGRESS_DENIED_ADDRESS_NOT_ALLOWED', reason: err.reason }).catch(() => {});
+          return refuse('403 Forbidden', 403);
+        }
+        if (tunnel) tunnel.outcome = 'error';
+        tunnel?.end(502);
+        console.warn(`[gatekeeper-egress] connect error to ${destHost}:${destPort}: ${err instanceof Error ? err.message : String(err)}`);
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        return;
+      }
+      if (clientSocket.destroyed) return;
+
+      let opened = false;
+      let closeReason = 'closed';
+      const upstreamSocket = net.connect({ port: destPort, host: destHost, lookup: pinned(addresses) }, () => {
+        opened = true;
+        trackTunnel(entry);
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         if (head && head.length) upstreamSocket.write(head);
         upstreamSocket.pipe(clientSocket);
         clientSocket.pipe(upstreamSocket);
-        void opts.control.ledger({
-          agentId: ctx.run.agentId,
-          runId: ctx.run.runId,
-          actor: `run:${ctx.run.agentId}`,
-          type: 'action',
-          action: 'EGRESS_TUNNEL',
-          host: destHost,
-          port: destPort,
-        }).catch(() => {});
+        void writeRow({ ...row, action: 'EGRESS_TUNNEL' }).catch(() => {});
+      });
+      const entry: Tunnel = {
+        runId: ctx.run.runId,
+        agentId: ctx.run.agentId,
+        host: destHost,
+        port: destPort,
+        close(reason) {
+          closeReason = reason;
+          untrackTunnel(entry);
+          upstreamSocket.destroy();
+          clientSocket.destroy();
+        },
+      };
+      // E3: one row when the tunnel ends, with what passed through it. Either side closing ends both.
+      upstreamSocket.once('close', () => {
+        untrackTunnel(entry);
+        if (opened) void writeRow({ ...row, action: 'EGRESS_TUNNEL_CLOSED', reason: closeReason, bytesSent: upstreamSocket.bytesWritten, bytesReceived: upstreamSocket.bytesRead }).catch(() => {});
+        if (opened && !clientSocket.destroyed) clientSocket.end();
       });
 
-      let tunnelStatus = 502;
-      upstreamSocket.once('connect', () => (tunnelStatus = 200));
-      clientSocket.once('close', () => tunnel?.end(tunnelStatus));
+      clientSocket.once('close', () => {
+        tunnel?.end(opened ? 200 : 502);
+        upstreamSocket.destroy();
+      });
       upstreamSocket.on('error', (err) => {
         if (tunnel && !tunnel.outcome) tunnel.outcome = (err as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? 'timeout' : 'error';
         console.warn(`[gatekeeper-egress] connect error to ${destHost}:${destPort}: ${err.message}`);
         // A dial that never connected gets an explicit status instead of a bare hang-up,
         // so the agent can tell an unreachable host from a refused one.
-        if (tunnelStatus !== 200 && clientSocket.writable) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        if (!opened && clientSocket.writable) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
         else clientSocket.destroy();
       });
-      clientSocket.on('error', () => {
-        upstreamSocket.destroy();
-      });
-    } catch {
-      clientSocket.destroy();
+      clientSocket.on('error', () => upstreamSocket.destroy());
+    } catch (err) {
+      if ((err as { status?: number }).status === 503 && clientSocket.writable) clientSocket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\n\r\n');
+      else clientSocket.destroy();
     }
   });
 
   server.on('close', () => {
     progress?.stop();
+    for (const t of [...tunnels]) t.close('shutdown');
     if (probeTimer) clearInterval(probeTimer);
+  });
+  drains.set(server, {
+    idle: () => drained(() => active.size === 0, () => []),
+    abandon() {
+      stopping = true;
+      for (const t of [...tunnels]) t.close('shutdown');
+      for (const end of [...active]) end();
+    },
+    flush: () => drained(() => active.size === 0 && pendingRows.size === 0, () => pendingRows),
   });
   return server;
 }

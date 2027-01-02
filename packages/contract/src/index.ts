@@ -1,4 +1,5 @@
 export {
+  WEBHOOK_SIGNING_PREFIX,
   REQUIRED_FILES,
   OPTIONAL_FILES,
   cartridgeSchema,
@@ -8,6 +9,7 @@ export {
   roleSkillRuleSchema,
   ROLE_NAME,
   ROUTE_ID,
+  isSkillRoute,
   secretsManifestSchema,
   surfaceSchema,
   artifactSchema,
@@ -80,6 +82,8 @@ export {
   effectiveSkillDataClass,
   validateSkillManifest,
   skillDesignIssues,
+  parallelToolsIssue,
+  parallelToolsOf,
 } from './skill.js';
 export type { SkillManifest, SkillSmoke, SkillRequires, SkillCredential, SkillAction, SkillVisibility, SkillDataClass, SkillDataCategory, SkillIssue, SkillValidation, SkillDesignOptions } from './skill.js';
 
@@ -129,12 +133,19 @@ export type { AccessRole, EffectiveAccess, RouteAccess, SkillAccess } from './ac
 
 export * from './package.js';
 export * from './groups.js';
+export * from './teams.js';
+export * from './workspace.js';
+export * from './ci-jobs.js';
 export * from './skill-ownership.js';
 export * from './skill-publishing.js';
 export * from './subagent.js';
+export * from './addon.js';
+export * from './addon-setup.js';
 export * from './operations.js';
 export * from './topology.js';
 export * from './ecs-env-budget.js';
 export * from './buzz-a2a.js';
 export * from './surface-capabilities.js';
-export { FIRST_RUN_ORDER, FIRST_RUN_IDS, firstRunTitle, type FirstRunStepDef, type FirstRunStepId } from './first-run-order.js';
+export { FIRST_RUN_ORDER, FIRST_RUN_IDS, FIRST_RUN_REQUIRED_IDS, firstRunTitle, firstRunOptional, firstRunNext, type FirstRunStepDef, type FirstRunStepId } from './first-run-order.js';
+export { actionGrantsIssue, actionKey, grantedActionsSchema } from './actions.js';
+export type { ActionGrant, ActionGrants, GrantedAction } from './actions.js';

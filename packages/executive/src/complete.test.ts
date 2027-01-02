@@ -204,6 +204,20 @@ describe('complete request shaping and reply repair', () => {
     assert.equal(only.calls.length, 2);
   });
 
+  it('GAP-576 hands an empty answer back as it is unless told to ask again, and adds up what each try used', async () => {
+    const empty: ChatResult = { content: '', finishReason: 'tool_calls', usage: { input: 5, output: 1 } };
+    const plain = recording(async () => empty);
+    assert.equal((await complete({ entry: ENTRY, adapters: { fake: plain.adapter }, body: BODY })).ok, true);
+    assert.equal(plain.calls.length, 1);
+
+    const replies = [empty, empty, RESULT];
+    const heard: string[] = [];
+    const third = recording(async () => replies.shift()!);
+    const done = await complete({ entry: ENTRY, adapters: { fake: third.adapter }, body: BODY, empty: { waitMs: () => 1, onRetry: (r) => heard.push(r) } });
+    assert.ok(done.ok);
+    assert.deepEqual([done.result.content, done.result.usage, heard], ['Hi.', { input: 15, output: 3 }, ['tool_calls', 'tool_calls']]);
+  });
+
   it('treats a null content tool-call reply as empty text, not a crash', async () => {
     const { adapter } = recording(async () => ({
       content: null as unknown as string,

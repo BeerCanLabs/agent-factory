@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
+import { createPrivateKey } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error untyped ESM helper shipped with the GCP landing zone
@@ -124,6 +125,8 @@ describe('GCP installer provider: deployment record rules', () => {
       if ((gcp.SERVICE_KEY_SECRETS as string[]).includes(s)) assert.match(v, /^fk_[A-Za-z0-9_-]{43}$/, `${s} got an fk_ machine key`);
       else assert.match(v, /^[A-Za-z0-9_-]{43}$/, `${s} got a 32-byte base64url value`);
     }
+    assert.match(readFileSync(join(out, 'factory-dev-FACTORY_AS_SIGNING_KEY'), 'utf8'), new RegExp('^-----BEGIN ' + 'PRIVATE KEY-----'), 'the signing key is a private key, not a token');
+    assert.equal(createPrivateKey(readFileSync(join(out, 'factory-dev-FACTORY_AS_SIGNING_KEY'), 'utf8')).asymmetricKeyDetails?.namedCurve, 'prime256v1');
     const created = readFileSync(join(out, 'created'), 'utf8').trim().split('\n');
     assert.ok(!created.includes('factory-dev-FACTORY_TOKEN'), 'an existing secret is not re-created, only given its missing version');
   });
@@ -157,6 +160,41 @@ describe('GCP installer provider: deployment record rules', () => {
     const calls = readFileSync(join(out, 'calls'), 'utf8');
     assert.match(calls, /secrets update factory-dev-FACTORY_GATEKEEPER_EGRESS_TOKEN .*--update-labels=key-format=fk/);
     assert.doesNotMatch(calls, /versions access|--data-file=\S+ .*access/, 'no secret value is read');
+  });
+  it('mirrors only what is not in the registry yet, and finds gcloud\'s credential helper beside gcloud', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gcp-mirror-'));
+    const bin = join(dir, 'bin'), sdk = join(dir, 'sdk'), log = join(dir, 'log');
+    mkdirSync(bin); mkdirSync(sdk);
+    const exe = (path: string, body: string) => { writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
+    const have = `sha256:${'1'.repeat(64)}`, missing = `sha256:${'2'.repeat(64)}`;
+    exe(join(sdk, 'gcloud'), `case "$*" in *"images describe"*"@${have}"*) echo "${have}";; *"images describe"*) exit 1;; esac`);
+    exe(join(sdk, 'docker-credential-gcloud'), 'exit 0');
+    symlinkSync(join(sdk, 'gcloud'), join(bin, 'gcloud'));
+    exe(join(bin, 'crane'), `command -v docker-credential-gcloud >/dev/null || exit 9; echo "$*" >> ${log}`);
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    try {
+      gcp.mirrorImages({ ...base(), release: { version: 'v1', images: { control_plane: `r.example/cp@${have}`, console: `r.example/console@${missing}` } } });
+    } finally { process.env.PATH = saved; }
+    const copies = readFileSync(log, 'utf8').trim().split('\n');
+    assert.equal(copies.length, 1);
+    assert.match(copies[0], /^copy r\.example\/console@/);
+  });
+  it('recreates the Cloud Run service agent only when the project has no live one', () => {
+    const run = (member: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gcp-agent-'));
+      const log = join(dir, 'log');
+      writeFileSync(join(dir, 'policy.json'), JSON.stringify({ bindings: [{ role: 'roles/run.serviceAgent', members: [member] }] }));
+      writeFileSync(join(dir, 'gcloud'), `#!/bin/sh\ncase "$*" in *get-iam-policy*) cat ${dir}/policy.json;; *"identity create"*) echo "$*" >> ${log};; esac\n`);
+      chmodSync(join(dir, 'gcloud'), 0o755);
+      const saved = process.env.PATH;
+      process.env.PATH = `${dir}:${saved}`;
+      try { gcp.ensureCloudRunServiceAgent('acme-dev-proj'); } finally { process.env.PATH = saved; }
+      return existsSync(log);
+    };
+    const agent = 'service-123@serverless-robot-prod.iam.gserviceaccount.com';
+    assert.equal(run(`serviceAccount:${agent}`), false);
+    assert.equal(run(`deleted:serviceAccount:${agent}?uid=1`), true);
   });
   it('restarts the egress VM only when a service key is newer than its last start', () => {
     const run = (vmStart: string, keyCreated: string) => {
@@ -200,7 +238,7 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.deepEqual(seedEnvs.sort(), ['FACTORY_SEED_KEY_GATEKEEPER_EGRESS', 'FACTORY_SEED_KEY_GATEKEEPER_INGRESS']);
     // Egress: the VM presents FACTORY_GATEKEEPER_EGRESS_TOKEN (egress.tf reads that secret at boot).
     assert.equal(secretOf(cp, 'FACTORY_SEED_KEY_GATEKEEPER_EGRESS'), 'FACTORY_GATEKEEPER_EGRESS_TOKEN');
-    assert.match(egressTf, /for s in FACTORY_GATEKEEPER_EGRESS_TOKEN /);
+    assert.match(egressTf, /for s in FACTORY_GATEKEEPER_EGRESS_TOKEN[ ;]/);
     // Ingress: it presents FACTORY_TOKEN, mounted from GATEKEEPER_INGRESS_OPERATOR_TOKEN.
     assert.equal(secretOf(ing, 'FACTORY_TOKEN'), 'GATEKEEPER_INGRESS_OPERATOR_TOKEN');
     assert.equal(secretOf(cp, 'FACTORY_SEED_KEY_GATEKEEPER_INGRESS'), 'GATEKEEPER_INGRESS_OPERATOR_TOKEN');
@@ -224,10 +262,12 @@ describe('GCP installer provider: deployment record rules', () => {
   });
   it('a Cloud Run service with always-allocated CPU asks for at least 1 vCPU (the API rejects less)', () => {
     const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    const vars = readFileSync(new URL('../../../landing-zones/gcp/variables.tf', import.meta.url), 'utf8');
     for (const m of tf.matchAll(/resources \{([^{}]*)limits = \{([^}]*)\}/g)) {
       if (!/cpu_idle\s*=\s*false/.test(m[1])) continue;
-      const cpu = /cpu\s*=\s*"([0-9.]+)(m?)"/.exec(m[2]);
-      assert.ok(cpu, 'always-allocated service sets a literal cpu limit');
+      const variable = /cpu\s*=\s*var\.(\w+)/.exec(m[2])?.[1];
+      const cpu = variable ? new RegExp(`variable "${variable}" \\{[^}]*default\\s*=\\s*"([0-9.]+)(m?)"`).exec(vars) : /cpu\s*=\s*"([0-9.]+)(m?)"/.exec(m[2]);
+      assert.ok(cpu, 'always-allocated service sets a cpu limit, or a variable with a default');
       const v = cpu[2] === 'm' ? Number(cpu[1]) / 1000 : Number(cpu[1]);
       assert.ok(v >= 1, `always-allocated cpu ${cpu[0]} must be >= 1`);
     }
@@ -248,7 +288,7 @@ describe('GCP installer provider: deployment record rules', () => {
     const block = svc.slice(0, svc.indexOf('\n}\n'));
     assert.match(block, /name\s*=\s*"FACTORY_CONTROL_PLANE_URL"\s*\n\s*value\s*=\s*local\.control_plane_url/);
     // The control plane 404s a Host it was not told about, so the host in that URL must be allowed.
-    assert.match(tf, /FACTORY_ALLOWED_HOSTS"\s*\n\s*value\s*=\s*join\(",", compact\(concat\(local\.lb_hosts, \[local\.control_plane_host\]\)\)\)/);
+    assert.match(tf, /FACTORY_ALLOWED_HOSTS"\s*\n\s*value\s*=\s*join\(",", compact\(concat\(local\.lb_hosts, \[local\.control_plane_host, local\.perimeter_on \? local\.agent_control_plane_host : ""\]\)\)\)/);
     assert.doesNotMatch(tf.slice(0, tf.indexOf('output "control_plane_url"')), /value\s*=\s*(local\.images_ready \? )?google_cloud_run_v2_service\.control_plane\[0\]\.uri/, 'in-VPC callers use the allowed deterministic URL');
     assert.match(block, /vpc_access\s*\{/, 'the control plane is internal-and-LB only; the console reaches it through the VPC');
     const src = readFileSync(new URL('../../../packages/console/server.ts', import.meta.url), 'utf8');

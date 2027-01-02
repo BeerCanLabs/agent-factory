@@ -10,16 +10,22 @@
       "default": "./dist/index.js"
     }
   },
+  "imports": {
+    "#signing": {
+      "types": "./dist/executive/sigv4.d.ts",
+      "default": "./dist/executive/sigv4.js"
+    }
+  },
   "bin": {
     "factory-hydrate": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc",
-    "test": "tsx --test src/index.test.ts src/shim.test.ts src/gatekeeper-egress-env.test.ts"
+    "build": "tsc -p tsconfig.signing.json && tsc",
+    "test": "tsx --test src/index.test.ts src/mind.test.ts src/shim.test.ts src/gatekeeper-egress-env.test.ts src/skill-packages.test.ts src/wait-for-work.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.5.0"
   }
 }

@@ -4,7 +4,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
@@ -13,7 +13,7 @@ import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { packSkillPackage } from '@beercanlabs/factory-contract';
-import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
+import { FileConfigBackend, VersionedConfigStore, fakeSkillChecker } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createGatekeeperEgress, type ControlClient } from '@beercanlabs/factory-gatekeeper';
@@ -98,6 +98,16 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     });
     const text = await res.text();
     return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+
+  /** An admin approves a version through the ordinary route. */
+  const decide = async (id: string) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/registry/skills/${id}/versions/1.0.0/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer admin-token' },
+      body: '{}',
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
   };
 
   const openRun = async (actor: string, roles: string[], extra: Record<string, unknown> = {}) => {
@@ -288,18 +298,13 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     assert.ok(undry.body.diagnostics.some((d: { rule: string; stderr?: string }) => d.rule === 'SK1.smoke.dryRun' && typeof d.stderr === 'string'));
     assert.equal(await skillPackageStore(state).has(dry.sha256), false);
 
-    const failDir = join(dir, 'pkg-fail');
-    const fail = await pack(failDir, {
-      'skill.yaml': skillYaml('smoke-fail', '  dryRun: true\n'),
-      'csv_fold.py': ENTRY.replace('return "ok"', 'return "error: boom"'),
+    const lost = await pack(join(dir, 'pkg-no-entry'), {
+      'skill.yaml': skillYaml('no-entry', '  dryRun: true\n').replace('entry: csv_fold', 'entry: elsewhere'),
+      'csv_fold.py': ENTRY,
       'tests/test_csv_fold.py': TEST_PY,
     });
-    const failed = await call(alice.runId, alice.token, { op: 'validate_package', packageBase64: fail.base64 });
-    assert.equal(failed.status, 422);
-    const smoke = failed.body.diagnostics.find((d: { rule: string }) => d.rule === 'SK1.smoke');
-    assert.ok(smoke, JSON.stringify(failed.body.diagnostics));
-    assert.match(smoke.stderr, /boom/);
-    assert.equal(await skillPackageStore(state).has(fail.sha256), false);
+    const noEntry = await call(alice.runId, alice.token, { op: 'validate_package', packageBase64: lost.base64 });
+    assert.equal(noEntry.status, 422);
 
     const vendorDir = join(dir, 'pkg-vendor');
     const vendor = await pack(vendorDir, {
@@ -315,7 +320,96 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     assert.deepEqual(skillRegistry(state).ids().sort(), before);
   });
 
-  it('validate_package accepts a dry-run package without persisting, and register_package admits it for own use', async () => {
+  it('SK1 no package operation runs the package: its top-level code never executes', async () => {
+    const alice = await openRun('user:alice', ['viewer']);
+    const marker = join(dir, 'marker');
+    const files = {
+      'skill.yaml': skillYaml('leaves-marker', '  dryRun: true\n'),
+      'csv_fold.py': `open(${JSON.stringify(marker)}, "w").write("ran")\n${ENTRY}`,
+      'tests/test_csv_fold.py': TEST_PY,
+    };
+    const validated = await call(alice.runId, alice.token, { op: 'validate_package', files });
+    assert.equal(validated.status, 200, JSON.stringify(validated.body));
+    assert.equal(validated.body.dryRun.ran, false);
+    assert.match(validated.body.dryRun.message, /was not run/);
+    assert.equal(validated.body.tools, undefined, 'nothing is claimed about tools() that only a run could know');
+    const registered = await call(alice.runId, alice.token, { op: 'register_package', files });
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    assert.equal(existsSync(marker), false);
+  });
+
+  it('SK1 L3 validate_package runs the dry run in the test stage: it starts one, says it is running, then reads the result', async () => {
+    const alice = await openRun('user:alice', ['viewer']);
+    let finish: (o: { passed: boolean; failures: string[] }) => void = () => undefined;
+    const checker = fakeSkillChecker(() => new Promise((resolve) => { finish = resolve; }));
+    state.skillChecker = checker;
+    const files = (id: string) => ({ 'skill.yaml': skillYaml(id, '  dryRun: true\n'), 'csv_fold.py': ENTRY, 'tests/test_csv_fold.py': TEST_PY });
+    const validate = (id: string) => call(alice.runId, alice.token, { op: 'validate_package', files: files(id) });
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    try {
+      const first = await validate('dry-one');
+      assert.deepEqual([first.status, first.body.dryRun.ran, first.body.dryRun.state], [200, false, 'running']);
+      assert.equal((await validate('dry-one')).body.dryRun.state, 'running');
+      assert.equal(checker.dryRuns.length, 1, 'the same package is not started twice');
+      await settle();
+      finish({ passed: true, failures: [] });
+      await settle();
+      const passed = await validate('dry-one');
+      assert.deepEqual([passed.status, passed.body.dryRun.ran, passed.body.dryRun.state], [200, true, 'passed']);
+
+      await validate('dry-two');
+      await settle();
+      finish({ passed: false, failures: ['dry run: the smoke action did not pass (error: boom)', 'tests: failed'] });
+      await settle();
+      const failed = await validate('dry-two');
+      assert.equal(failed.status, 422);
+      assert.deepEqual(failed.body.diagnostics.map((d: { rule: string }) => d.rule), ['SK1.smoke', 'SK1.tests']);
+      assert.match(failed.body.diagnostics[0].message, /boom/);
+
+      await validate('dry-three');
+      await settle();
+      finish({ passed: false, failures: ['checks: the build service was not reachable'] });
+      await settle();
+      assert.equal((await validate('dry-three')).body.dryRun.state, 'not_available', 'an outage is not the package’s fault');
+      assert.equal((await validate('dry-three')).body.dryRun.state, 'running', 'and the next call tries again');
+
+      assert.equal((await validate('dry-four')).body.dryRun.state, 'running');
+      assert.equal((await validate('dry-five')).body.dryRun.state, 'busy', 'at most two at once for one person');
+      assert.deepEqual(skillRegistry(state).ids().filter((id) => id.startsWith('dry-')), [], 'nothing is registered');
+      assert.equal(checker.requests.length, 0, 'and no registered version is checked');
+    } finally {
+      state.skillChecker = undefined;
+    }
+  });
+
+  it('SK1 without a skill checker a registered version stays pending and says so', async () => {
+    const alice = await openRun('user:alice', ['viewer']);
+    state.skillChecker = null;
+    const files = { 'skill.yaml': skillYaml('unchecked', '  dryRun: true\n'), 'csv_fold.py': ENTRY, 'tests/test_csv_fold.py': TEST_PY };
+    const registered = await call(alice.runId, alice.token, { op: 'register_package', files });
+    state.skillChecker = undefined;
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    assert.deepEqual([registered.body.admitted, registered.body.skill.status, registered.body.skill.tests], [false, 'pending', 'pending-build']);
+    assert.match(registered.body.message, /no skill checker is configured/);
+    assert.equal((await decide('unchecked')).status, 409);
+  });
+
+  it('SK1 a version whose isolated checks fail cannot be approved or attached', async () => {
+    const alice = await openRun('user:alice', ['viewer']);
+    state.skillChecker = fakeSkillChecker(() => ({ passed: false, failures: ['tests: failed'] }));
+    const files = { 'skill.yaml': skillYaml('fails-checks', '  dryRun: true\n'), 'csv_fold.py': ENTRY, 'tests/test_csv_fold.py': TEST_PY };
+    assert.equal((await call(alice.runId, alice.token, { op: 'register_package', files })).status, 201);
+    await new Promise((r) => setTimeout(r, 20));
+    state.skillChecker = undefined;
+    assert.equal(skillRegistry(state).get('fails-checks', '1.0.0')?.tests, 'failed');
+    assert.equal((await decide('fails-checks')).body.error, 'checks_failed');
+    const attached = await call(alice.runId, alice.token, { op: 'attach_skill', agentId: 'alice-agent', skillId: 'fails-checks', version: '1.0.0' });
+    assert.equal(attached.status, 422);
+  });
+
+  it('validate_package accepts a dry-run package without persisting, and register_package leaves it for the checker and an approver', async () => {
+    const checker = fakeSkillChecker();
+    state.skillChecker = checker;
     const alice = await openRun('user:alice', ['viewer']);
     const stranger = await openRun('user:stranger', ['viewer']);
     const goodDir = join(dir, 'pkg-good');
@@ -328,7 +422,6 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     assert.equal(validated.status, 200);
     assert.equal(validated.body.valid, true);
     assert.equal(validated.body.sha256, good.sha256);
-    assert.equal(validated.body.tools[0].name, 'fold-csv');
     assert.equal(skillRegistry(state).get('csv-fold', '1.0.0'), undefined);
     assert.equal(await skillPackageStore(state).has(good.sha256), false);
 
@@ -339,14 +432,24 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
 
     const registered = await call(alice.runId, alice.token, { op: 'register_package', packageBase64: good.base64 });
     assert.equal(registered.status, 201, JSON.stringify(registered.body));
-    assert.equal(registered.body.admitted, true);
-    assert.equal(registered.body.skill.status, 'approved');
-    assert.equal(registered.body.skill.tests, 'passed');
+    assert.equal(registered.body.admitted, false);
+    assert.equal(registered.body.skill.status, 'pending');
+    assert.equal(registered.body.skill.tests, 'pending-build');
     assert.equal(registered.body.skill.owner, 'user:alice');
     assert.equal(registered.body.skill.packageHash, good.sha256);
     assert.equal(await skillPackageStore(state).has(good.sha256), true);
+    assert.deepEqual(checker.requests.map((r) => [r.id, r.packageHash]), [['csv-fold', good.sha256]], 'the isolated checker was asked');
+    const attach = { op: 'attach_skill', agentId: 'alice-agent', skillId: 'csv-fold', version: '1.0.0' };
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(skillRegistry(state).get('csv-fold', '1.0.0')?.tests, 'passed');
+    const early = await call(alice.runId, alice.token, attach);
+    assert.deepEqual([early.status, early.body.error], [422, 'skill_not_approved'], 'passed checks alone do not attach it');
+    assert.equal(skillRegistry(state).get('csv-fold', '1.0.0')?.status, 'pending', 'passed checks do not approve it');
+    assert.equal((await decide('csv-fold')).status, 200);
+    state.skillChecker = undefined;
     const stored = skillRegistry(state).get('csv-fold', '1.0.0');
     assert.equal(stored?.status, 'approved');
+    assert.equal(stored?.tests, 'passed');
     assert.equal(stored?.published, undefined);
   });
 
@@ -360,7 +463,6 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     const validated = await call(alice.runId, alice.token, { op: 'validate_package', files });
     assert.equal(validated.status, 200, JSON.stringify(validated.body));
     assert.equal(validated.body.valid, true);
-    assert.equal(validated.body.tools[0].name, 'fold-csv');
     assert.equal(skillRegistry(state).get('csv-fold-files', '1.0.0'), undefined, 'validate persists nothing');
 
     const abused = await call(alice.runId, alice.token, { op: 'validate_package', files: { ...files, 'csv_fold.py': `import socket\n${ENTRY}` } });
@@ -376,7 +478,7 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     const registered = await call(alice.runId, alice.token, { op: 'register_package', files });
     assert.equal(registered.status, 201, JSON.stringify(registered.body));
     assert.equal(registered.body.skill.owner, 'user:alice');
-    assert.equal(skillRegistry(state).get('csv-fold-files', '1.0.0')?.status, 'approved');
+    assert.equal(skillRegistry(state).get('csv-fold-files', '1.0.0')?.status, 'pending');
   });
 
   it('attach_skill returns 403 for an agent the caller does not own and writes the caller\'s own agent', async () => {

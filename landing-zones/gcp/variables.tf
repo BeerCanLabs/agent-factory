@@ -19,6 +19,24 @@ variable "control_plane_image" {
   default     = ""
 }
 
+variable "control_plane_cpu" {
+  type        = string
+  description = "CPU limit for the control-plane Cloud Run service."
+  default     = "2000m"
+}
+
+variable "control_plane_memory" {
+  type        = string
+  description = "Memory limit for the control-plane Cloud Run service."
+  default     = "4Gi"
+}
+
+variable "control_plane_max_old_space_mb" {
+  type        = number
+  description = "Node.js V8 --max-old-space-size heap limit (MiB) for the control-plane process."
+  default     = 3072
+}
+
 variable "gatekeeper_egress_image" {
   type    = string
   default = ""
@@ -294,9 +312,9 @@ variable "default_model" {
 }
 
 variable "systems_import" {
-  description = "TRANSITIONAL (GAP-068, TSK-066): the non-model routes this landing zone used to give the gatekeeper-egress, imported once into the factory's systems store as approved systems, with the OAuth providers the Keymaster used to define in code (TSK-067) (an existing system is never overwritten). Removed once every deployment has imported them."
+  description = "TRANSITIONAL (GAP-068, TSK-066): a JSON array of systems imported once into the factory's systems store as approved systems (an existing system is never overwritten). Defaults to empty: a new install starts with an empty catalog. Add a connector package when the adopter chooses that service. Removed once every deployment has imported them."
   type        = string
-  default     = "[{\"id\":\"discord\",\"kind\":\"http\",\"upstream\":\"https://discord.com/api/v10\",\"credential\":{\"secret\":\"{agent}_DISCORD_BOT_TOKEN\",\"header\":\"authorization\",\"format\":\"Bot {}\"}},{\"id\":\"google-calendar\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/calendar/v3\",\"connection\":\"google\"},{\"id\":\"google-oauth\",\"kind\":\"http\",\"upstream\":\"https://oauth2.googleapis.com\"},{\"id\":\"google-gmail\",\"kind\":\"http\",\"upstream\":\"https://gmail.googleapis.com\",\"connection\":\"google\"},{\"id\":\"google-drive\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/drive/v3\",\"connection\":\"google\"},{\"id\":\"google\",\"name\":\"Google (OAuth)\",\"kind\":\"http\",\"upstream\":\"https://accounts.google.com\",\"oauth\":{\"kind\":\"oauth-user\",\"authUrl\":\"https://accounts.google.com/o/oauth2/v2/auth\",\"tokenUrl\":\"https://oauth2.googleapis.com/token\",\"clientSecret\":\"GOOGLE_OAUTH_CLIENT\",\"authParams\":{\"access_type\":\"offline\",\"prompt\":\"consent\",\"include_granted_scopes\":\"true\"}}}]"
+  default     = "[]"
 }
 
 variable "gatekeeper_egress_routes" {
@@ -333,6 +351,190 @@ variable "factory_login_allowed_origins" {
   default     = []
 }
 
+variable "agent_identity_project_id" {
+  description = "Project that holds the agents' service accounts and nothing else (S1). The control plane administers accounts there and nowhere else. Its organization policy must allow its accounts to be used from another project (iam.disableCrossProjectServiceAccountUsage not enforced). The installer creates it."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.agent_identity_project_id)) && var.agent_identity_project_id != var.project_id
+    error_message = "agent_identity_project_id must be a valid project id, and not the factory's own project."
+  }
+}
+
+variable "lock_ledger_retention" {
+  description = "Permanently lock the ledger bucket's retention. IRREVERSIBLE: nobody, Google support included, can shorten it, and the bucket and project cannot be deleted until every object has aged out. Off unless you choose it."
+  type        = bool
+  default     = false
+}
+
+variable "log_retention_days" {
+  description = "How long Cloud Logging keeps the project's logs. 30 days carry no storage charge."
+  type        = number
+  default     = 30
+  validation {
+    condition     = var.log_retention_days >= 1 && var.log_retention_days <= 3650
+    error_message = "log_retention_days must be between 1 and 3650."
+  }
+}
+
+variable "console_min_instances" {
+  description = "Console instances kept warm: 1 answers at once, 0 costs nothing while idle and starts on the first request."
+  type        = number
+  default     = 1
+  validation {
+    condition     = contains([0, 1], var.console_min_instances)
+    error_message = "console_min_instances must be 0 or 1."
+  }
+}
+
+variable "perimeter" {
+  description = "Service perimeter that limits agents to this factory's Google-hosted services (E6). Needs an organization: access_policy_id is its Access Context Manager policy number, and operators are the identities (user:..., serviceAccount:...) that install the factory from outside. Null (default): no perimeter, and the installer warns."
+  type = object({
+    access_policy_id = string
+    mode             = optional(string, "dry_run")
+    operators        = list(string)
+  })
+  default = null
+  validation {
+    condition     = var.perimeter == null ? true : contains(["dry_run", "enforced"], var.perimeter.mode) && can(regex("^[0-9]+$", var.perimeter.access_policy_id)) && length(var.perimeter.operators) > 0
+    error_message = "perimeter needs a numeric access_policy_id, mode dry_run or enforced, and at least one operator (without one, nobody could run Terraform again)."
+  }
+}
+
+variable "perimeter_services" {
+  description = "Google services the perimeter protects."
+  type        = list(string)
+  default = [
+    "storage.googleapis.com", "run.googleapis.com", "secretmanager.googleapis.com", "artifactregistry.googleapis.com",
+    "bigquery.googleapis.com", "pubsub.googleapis.com", "cloudbuild.googleapis.com", "logging.googleapis.com",
+    "aiplatform.googleapis.com", "cloudfunctions.googleapis.com", "firestore.googleapis.com", "spanner.googleapis.com",
+    "bigtable.googleapis.com", "sqladmin.googleapis.com", "cloudkms.googleapis.com", "compute.googleapis.com",
+    "iam.googleapis.com", "iamcredentials.googleapis.com", "monitoring.googleapis.com",
+  ]
+}
+
+variable "proxy_cidr" {
+  description = "Range for the internal load balancer's proxies. Used only with a perimeter."
+  type        = string
+  default     = "10.0.4.0/24"
+}
+
+variable "enforce_declared_actions" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Refuse any action at a connected system that the agent does not declare or no admin has approved (E11). On by default. false records such actions and still sends them."
+}
+
+variable "gatekeeper_private_hosts" {
+  description = "Private systems agents may reach through gatekeeper-egress, by name: host or host:port (E1). Every other private address is refused. Never an IP address, a wildcard, or a link-local or metadata name."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for h in var.gatekeeper_private_hosts : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$", h)) && !can(regex("^[0-9.]+(:[0-9]+)?$", h)) && !startswith(h, "metadata")])
+    error_message = "gatekeeper_private_hosts takes host names, optionally with a port: no IP address, wildcard or metadata name."
+  }
+}
+variable "shared_runtime_image" {
+  description = "Shared agent runtime container image URI pinned for configuration-hosted agents (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "workspace_image" {
+  description = "RT10: the shared runtime with a workspace (runtimes/workspace), in this deployment's registry, by digest. An agent an admin gives a workspace runs it. Empty: no agent can be given one."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.workspace_image == "" ? true : can(regex("/factory-agent-runtime@sha256:[0-9a-f]{64}$", var.workspace_image))
+    error_message = "workspace_image must be <registry>/factory-agent-runtime@sha256:<digest>."
+  }
+}
+
+variable "workspace_cpu" {
+  description = "RT10: the processor of a container with a workspace: 1024 is one, 2048 two, 4096 four."
+  type        = number
+  default     = 1024
+  validation {
+    condition     = contains([1024, 2048, 4096], var.workspace_cpu)
+    error_message = "workspace_cpu is 1024, 2048 or 4096."
+  }
+}
+
+variable "workspace_memory_mib" {
+  description = "RT10: the memory of a container with a workspace, in MiB, a multiple of 1024. Half of it may hold the copied repositories and what a build makes. 2048 to 4096 with workspace_cpu 1024, 4096 to 8192 with 2048, 8192 to 16384 with 4096."
+  type        = number
+  default     = 4096
+  validation {
+    condition     = var.workspace_memory_mib % 1024 == 0 && var.workspace_memory_mib >= 2 * var.workspace_cpu && var.workspace_memory_mib <= 4 * var.workspace_cpu
+    error_message = "workspace_memory_mib is a multiple of 1024 from 2 to 4 times workspace_cpu."
+  }
+}
+
+variable "shared_runtime_commit" {
+  description = "Full 40-character commit SHA corresponding to shared_runtime_image (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "shared_runtime_repo" {
+  description = "Git repository URL corresponding to shared_runtime_image (CF6, RT1)."
+  type        = string
+  default     = ""
+}
+
+variable "repository_agent_ids" {
+  description = "Comma-separated agent IDs allowed to be admitted from a git repository (CF6)."
+  type        = string
+  default     = ""
+}
+
+variable "console_extra_hostnames" {
+  description = "Additional hostnames routed to the console Cloud Run service (e.g. a legacy dashboard alias)."
+  type        = list(string)
+  default     = []
+}
+
+variable "extra_service_hostnames" {
+  description = "Map of additional front-door hostnames to existing Cloud Run v2 service names in var.region behind Cloud Armor."
+  type        = map(string)
+  default     = {}
+}
+
+variable "buzz_relay_url" {
+  description = "Optional Buzz Tier 2 relay WebSocket URL (ws:// or wss://) for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_groups" {
+  description = "Optional comma-separated NIP-29 group IDs for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_max_a2a_hops" {
+  description = "Maximum agent-to-agent reply hops for Buzz group chat."
+  type        = number
+  default     = 6
+}
+
+variable "buzz_invite_code_secret_name" {
+  description = "Optional Secret Manager secret name holding BUZZ_INVITE_CODE for gatekeeper-ingress."
+  type        = string
+  default     = ""
+}
+
+
+variable "cloud_task_limit" {
+  description = "How many Cloud Run job executions this project can run at once in the region: its CPU quota divided by an agent job's CPU. The factory warns an admin at 80% of it and never holds a job back for it. 0 (default): not known, so the first warning is the cloud's own refusal."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.cloud_task_limit >= 0 && floor(var.cloud_task_limit) == var.cloud_task_limit
+    error_message = "cloud_task_limit is a whole number, 0 or more."
+  }
+}
+
 # ---- composable install options (Epic #1282 Slice 3). One module, independent knobs.
 # Starter / Standard / Enterprise are installer presets that set these variables; Terraform
 # never branches on a tier name. Defaults match today's no-tier shape so an existing install
@@ -350,20 +552,10 @@ variable "enable_cloud_armor" {
   default     = true
 }
 
-variable "console_min_instances" {
-  description = "Always-warm Cloud Run minimum instances for the console. Default 1 keeps today's warm console. 0 scales the console to zero when idle."
-  type        = number
-  default     = 1
-  validation {
-    condition     = var.console_min_instances >= 0 && var.console_min_instances <= 2
-    error_message = "console_min_instances must be between 0 and 2 (console max_instance_count is 2)."
-  }
-}
-
 variable "ingress_cpu_idle" {
-  description = "Cloud Run CPU allocation for gatekeeper-ingress. true (default) = request-only CPU. false = always-allocated ingress CPU. Cloud Run requires at least 1 vCPU when CPU is always allocated."
+  description = "Cloud Run CPU allocation for gatekeeper-ingress. false (default) = always-allocated ingress CPU, matching today's installs. true = request-only CPU. Cloud Run requires at least 1 vCPU when CPU is always allocated."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "enable_cloudflare_tunnel" {

@@ -37,6 +37,16 @@ def read_input() -> dict:
     return value if isinstance(value, dict) else {}
 
 
+_ORIGINAL_URLOPEN = urllib.request.urlopen
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):
+    if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _DIRECT.open(req, timeout=timeout)
+
+
 def _call(method: str, path: str, body: dict | None = None, timeout: int = 40) -> dict:
     url = os.environ.get("FACTORY_URL", "").rstrip("/")
     run_id = os.environ.get("FACTORY_RUN_ID", "")
@@ -50,7 +60,7 @@ def _call(method: str, path: str, body: dict | None = None, timeout: int = 40) -
         headers={"content-type": "application/json", "authorization": f"Bearer {token}"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
+        with _urlopen(req, timeout=timeout) as res:
             raw = res.read().decode("utf-8")
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as err:

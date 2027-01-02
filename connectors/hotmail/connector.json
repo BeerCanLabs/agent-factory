@@ -1,0 +1,34 @@
+{
+  "id": "hotmail",
+  "name": "Hotmail",
+  "description": "Read and send Hotmail or Outlook mail through Microsoft Graph. Reuses the Higgins Graph client: the agent never holds the Microsoft credential.",
+  "status": "ready",
+  "skill": "skill",
+  "systems": [
+    {
+      "id": "microsoft",
+      "name": "Microsoft",
+      "kind": "http",
+      "upstream": "https://login.microsoftonline.com",
+      "oauth": {
+        "kind": "oauth-user",
+        "authUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        "tokenUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+        "authParams": { "prompt": "consent" }
+      }
+    },
+    {
+      "id": "microsoft-graph",
+      "name": "Microsoft Graph",
+      "kind": "http",
+      "upstream": "https://graph.microsoft.com",
+      "connection": "microsoft",
+      "scopes": ["Mail.Read", "Mail.ReadWrite", "Mail.Send", "offline_access"]
+    }
+  ],
+  "setup": [
+    "Register a Microsoft app and store its client JSON as shared/microsoft/oauth-client.",
+    "On the agent's Credentials page, click Connect and sign in at Microsoft.",
+    "Grant the agent the microsoft-graph route. Adding this package does not grant any agent that route."
+  ]
+}

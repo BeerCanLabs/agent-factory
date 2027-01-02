@@ -39,7 +39,9 @@ class Tool:
         data_class: str = "protected",
         data_category: str | None = None,
         connection: str | None = None,
+        parallel: bool = False,
     ):
+        self.parallel = parallel is True  # RT8: read-only and safe to run beside others; off unless the manifest says so
         self.skill, self.name, self.description, self.parameters, self.handler = skill, name, description, parameters, handler
         self.data_class = data_class if data_class in DATA_CLASSES else "protected"
         self.data_category = data_category if data_category in DATA_CATEGORIES else None
@@ -225,6 +227,11 @@ def load_skills(
                 for place in [k for k in sys.path_importer_cache if k == str(root_folder) or k.startswith(str(root_folder) + os.sep) or k == str(vendor_folder) or k.startswith(str(vendor_folder) + os.sep)]:
                     del sys.path_importer_cache[place]
             data_class, data_category, connection = _resolve_factory_classification(item, archetype)
+            # RT8: only the skill's manifest, as the factory reports it, says which tools may run together, never its code.
+            # It counts only when every action the skill declares is a read, checked here again.
+            together, methods = item.get("parallelTools"), item.get("actionMethods")
+            reads = isinstance(methods, list) and bool(methods) and all(m in ("GET", "HEAD") for m in methods)
+            together = {n for n in together if isinstance(n, str)} if reads and isinstance(together, list) else set()
             for t in module.tools():
                 name = str(t["name"])
                 if name in seen or not re.match(r"^[A-Za-z0-9_-]{1,64}$", name):
@@ -242,6 +249,7 @@ def load_skills(
                         data_class=data_class,
                         data_category=data_category,
                         connection=connection,
+                        parallel=name in together,
                     )
                 )
 

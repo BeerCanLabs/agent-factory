@@ -18,8 +18,12 @@ import {
   type AccessTokenHints,
   type Principal,
   type Role,
+  AddressLimit,
+  PendingTable,
+  clientAddress,
 } from '@beercanlabs/factory-auth';
 import { consentCovers, mapOAuthScopeToKeyScopes, normalizeRequestedScopes, scopeViews } from './oauth-scopes.js';
+import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { actorIsAdmin, effectiveGrantsForActor, identify, json, readBody, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import { principalAuthMethod, requestAuthMethod, type AuthMethod } from './auth-method.js';
@@ -31,8 +35,10 @@ import {
   hostnameFromHostHeader,
   workloadGrantIsPublic,
 } from './workload-identity.js';
-import { SESSION_COOKIE, cookieValue, sameOrigin, sessionEmail, sessionIdp } from './login.js';
+import { SESSION_COOKIE, cookieValue, landingPath, sameOrigin, sessionEmail, sessionIdp } from './login.js';
+import { failOrJson, sendFailurePage, type WayBack } from './sign-in-failure.js';
 import { isSnapshotConflict } from './revocation-set.js';
+import { signInPage } from './sign-in-style.js';
 
 export type McpOAuthClientRecord = {
   clientId: string;
@@ -250,10 +256,11 @@ export class McpOAuthStore {
   private deviceByUser = new Map<string, string>();
 
   // In-memory short-lived state with lazy eviction
-  private pendingRequests = new Map<string, PendingOAuthRequest>();
-  private pendingCodes = new Map<string, PendingAuthCode>();
-  private dcrRateLimits = new Map<string, number[]>();
-  private deviceAuthRateLimits = new Map<string, number[]>();
+  private pendingRequests = new PendingTable<PendingOAuthRequest>();
+  private pendingCodes = new PendingTable<PendingAuthCode>();
+  // A2 (GAP-523): 20 a minute from one client, 120 from everyone together. Each one writes the stored document.
+  private dcrLimit = new AddressLimit({ windowMs: 60_000, perAddress: 20, total: 120 });
+  private deviceAuthLimit = new AddressLimit({ windowMs: 60_000, perAddress: 20, total: 120 });
 
   private readonly now: () => Date;
 
@@ -373,6 +380,8 @@ export class McpOAuthStore {
           return result;
         } catch (err) {
           last = err;
+          // R2: a refused change leaves what is served as it was.
+          if (err instanceof StateFileDamagedError) await this.reloadUnlocked();
           if (!isSnapshotConflict(err)) throw err;
         }
       }
@@ -429,7 +438,8 @@ export class McpOAuthStore {
           for (const c of userMap.keys()) consentedClientIds.add(c);
         }
         for (const [id] of this.clientsById.entries()) {
-          if (!consentedClientIds.has(id)) {
+          // A client someone is connecting right now stays, or their sign-in would fail half way.
+          if (!consentedClientIds.has(id) && !this.pendingRequests.some((p) => p.clientId === id) && !this.pendingCodes.some((c) => c.clientId === id)) {
             this.clientsById.delete(id);
             if (this.clientsById.size < 950) break;
           }
@@ -618,33 +628,12 @@ export class McpOAuthStore {
   }
 
   checkDcrRateLimit(ip: string): boolean {
-    return this.allowRate(this.dcrRateLimits, ip);
+    return this.dcrLimit.allow(ip);
   }
 
-  /** Same window as dynamic client registration: 20 requests per minute per IP. */
+  /** Same limits as dynamic client registration. */
   checkDeviceAuthRateLimit(ip: string): boolean {
-    return this.allowRate(this.deviceAuthRateLimits, ip);
-  }
-
-  private allowRate(bucket: Map<string, number[]>, ip: string): boolean {
-    const now = Date.now();
-    const windowStart = now - 60000;
-    if (bucket.size > 1000) {
-      for (const [key, times] of bucket.entries()) {
-        const active = times.filter((t) => t > windowStart);
-        if (active.length === 0) bucket.delete(key);
-        else bucket.set(key, active);
-      }
-    }
-    let timestamps = (bucket.get(ip) ?? []).filter((t) => t > windowStart);
-    if (timestamps.length === 0) bucket.delete(ip);
-    if (timestamps.length >= 20) {
-      bucket.set(ip, timestamps);
-      return false;
-    }
-    timestamps = [...timestamps, now];
-    bucket.set(ip, timestamps);
-    return true;
+    return this.deviceAuthLimit.allow(ip);
   }
 
   getConsent(principalId: string, clientId: string): McpOAuthConsentRecord | undefined {
@@ -698,13 +687,11 @@ export class McpOAuthStore {
     });
   }
 
-  storePendingRequest(req: Omit<PendingOAuthRequest, 'expiresAt'>): string {
+  /** `client`: who holds the entry, for the table's bound: a signed-in person, else the address asking. */
+  storePendingRequest(req: Omit<PendingOAuthRequest, 'expiresAt'>, client = 'unknown'): string {
     const now = Date.now();
-    for (const [k, p] of this.pendingRequests.entries()) {
-      if (p.expiresAt <= now) this.pendingRequests.delete(k);
-    }
     const nonce = b64url(randomBytes(24));
-    this.pendingRequests.set(nonce, { ...req, expiresAt: now + 10 * 60 * 1000 });
+    this.pendingRequests.set(nonce, { ...req, expiresAt: now + 10 * 60 * 1000 }, client);
     return nonce;
   }
 
@@ -718,11 +705,8 @@ export class McpOAuthStore {
 
   storeAuthCode(codeData: Omit<PendingAuthCode, 'code' | 'expiresAt'>): string {
     const now = Date.now();
-    for (const [k, c] of this.pendingCodes.entries()) {
-      if (c.expiresAt <= now) this.pendingCodes.delete(k);
-    }
     const code = 'mcpa_' + b64url(randomBytes(24));
-    this.pendingCodes.set(code, { ...codeData, code, expiresAt: now + 60 * 1000 });
+    this.pendingCodes.set(code, { ...codeData, code, expiresAt: now + 60 * 1000 }, codeData.principalId);
     return code;
   }
 
@@ -855,12 +839,8 @@ export class McpOAuthStore {
 
   /** Pending codes and authorize requests are memory-only. Drop them once the client row is gone. */
   private dropEphemeral(clientId: string): void {
-    for (const [nonce, pending] of this.pendingRequests) {
-      if (pending.clientId === clientId) this.pendingRequests.delete(nonce);
-    }
-    for (const [code, pending] of this.pendingCodes) {
-      if (pending.clientId === clientId) this.pendingCodes.delete(code);
-    }
+    this.pendingRequests.deleteWhere((p) => p.clientId === clientId);
+    this.pendingCodes.deleteWhere((c) => c.clientId === clientId);
   }
 
   /** Caller holds the write lock. Marks matching families revoked and returns their anchor key ids. */
@@ -1132,9 +1112,7 @@ export async function handleMcpOAuthRoutes(
 
   // 2. Client Registration (DCR)
   if ((path === '/api/v1/auth/register' || path === '/register') && req.method === 'POST') {
-    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1')
-      .split(',')[0]
-      .trim();
+    const ip = clientAddress(req);
     if (!store.checkDcrRateLimit(ip)) {
       return json(res, 429, { error: 'rate_limit_exceeded', message: 'Too many registration requests from this IP' }), true;
     }
@@ -1236,11 +1214,15 @@ function clientOriginOf(redirectUri: string): string {
   }
 }
 
-/** Third-party consent screen. Names the client's origin and lists each scope in plain language. */
+/**
+ * Third-party consent screen. Names the client's origin, who is signed in, each permission in plain words (the scope
+ * id stays only in a data attribute), and where to remove the app later (TSK-522, d8).
+ */
 export function consentPageHtml(input: {
   clientName: string;
   origin: string;
-  principalId: string;
+  /** The signed-in person as they know themselves: their email or name, never the internal principal id. */
+  signedInAs: string;
   scopes: { id: string; label: string }[];
   consentNonce: string;
   csrfToken: string;
@@ -1252,43 +1234,16 @@ export function consentPageHtml(input: {
       return input.origin;
     }
   })();
-  const items = input.scopes
-    .map((scope) => `<li data-scope="${esc(scope.id)}"><span class="scope-id">${esc(scope.id)}</span> ${esc(scope.label)}</li>`)
-    .join('');
-  return `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Connect MCP Application</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1.5rem; color: #111; line-height: 1.5; }
-    .box { border: 1px solid #ccc; border-radius: 8px; padding: 1.5rem; background: #fafafa; }
-    h1 { font-size: 1.4rem; margin-top: 0; }
-    .origin-host { font-size: 1.05rem; }
-    .client-origin { font-family: monospace; font-size: 0.85rem; }
-    ul.scope-list { padding-left: 1.2rem; }
-    ul.scope-list li { margin: 0.35rem 0; }
-    .scope-id { font-family: monospace; font-size: 0.8rem; color: #555; margin-right: 0.35rem; }
-    .note { font-size: 0.85rem; color: #444; }
-    .btn-row { display: flex; gap: 1rem; margin-top: 1.5rem; }
-    button { flex: 1; padding: 0.6rem 1rem; font-size: 1rem; border-radius: 6px; cursor: pointer; border: 1px solid #888; }
-    button.primary { background: #0066cc; color: #fff; border-color: #0055aa; font-weight: 600; }
-    button.secondary { background: #fff; color: #333; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h1>Authorize MCP Client</h1>
+  const items = input.scopes.map((scope) => `<li data-scope="${esc(scope.id)}">${esc(scope.label)}</li>`).join('');
+  const body = `<div class="card">
     <p class="origin-host"><strong>${esc(host)}</strong> wants to act as you.</p>
     <p>Origin: <code class="client-origin">${esc(input.origin)}</code></p>
-    <p class="note">This is a third-party application. Factory Console, Garrison, Web Chat, and Connect are first-party apps and are not shown this screen.</p>
     <div class="meta">
-      <div><strong>Application:</strong> ${esc(input.clientName)}</div>
-      <div><strong>User:</strong> ${esc(input.principalId)}</div>
-      <div><strong>Permissions:</strong></div>
+      <div><strong>Signed in as:</strong> ${esc(input.signedInAs)}</div>
+      <div><strong>It will be able to:</strong></div>
       <ul class="scope-list">${items}</ul>
     </div>
+    <p class="note">You can remove this any time in the console under Security &gt; API keys, in Connected apps.</p>
     <form method="POST" action="/authorize">
       <input type="hidden" name="consent_nonce" value="${esc(input.consentNonce)}">
       <input type="hidden" name="csrf_token" value="${esc(input.csrfToken)}">
@@ -1297,10 +1252,32 @@ export function consentPageHtml(input: {
         <button type="submit" name="decision" value="approve" class="primary">Approve</button>
       </div>
     </form>
-  </div>
-</body>
-</html>`;
+  </div>`;
+  return signInPage({ title: 'Agent Factory: connect an app', heading: `Allow ${input.clientName} to use your Agent Factory account?`, body, css: CONSENT_CSS });
 }
+
+/** Consent-page details on top of the shared sign-in look (TSK-519). */
+const CONSENT_CSS = [
+  '.note{font-size:.9rem;color:#a9cbd6}',
+  '.client-origin{word-break:break-all}',
+  '.meta{margin-top:1rem}',
+  'ul.scope-list{padding-left:1.2rem;margin:.35rem 0 0}',
+  'ul.scope-list li{margin:.35rem 0}',
+  '.btn-row{display:flex;gap:1rem;margin-top:1.5rem}',
+  '.btn-row button{flex:1}',
+].join('');
+
+/** The factory could not read its sign-in records (a storage hiccup). */
+const unreadable = (req: http.IncomingMessage) => ({ heading: 'Please try again', message: "The factory couldn't read its sign-in records just now.", nextStep: 'Wait a minute and try again. If it keeps failing, tell your factory admin.', links: [retryLink(req)] });
+/** TSK-522 (d8): the console screen a refusal points back to, on the console the login host serves. */
+const consoleLink = (state: FactoryState, req: http.IncomingMessage, view?: string, tab?: string): string => {
+  const base = landingPath(state, req);
+  if (!view) return base;
+  return `${base}?view=${encodeURIComponent(view)}${tab ? `&tab=${encodeURIComponent(tab)}` : ''}`;
+};
+/** Start this authorize request again (a same-site path). */
+const retryLink = (req: http.IncomingMessage): WayBack => ({ label: 'Try again', href: (req.url ?? '/authorize').startsWith('/') ? (req.url ?? '/authorize') : '/authorize' });
+const BAD_APP_LINK = { heading: "This app can't connect", nextStep: "Go back to the app and start connecting again. If it keeps happening, tell the app's maker or your factory admin." };
 
 function issueAuthorizationCode(
   state: FactoryState,
@@ -1373,26 +1350,31 @@ async function handleAuthorizeGet(
     }
   }
 
-  if (!clientId) return json(res, 400, { error: 'invalid_request', message: 'client_id is required' }), true;
-  if (!redirectUri) return json(res, 400, { error: 'invalid_request', message: 'redirect_uri is required' }), true;
+  const badLink = (message: string) => ({ ...BAD_APP_LINK, message, links: [{ label: 'Go to the console', href: consoleLink(state, req) }] });
+  if (!clientId) return failOrJson(req, res, 400, { error: 'invalid_request', message: 'client_id is required' }, badLink("The app's link is missing its app id."));
+  if (!redirectUri) return failOrJson(req, res, 400, { error: 'invalid_request', message: 'redirect_uri is required' }, badLink("The app's link is missing where to send you back."));
 
   // Resolve client (DCR or CIMD)
   let client = store.getClient(clientId);
   if (!client && clientId.startsWith('https://')) {
+    // A new app known by its web address is a registration too, and counts as one.
+    if (!store.checkDcrRateLimit(clientAddress(req))) {
+      return failOrJson(req, res, 429, { error: 'rate_limit_exceeded', message: 'Too many registration requests from this IP' }, { heading: 'Please try again', message: 'Too many apps are connecting at once.', nextStep: 'Wait a minute and try again.', links: [retryLink(req)] });
+    }
     try {
       client = await store.fetchCimd(clientId, state.oauthFetch ?? fetch);
     } catch (err: any) {
-      return json(res, 400, { error: 'invalid_client', message: err.message || 'CIMD metadata fetch failed' }), true;
+      return failOrJson(req, res, 400, { error: 'invalid_client', message: err.message || 'CIMD metadata fetch failed' }, badLink("The factory couldn't read this app's details from its website."));
     }
   }
   if (!client) {
-    return json(res, 400, { error: 'invalid_client', message: 'Unknown client_id' }), true;
+    return failOrJson(req, res, 400, { error: 'invalid_client', message: 'Unknown client_id' }, badLink("The factory doesn't recognise this app."));
   }
 
   // Validate redirect_uri against client's registered redirect_uris
   const uriMatch = client.redirectUris.some((reg) => matchesRedirectUri(reg, redirectUri!));
   if (!uriMatch) {
-    return json(res, 400, { error: 'invalid_request', message: 'redirect_uri does not match registered URIs' }), true;
+    return failOrJson(req, res, 400, { error: 'invalid_request', message: 'redirect_uri does not match registered URIs' }, badLink("The app asked to send you back to an address it never registered, so the factory stopped here."));
   }
 
   // Validate response_type
@@ -1439,7 +1421,7 @@ async function handleAuthorizeGet(
   try {
     await store.reload();
   } catch {
-    return json(res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }), true;
+    return failOrJson(req, res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }, unreadable(req));
   }
   client = store.getClient(client.clientId) ?? client;
   if (client.blocked) {
@@ -1463,7 +1445,7 @@ async function handleAuthorizeGet(
       state: clientState,
       scope,
       resource,
-    });
+    }, clientAddress(req));
     res.writeHead(302, { location: `/login?oauth_req=${encodeURIComponent(nonce)}`, 'cache-control': 'no-store' });
     res.end();
     return true;
@@ -1472,8 +1454,12 @@ async function handleAuthorizeGet(
   // User is signed in; resolve verified principal
   const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false);
   if (!who.actor.startsWith('user:')) {
-    res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
-    res.end('<!doctype html><html><body><h1>Access Denied</h1><p>You are signed in, but this factory has not granted you access yet.</p></body></html>');
+    sendFailurePage(res, 403, {
+      heading: 'Access Denied',
+      message: `You are signed in as ${email}, but this factory has not granted you access yet.`,
+      nextStep: 'Ask your factory admin to give you a role, then try again, or sign in with a different account.',
+      links: [retryLink(req), { label: 'Use a different account', href: '/login' }],
+    });
     return true;
   }
   const principalId = who.actor;
@@ -1481,8 +1467,12 @@ async function handleAuthorizeGet(
   // Enforce connected apps limit: max 15 per principal
   const existingConsents = store.listConsents(principalId);
   if (existingConsents.length >= 15 && !existingConsents.some((c) => c.clientId === client!.clientId)) {
-    res.writeHead(400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
-    res.end('<!doctype html><html><body><h1>Limit Reached</h1><p>Maximum connected MCP applications limit reached (15). Revoke an existing app before connecting a new one.</p></body></html>');
+    sendFailurePage(res, 400, {
+      heading: 'Limit Reached',
+      message: 'You already have 15 apps connected, the most one account can have.',
+      nextStep: 'Remove one you no longer use under Security > API keys, in Connected apps, in the console, then try again.',
+      links: [{ label: 'Open connected apps', href: consoleLink(state, req, 'security', 'api-keys') }, retryLink(req)],
+    });
     return true;
   }
 
@@ -1543,12 +1533,12 @@ async function handleAuthorizeGet(
     resource,
     csrfToken,
     principalId,
-  });
+  }, principalId);
 
   const html = consentPageHtml({
     clientName: client.clientName,
     origin: redirectOrigin,
-    principalId,
+    signedInAs: email,
     scopes: scopeViews(scope.split(/\s+/)),
     consentNonce,
     csrfToken,
@@ -1579,12 +1569,12 @@ async function handleAuthorizePost(
 
   const email = sessionEmail(state, req);
   if (!email) {
-    return json(res, 401, { error: 'unauthorized', message: 'Sign-in required' }), true;
+    return failOrJson(req, res, 401, { error: 'unauthorized', message: 'Sign-in required' }, { heading: 'Sign in again', message: 'Your sign-in ended before you answered.', nextStep: 'Go back to the app and connect it again.', links: [{ label: 'Sign in', href: '/login' }] });
   }
 
   const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false);
   if (!who.actor.startsWith('user:')) {
-    return json(res, 403, { error: 'forbidden', message: 'No factory grants' }), true;
+    return failOrJson(req, res, 403, { error: 'forbidden', message: 'No factory grants' }, { heading: 'Access Denied', message: `You are signed in as ${email}, but this factory has not granted you access yet.`, nextStep: 'Ask your factory admin to give you a role, then try again.', links: [{ label: 'Use a different account', href: '/login' }] });
   }
   const principalId = who.actor;
 
@@ -1595,7 +1585,7 @@ async function handleAuthorizePost(
 
   const pending = store.takePendingRequest(consentNonce);
   if (!pending) {
-    return json(res, 400, { error: 'invalid_request', message: 'Consent request expired or invalid' }), true;
+    return failOrJson(req, res, 400, { error: 'invalid_request', message: 'Consent request expired or invalid' }, { heading: 'This request expired', message: 'Too much time passed, or this page was already answered.', nextStep: 'Go back to the app and connect it again.', links: [{ label: 'Go to the console', href: consoleLink(state, req) }] });
   }
 
   // F1: Verify authenticated session principal matches consent request
@@ -1629,7 +1619,7 @@ async function handleAuthorizePost(
   try {
     await store.reload();
   } catch {
-    return json(res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }), true;
+    return failOrJson(req, res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }, { ...unreadable(req), links: [{ label: 'Go to the console', href: consoleLink(state, req) }] });
   }
   const client = store.getClient(pending.clientId);
   if (client?.blocked) {
@@ -1926,12 +1916,6 @@ export async function issueSessionBrowserAccessToken(
   return { access_token: minted.accessToken, expires_in: minted.expiresIn };
 }
 
-function requesterIp(req: http.IncomingMessage): string {
-  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1')
-    .split(',')[0]!
-    .trim();
-}
-
 async function handleDeviceAuthorizationPost(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -1939,7 +1923,7 @@ async function handleDeviceAuthorizationPost(
 ): Promise<boolean> {
   const store = state.mcpOAuthStore!;
   res.setHeader('cache-control', 'no-store');
-  if (!store.checkDeviceAuthRateLimit(requesterIp(req))) {
+  if (!store.checkDeviceAuthRateLimit(clientAddress(req))) {
     return json(res, 429, { error: 'rate_limit_exceeded', error_description: 'Too many device authorization requests from this IP' }), true;
   }
   const { fields, resources } = await readOAuthBody(req);

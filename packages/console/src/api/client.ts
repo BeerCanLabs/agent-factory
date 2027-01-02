@@ -1,4 +1,5 @@
 import type {
+  AddonSetup,
   AgentCredentials,
   AgentPolicy,
   AgentRecord,
@@ -20,15 +21,23 @@ import type {
   SystemSummary,
   SystemTemplateView,
   SystemFromTemplateRequest,
+  ConnectorPackageView,
+  ConnectorAddResult,
+  Team,
+  TeamCapacity,
   TriageIncident,
   StoredModel,
   StagedModel,
   ModelsCatalogResponse,
+  ConnectedProvider,
+  ProviderPreview,
   ScanModelsResponse,
   CloudProviderInfo,
   CloudScanResponse,
   AdmitModelRequest,
   AgentModelsState,
+  AgentModelAccess,
+  ModelAccessGrant,
   SetAgentModelsInput,
   DefaultSkillEntry,
   DefaultSkillsResponse,
@@ -40,9 +49,12 @@ import type {
   SubscriptionDiscoveryMeta,
   SubscriptionDiscoveredModel,
   SubscriptionSpendReport,
+  WorkSpendReport,
   UnreadDmsSummary,
   ConsoleReplyCause,
-  ConsoleReplyItem,
+  ConsoleRepliesResponse,
+  UndeclaredAction,
+  AgentActionGrants,
 } from './types.js';
 
 import type { ChannelKind, ChannelRow } from '../views/channels-model.js';
@@ -209,7 +221,32 @@ export type ReadinessRead = {
   notDelivered: Array<{ id: string; label: string; status: 'not delivered'; waitsFor: string }>;
 };
 
+/** RT7: the always-ready switch as the factory reports it. */
+export interface WarmSettings {
+  alwaysWarm: boolean;
+  warm: { supported: boolean; estMonthlyUsd: number; waiting: boolean; since?: string; retryAt?: string; secondsToFirstModelCall: { cold?: number; ready?: number } };
+}
+
+/** SK4: the ready pool as the factory reports it. */
+export interface ReadyPoolView {
+  enabled: boolean;
+  size: number;
+  maxSize: number;
+  supported: boolean;
+  waiting: number;
+  starting: number;
+  retryAt?: string;
+  secondsToReady?: number;
+  estMonthlyUsd: number;
+  estMonthlyUsdPerContainer: number;
+  secondsToFirstModelCall: { cold?: number; ready?: number };
+}
+
 export const factoryApi = {
+  getReadyPool: () => request<ReadyPoolView>('/ready-pool'),
+  setReadyPool: (change: { enabled?: boolean; size?: number }) => request<ReadyPoolView>('/ready-pool', { method: 'PUT', body: JSON.stringify(change) }),
+  getWarmSettings: (id: string) => request<WarmSettings>(`/agents/${encodeURIComponent(id)}/settings`),
+  setAlwaysWarm: (id: string, alwaysWarm: boolean) => request<WarmSettings>(`/agents/${encodeURIComponent(id)}/settings`, { method: 'PUT', body: JSON.stringify({ alwaysWarm }) }),
   // S9: people, grants and keys.
   listPrincipals: (opts?: { includeRetired?: boolean }) => request<{ principals: PrincipalView[] }>(opts?.includeRetired ? '/principals?includeRetired=true' : '/principals'),
   /** #1196: revokes every grant, session and key and hides the person. Refused 409 last_admin when no admin would remain. */
@@ -252,6 +289,12 @@ export const factoryApi = {
   revokeAccountSession: (sid: string, owner?: string) => request<{ ok: boolean; revoked: string }>(`/account/sessions/${encodeURIComponent(sid)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`, { method: 'DELETE' }),
   listRefreshFamilies: (owner?: string) => request<{ lifetimes: AuthLifetimes; refreshFamilies: RefreshFamily[] }>(`/account/refresh-families${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`),
   legacyCredentialUse: (options?: Pick<RequestInit, 'signal'>) => request<{ source: string; ledgerAction?: string; kinds: { id: string; label?: string; detail?: string; count?: number; ledgerSamples?: number; lastSeenAt?: string; recent?: { ts: string; actor?: string; path: string; keyId?: string; ledgered?: boolean }[] }[] }>('/auth/legacy-credentials', options),
+  /** E11: which actions an agent may take at each connected service. */
+  getActionGrants: (agentId: string) => request<AgentActionGrants>(`/agents/${encodeURIComponent(agentId)}/action-grants`),
+  setActionGrants: (agentId: string, system: string, actions: Array<{ method: string; path: string; hold?: boolean }>) =>
+    request<AgentActionGrants>(`/agents/${encodeURIComponent(agentId)}/action-grants`, { method: 'PUT', body: JSON.stringify({ system, actions }) }),
+  /** E11: what agents tried at connected services that nobody approved, in the last `days` days (at most 7). */
+  undeclaredActions: (agentId?: string) => request<{ days: number; actions: UndeclaredAction[] }>(`/egress/undeclared-actions${agentId ? `?agent=${encodeURIComponent(agentId)}` : ''}`),
   revokeRefreshFamily: (familyId: string, owner?: string) => request<{ ok: boolean; revoked: string }>(`/account/refresh-families/${encodeURIComponent(familyId)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`, { method: 'DELETE' }),
   // Agent Registry & Lifecycle
   async listAgents(): Promise<AgentRecord[]> {
@@ -270,7 +313,7 @@ export const factoryApi = {
     return request<Record<string, any>>(`/agents/${id}/updates/check`, { method: 'POST' });
   },
 
-  async installAgentUpdate(id: string, options: { mode?: 'drain' | 'restart_now'; version?: string; commit?: string } = {}): Promise<Record<string, any>> {
+  async installAgentUpdate(id: string, options: { version?: string; commit?: string } = {}): Promise<Record<string, any>> {
     return request<Record<string, any>>(`/agents/${id}/updates/install`, {
       method: 'POST',
       body: JSON.stringify(options),
@@ -316,8 +359,16 @@ export const factoryApi = {
   },
 
   /** AM2: the agent's replies to your console turns and unprompted console DMs, after sequence number `after`. Only yours. */
-  async replies(id: string, after = 0): Promise<{ replies: ConsoleReplyItem[]; conversationId?: string; cause?: ConsoleReplyCause }> {
+  async replies(id: string, after = 0): Promise<ConsoleRepliesResponse> {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
+  },
+
+  /** #1330: return a handed-off conversation to this agent. Missing on older control planes; the caller handles that. */
+  async handback(id: string): Promise<{ ok?: boolean }> {
+    return request<{ ok?: boolean }>(`/agents/${encodeURIComponent(id)}/handback`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 
   /** X1204: which first-sign-in tours this person has seen. Kept on the factory, so it holds across browsers. */
@@ -381,6 +432,15 @@ export const factoryApi = {
     return request('/agent-builder/admit', { method: 'POST' });
   },
 
+  async admitSkillBuilder(): Promise<{ agentId: string; admitted: boolean; state: string }> {
+    return request('/skill-builder/admit', { method: 'POST' });
+  },
+
+  /** Chuck Finley is house staff. Admission does not wait for a model. */
+  async admitFinley(): Promise<{ agentId: string; admitted: boolean; state: string }> {
+    return request('/finley/admit', { method: 'POST' });
+  },
+
   // ORDER (#1256): which first-run steps are done, by step id. Booleans only.
   async getFirstRunSteps(): Promise<{ steps: Record<string, boolean>; next: string | null; nextLabel: string | null }> {
     return request('/first-run/steps');
@@ -392,13 +452,46 @@ export const factoryApi = {
     });
   },
 
+  async listTeams(): Promise<{ teams: Team[]; capacity?: TeamCapacity }> {
+    return request<{ teams: Team[]; capacity?: TeamCapacity }>('/teams');
+  },
+  /** AS7: the add-ons that an admin approved to add teams, or that are paused. */
+  async listAddonSetups(): Promise<AddonSetup[]> {
+    const { items } = await request<{ items: Array<{ name: string }> }>('/addons');
+    const all = await Promise.all(items.map((a) => request<AddonSetup>(`/addons/${encodeURIComponent(a.name)}/setup-approval`)));
+    return all.filter((s) => s.approval || s.newTeams.paused);
+  },
+  async createTeam(team: { id: string; name: string; members: string[]; channels: string[] }): Promise<{ team: Team }> {
+    return request<{ team: Team }>('/teams', { method: 'POST', body: JSON.stringify(team) });
+  },
+  async updateTeam(id: string, team: { name: string; members: string[]; channels: string[] }): Promise<{ team: Team }> {
+    return request<{ team: Team }>(`/teams/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(team) });
+  },
+  async deleteTeam(id: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/teams/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
   // The company's policy for an agent (E7): routes, models, hosts, tools, budget. Admin-only to change.
   async getPolicy(id: string): Promise<AgentPolicy> {
     return request<AgentPolicy>(`/agents/${encodeURIComponent(id)}/policy`);
   },
 
-  async setPolicy(id: string, policy: AgentPolicy): Promise<AgentPolicy> {
-    return request<AgentPolicy>(`/agents/${encodeURIComponent(id)}/policy`, { method: 'PUT', body: JSON.stringify(policy) });
+  /**
+   * Changes a policy as it is now: read with its revision, changed, and sent back with that revision, so nothing another
+   * person or an add-on (AS7) saved in between is lost. When something was, it is read and changed once more.
+   */
+  async changePolicy(id: string, change: (policy: AgentPolicy) => AgentPolicy): Promise<AgentPolicy> {
+    const path = `/agents/${encodeURIComponent(id)}/policy`;
+    type Read = AgentPolicy & { revision?: string };
+    for (let again = false; ; again = true) {
+      const { revision, ...policy } = await request<Read>(`${path}?include=revision`);
+      try {
+        const { revision: _saved, ...saved } = await request<Read>(path, { method: 'PUT', body: JSON.stringify({ ...change(policy), revision }) });
+        return saved;
+      } catch (err) {
+        if (again || !(err instanceof ApiError && err.body?.error === 'policy_revision_conflict')) throw err;
+      }
+    }
   },
 
   // The agent's owners, held on its configuration record (TSK-103). Anyone may read; an admin sets them (a new version).
@@ -481,6 +574,32 @@ export const factoryApi = {
     });
   },
 
+  async listModelProviders(): Promise<{ providers: ConnectedProvider[] }> {
+    return request<{ providers: ConnectedProvider[] }>('/models/providers');
+  },
+
+  async getModelProvider(id: string): Promise<ProviderPreview> {
+    return request<ProviderPreview>(`/models/providers/${encodeURIComponent(id)}`);
+  },
+
+  async getModelRetirePreview(name: string): Promise<{ model: string; affectedAgents: ProviderPreview['affectedAgents']; suppliesDefault: boolean; replacements: StoredModel[]; default: string | null }> {
+    return request(`/models/${encodeURIComponent(name)}/retire-preview`);
+  },
+
+  async editModelProvider(
+    id: string,
+    body: { add?: Array<{ name: string; id: string; price?: { inputPerMTok: number; outputPerMTok: number } }>; remove?: string[]; replacements?: Record<string, string>; newDefault?: string },
+  ): Promise<{ ok: boolean; admitted?: StoredModel[]; retired?: string[] }> {
+    return request(`/models/providers/${encodeURIComponent(id)}/models`, { method: 'POST', body: JSON.stringify(body) });
+  },
+
+  async removeModelProvider(
+    id: string,
+    body: { replacements: Record<string, string>; newDefault?: string },
+  ): Promise<{ ok: boolean; retired: string[]; affectedAgents: string[]; message?: string }> {
+    return request(`/models/providers/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify(body) });
+  },
+
   // E5-S6: readiness rows in fix order (E5-S4 route). Stored state only.
   async getReadiness(): Promise<ReadinessRead> {
     return request<ReadinessRead>('/readiness');
@@ -501,6 +620,31 @@ export const factoryApi = {
       method: 'PUT',
       body: JSON.stringify({ model }),
     });
+  },
+
+  /** M6: keep a model for approved agents only, or open it to every agent again (admin). */
+  async setModelRestricted(model: string, restricted: boolean): Promise<{ model: string; restricted: boolean; movedAgents: string[]; replacedBy?: string | null }> {
+    return request(`/models/${encodeURIComponent(model)}/restricted`, { method: 'PUT', body: JSON.stringify({ restricted }) });
+  },
+
+  /** M6: every agent's approval to use a restricted model (admin). */
+  async listModelAccess(): Promise<{ access: ModelAccessGrant[] }> {
+    return request<{ access: ModelAccessGrant[] }>('/model-access');
+  },
+
+  /** M6: one agent's approvals, open requests and warnings. */
+  async getAgentModelAccess(id: string): Promise<AgentModelAccess> {
+    return request<AgentModelAccess>(`/agents/${encodeURIComponent(id)}/model-access`);
+  },
+
+  /** M6: ask an admin to let this agent use a restricted model, saying what for. */
+  async requestModelAccess(id: string, model: string, useCase: string): Promise<{ approvalId: string; state: string }> {
+    return request(`/agents/${encodeURIComponent(id)}/model-access`, { method: 'POST', body: JSON.stringify({ model, useCase }) });
+  },
+
+  /** M6: take an agent's approval away (admin). */
+  async revokeModelAccess(id: string, model: string): Promise<{ revoked: boolean; moved: boolean }> {
+    return request(`/agents/${encodeURIComponent(id)}/model-access/${encodeURIComponent(model)}`, { method: 'DELETE' });
   },
 
   /** Effective model configuration and slots for an agent (M2). */
@@ -560,6 +704,16 @@ export const factoryApi = {
     } catch {
       return [];
     }
+  },
+
+  /**
+   * GAP-446: every approval this person may list, decided ones included. Same read and same filter as the pending list,
+   * so who may see a decision is who may see the pending item. Unlike `listApprovals`, a failed read throws.
+   */
+  async listAllApprovals(): Promise<ApprovalItem[]> {
+    const res = await request<ApprovalItem[] | { approvals: ApprovalItem[] }>('/approvals');
+    if (Array.isArray(res)) return res;
+    return res.approvals || [];
   },
 
   /**
@@ -630,14 +784,11 @@ export const factoryApi = {
   },
 
   // Triage Incidents
+  /** #1332: a failed read throws, so the Triage page can say it could not load instead of showing an empty, healthy stream. */
   async getTriageIncidents(): Promise<TriageIncident[]> {
-    try {
-      const res = await request<TriageIncident[] | { incidents: TriageIncident[] }>('/triage');
-      if (Array.isArray(res)) return res;
-      return res.incidents || [];
-    } catch {
-      return [];
-    }
+    const res = await request<TriageIncident[] | { incidents: TriageIncident[] }>('/triage');
+    if (Array.isArray(res)) return res;
+    return res.incidents || [];
   },
 
   // Keymaster credentials (§6.11 K5). Values are write-only: nothing here ever reads one back.
@@ -774,9 +925,25 @@ export const factoryApi = {
     });
   },
 
+  /**
+   * GAP-437: add an agent from a configuration (CF6), as the Agents page's Add an agent form does. The factory answers
+   * with the recorded agent; a new agent is never registered from a repository.
+   */
+  async createAgent(body: {
+    id: string;
+    name: string;
+    soul: string;
+    model?: string;
+    memory: { archetype: 'purpose-built' | 'personal-assistant' | 'team-member' };
+    roles: Array<{ name: string; skills: Record<string, { allow: string[] }> }>;
+  }): Promise<AgentRecord> {
+    return request<AgentRecord>('/agents', { method: 'POST', body: JSON.stringify(body) });
+  },
+
   // Register New Cartridge
-  async registerCartridge(payload: { gitUrl?: string; manifestYaml?: string }): Promise<{ ok: boolean; agentId: string }> {
-    return request<{ ok: boolean; agentId: string }>('/registry/agents', {
+  // GAP-425: the API reads the cartridge object (and `repo`), and answers with the recorded agent.
+  async registerCartridge(payload: { cartridge: Record<string, unknown>; repo?: string }): Promise<AgentRecord & { warnings?: string[] }> {
+    return request<AgentRecord & { warnings?: string[] }>('/registry/agents', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -810,6 +977,23 @@ export const factoryApi = {
   /** E4-S4: the credential is write-only; the response carries its name and status, never its value. */
   async addSystemFromTemplate(body: SystemFromTemplateRequest): Promise<{ system: SystemDefinition; credential: { name: string; status: string } }> {
     return request('/systems/from-template', { method: 'POST', body: JSON.stringify(body) });
+  },
+
+  /** Optional connector packages (GAP-389). Listing does not enable them. */
+  async listConnectors(): Promise<ConnectorPackageView[]> {
+    const res = await request<{ connectors: ConnectorPackageView[] }>('/connectors');
+    return res.connectors ?? [];
+  },
+
+  /**
+   * Add a connector package: approve its systems. The body carries no secret.
+   * Adding does not grant any agent those routes and does not store credentials.
+   */
+  async addConnector(id: string, body: { buzzUpstream?: string } = {}): Promise<ConnectorAddResult> {
+    return request<ConnectorAddResult>(`/connectors/${encodeURIComponent(id)}/add`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
 
   async proposeSystem(payload: unknown): Promise<{ system: SystemDefinition }> {
@@ -900,6 +1084,11 @@ export const factoryApi = {
 
   async getSubscriptionSpend(): Promise<SubscriptionSpendReport> {
     return request<SubscriptionSpendReport>('/subscriptions/spend');
+  },
+
+  /** GAP-551: this month's or last month's AI spend by what started the work. */
+  async getSpendByWork(period: 'current' | 'last' = 'current'): Promise<WorkSpendReport> {
+    return request<WorkSpendReport>(`/spend/work?period=${period}`);
   },
 
   async getSpend(): Promise<{
@@ -1002,6 +1191,7 @@ export type IdpGroupMappings = { claim: string; roles: GroupMapping['role'][]; m
 
 export type IdpTestState = {
   callbackBase?: string | null;
+  callbackBases?: string[];
   pending: { provider: IdpProviderView; testerEmail: string; setAt: string } | null;
   lastTest: { at: string; outcome: 'ok' | 'mismatch' | 'failed'; kind: string; message: string; cause?: string; host?: string } | null;
 };

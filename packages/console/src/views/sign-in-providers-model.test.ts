@@ -1,3 +1,4 @@
+import { ApiError } from '../api/client.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { GroupMapping } from '../api/client.js';
@@ -17,6 +18,10 @@ describe('#944 sign-in providers model', () => {
     assert.deepEqual(formFor(live), { kind: 'oidc', clientId: 'c', issuer: 'https://idp', tenant: '', allowedDomains: 'a.com' });
     assert.deepEqual(withoutProvider([live, { id: 'google', clientId: 'g' }], 'oidc'), [{ id: 'google', clientId: 'g' }]);
     assert.equal(redirectUri('https://auth.example.com/', 'google'), 'https://auth.example.com/api/v1/auth/google/callback');
+    assert.deepEqual(
+      requirementsView('google', ['https://auth.example.com', 'https://factory.example.com']).redirectUris,
+      ['https://auth.example.com/api/v1/auth/google/callback', 'https://factory.example.com/api/v1/auth/google/callback'],
+    );
   });
 });
 
@@ -30,8 +35,8 @@ describe('E2-S4 group mappings', () => {
     assert.deepEqual(out, { ok: true, mappings: [{ group: 'g1', role: 'admin' }] });
   });
   it('a 403 becomes the error message to show', async () => {
-    const out = await saveMappings(async () => { throw new Error('403: forbidden'); }, 'oidc', []);
-    assert.deepEqual(out, { ok: false, error: '403: forbidden' });
+    const out = await saveMappings(async () => { throw new ApiError('forbidden', 403, { error: 'forbidden' }); }, 'oidc', []);
+    assert.deepEqual(out, { ok: false, error: "Couldn't save the group mappings. You don't have permission to do this. Ask an admin for access." });
   });
   it('needs a group name', () => assert.equal(withMapping([], ' ', 'viewer').ok, false));
 });

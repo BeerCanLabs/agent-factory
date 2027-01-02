@@ -34,6 +34,14 @@ export function ensureStateBucket(rec) {
   aws(rec, args);
   aws(rec, ['s3api', 'put-bucket-versioning', '--bucket', b, '--versioning-configuration', 'Status=Enabled']);
   aws(rec, ['s3api', 'put-public-access-block', '--bucket', b, '--public-access-block-configuration', 'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true']);
+  aws(rec, ['s3api', 'put-bucket-policy', '--bucket', b, '--policy', JSON.stringify({
+    Version: '2012-10-17',
+    Statement: [{ Sid: 'EncryptedConnectionsOnly', Effect: 'Deny', Principal: '*', Action: 's3:*', Resource: [`arn:aws:s3:::${b}`, `arn:aws:s3:::${b}/*`], Condition: { Bool: { 'aws:SecureTransport': 'false' } } }],
+  })]);
+  // Old state versions undo a bad apply: 90 days, and the newest 20 always.
+  aws(rec, ['s3api', 'put-bucket-lifecycle-configuration', '--bucket', b, '--lifecycle-configuration', JSON.stringify({
+    Rules: [{ ID: 'old-state-versions', Status: 'Enabled', Filter: {}, NoncurrentVersionExpiration: { NoncurrentDays: 90, NewerNoncurrentVersions: 20 } }],
+  })]);
   return b;
 }
 
@@ -61,6 +69,7 @@ export function imagesFromRunning(rec, cluster = `factory-${rec.environment || '
   out.console_image = img('console');
   out.garrison_image = img('garrison');
   if (env.FACTORY_RUNTIME_IMAGE) out.shared_runtime_image = env.FACTORY_RUNTIME_IMAGE; // RT1: by commit tag
+  if (env.FACTORY_WORKSPACE_IMAGE) out.workspace_image = digest(env.FACTORY_WORKSPACE_IMAGE); // RT10
   if (env.FACTORY_RUNTIME_COMMIT) out.shared_runtime_commit = env.FACTORY_RUNTIME_COMMIT;
   if (env.FACTORY_RUNTIME_REPO) out.shared_runtime_repo = env.FACTORY_RUNTIME_REPO;
   // Landing-zone agents (var.agents): task families <cluster>-agent-<id>.

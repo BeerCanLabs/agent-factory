@@ -42,6 +42,10 @@ run "defaults" {
     error_message = "default az_count must be 2 with two AZs"
   }
   assert {
+    condition     = var.island_vpc_cidr == null
+    error_message = "default island_vpc_cidr stays null so a fresh install is not existing-VPC mode"
+  }
+  assert {
     condition     = length(aws_route_table.service_private) == 1
     error_message = "defaults must plan exactly one service route table"
   }

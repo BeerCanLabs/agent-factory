@@ -13,31 +13,29 @@
  * | op               | Caller privilege                                      | Success                         |
  * |------------------|-------------------------------------------------------|---------------------------------|
  * | search_catalog   | `skills.read`                                         | 200 `{ ok, skills }`            |
- * | validate_package | `skills.register`                                     | 200 `{ ok, valid, tools }`      |
- * | register_package | `skills.register` (and `skills.version.add` to extend)| 201 `{ ok, admitted, skill }`   |
+ * | validate_package | `skills.register`                                     | 200 `{ ok, valid, dryRun }`     |
+ * | register_package | `skills.register` (and `skills.version.add` to extend)| 201 `{ ok, admitted: false, skill }` |
  * | attach_skill     | `skills.adopt.request` on the target agent            | 200 `{ ok, configVersion }`     |
  * | list_systems     | `systems.read`                                        | 200 `{ ok, systems }`           |
  * | propose_system   | `systems.propose`                                     | 201 `{ ok, bound: false, ... }` |
  * | discover_external| `systems.read` (and `systems.propose` to queue a miss)| 200 `{ ok, snippet }`           |
  *
- * `validate_package` never writes the registry or the package store. A failure is
+ * SK1 (GAP-464, TSK-641): both package operations read the package and never run it here. `validate_package` starts its dry
+ * run in the isolated test stage and answers at once; validating the same package again reads the result. `dryRun:
+ * { ran, state, message }` says which on every accepted package. `validate_package` never writes the registry or the package store. A failure is
  * `{ ok: false, error, diagnostics: [{ rule, message, path?, line?, stderr? }] }`.
- * `register_package` admits a package that passed those checks via `admitSkillVersion` (own-use: the caller owns it;
- * it is not published). `propose_system` stores `status: "proposed"` and does not approve an egress route.
+ * `register_package` registers the version for the caller, `pending`, and starts the factory's isolated skill checker
+ * (`startSkillChecks`). It can be approved only once those checks have passed, and `attach_skill` takes approved versions only. `propose_system` stores `status: "proposed"` and does not approve an egress route.
  * `discover_external` asks gatekeeper-egress for one GET on an admin-approved `docs` system (E1–E6). A host that is
  * not allowlisted is denied there and queued with `propose_system` semantics (`bound: false`). The snippet is
  * size-capped and framed as untrusted data (GAP-335, TSK-424, #704).
  */
+import { approveSkillActions } from './action-grants.js';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { authorize, type AuthorizeResource, type Privilege } from '@beercanlabs/factory-bouncer';
 import type { Principal } from '@beercanlabs/factory-auth';
 import {
-  extractSkillPackage,
   packSkillFiles,
   skillDesignIssues,
   validateSkillPackage,
@@ -49,6 +47,7 @@ import {
   canAdopt,
   skillVisibleTo,
   summarizeSkill,
+  type SkillCheckOutcome,
   type SkillVersionRecord,
 } from '@beercanlabs/factory-registrar';
 import { resolveHumanCaller } from './agent-builder.js';
@@ -56,11 +55,10 @@ import { delegatedOpsOf } from './agent-creation.js';
 import { confirmationGate } from './delegated-actions.js';
 import { agentKindOf, checkOwnsAnyAgent, effectiveGrantsForActor, json, readJson, type FactoryState } from './app.js';
 import { configOf, ledgerVersion, ownersOf } from './config-store.js';
-import { admitSkillVersion, skillPackageStore, skillRegistry } from './skills.js';
+import { packageTester, skillPackageStore, skillRegistry, startSkillChecks } from './skills.js';
 import { systemsStore } from './systems.js';
 
 const MAX_PACKAGE_BYTES = 5 * 1024 * 1024;
-const SMOKE_TIMEOUT_MS = 20_000;
 
 export type SkillDiagnostic = {
   rule: string;
@@ -70,7 +68,6 @@ export type SkillDiagnostic = {
   stderr?: string;
 };
 
-type ToolSpec = { name: string; description?: string };
 
 const STATIC_RULES: Array<{ rule: string; re: RegExp }> = [
   { rule: 'SK1.subprocess', re: /\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec[vlpe]*|spawn[vlpe]*)\s*\(/ },
@@ -78,7 +75,26 @@ const STATIC_RULES: Array<{ rule: string; re: RegExp }> = [
   { rule: 'SK1.provider-sdk', re: /\b(?:boto3|botocore|anthropic|openai|vertexai|google\.cloud|google\.genai|google\.generativeai)\b/ },
 ];
 
-const HOST_URL = /\b(?:https?|wss?):\/\/([^/\s"'<>]+)/gi;
+const HOST_URL = /\b((?:https?|wss?|ftp):\/\/([^/\s"'<>]+)[^\s"'<>]*)/gi;
+
+/**
+ * GAP-430, TSK-525: namespace identifiers that are names, never fetched (the JSON Schema meta-schema, W3C XML
+ * namespaces). The whole URI must match, and it must sit where a namespace id goes (after `xmlns=` or `xmlns:x=`, or
+ * as a `"$schema"` value), so a call that fetches one of these URIs, or any other path on these hosts, is still a
+ * hard-coded host.
+ */
+const NAMESPACE_BEFORE = /(?:\bxmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\s*=\s*|["']\$schema["']\s*:\s*)["']$/;
+
+/** Whether the URI that starts at `at` in `line` is a namespace identifier in an identifier position. */
+export function isNamespaceAt(line: string, at: number, uri: string): boolean {
+  return NAMESPACE_BEFORE.test(line.slice(Math.max(0, at - 80), at)) && isNamespaceUri(uri);
+}
+const NAMESPACE_URI =
+  /^https?:\/\/(?:json-schema\.org\/(?:draft-0[0-9]\/|draft\/[0-9]{4}-[0-9]{2}\/)?schema#?|www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|XML\/1998\/namespace|2000\/xmlns\/?|1998\/Math\/MathML))$/i;
+
+export function isNamespaceUri(uri: string): boolean {
+  return NAMESPACE_URI.test(uri.replace(/[.,;)\]}]+$/, ''));
+}
 
 function allow(state: FactoryState, principal: Principal, privilege: Privilege, resource: AuthorizeResource = {}): boolean {
   const actor = principal.onBehalfOf ?? principal.actor;
@@ -173,8 +189,8 @@ function staticDiagnostics(files: Array<{ path: string; content: Buffer }>): Ski
       }
       HOST_URL.lastIndex = 0;
       for (const match of line.matchAll(HOST_URL)) {
-        if (externalHost(match[1])) {
-          out.push(diagnostic('SK1.network', `${file.path}:${index + 1} hard-codes ${match[1]}`, {
+        if (externalHost(match[2]) && !isNamespaceAt(line, match.index ?? 0, match[1])) {
+          out.push(diagnostic('SK1.network', `${file.path}:${index + 1} hard-codes ${match[2]}`, {
             path: file.path,
             line: index + 1,
             stderr: line.trim(),
@@ -236,121 +252,81 @@ function vendorDiagnostics(files: Array<{ path: string; content: Buffer }>): Ski
   return out;
 }
 
-const HARNESS = String.raw`
-import importlib.util, json, os, sys, traceback
-payload = json.load(sys.stdin)
-root = os.path.realpath(payload["root"])
-sys.path.insert(0, root)
-vendor = os.path.join(root, "vendor")
-if os.path.isdir(vendor):
-    sys.path.insert(0, vendor)
-entry = payload["entry"]
-rel = entry if entry.endswith(".py") else entry.replace(".", "/") + ".py"
-path = os.path.join(root, rel)
-if not os.path.isfile(path):
-    alt = os.path.join(root, entry.replace(".", "/"), "__init__.py")
-    if os.path.isfile(alt):
-        path = alt
-real = os.path.realpath(path)
-if not (real == root or real.startswith(root + os.sep)):
-    json.dump({"ok": False, "rule": "SK1.tools", "message": "entry leaves the skill folder", "stderr": real}, sys.stdout)
-    sys.exit(0)
-spec = importlib.util.spec_from_file_location("skill_entry", real)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-tools = mod.tools() if hasattr(mod, "tools") else None
-if not isinstance(tools, list) or any(not isinstance(t, dict) for t in tools):
-    json.dump({"ok": False, "rule": "SK1.tools", "message": "tools() must return list[dict]", "stderr": repr(type(tools).__name__)}, sys.stdout)
-    sys.exit(0)
-action = payload["action"]
-wanted = {action, action.replace("-", "_"), action.replace("_", "-")}
-tool = next((t for t in tools if t.get("name") in wanted), None)
-if tool is None or not callable(tool.get("handler")):
-    json.dump({"ok": False, "rule": "SK1.smoke", "message": "smoke action %r is not a tool" % action, "stderr": "tools: " + ", ".join(str(t.get("name")) for t in tools)}, sys.stdout)
-    sys.exit(0)
-try:
-    out = tool["handler"](payload.get("input") or {}, {"dryRun": True, "smoke": True, "caller": {}})
-except Exception:
-    json.dump({"ok": False, "rule": "SK1.smoke", "message": "dry-run smoke raised", "stderr": traceback.format_exc()}, sys.stdout)
-    sys.exit(0)
-if not isinstance(out, str) or out.startswith("error:"):
-    json.dump({"ok": False, "rule": "SK1.smoke", "message": "dry-run smoke did not pass", "stderr": "" if out is None else str(out)}, sys.stdout)
-    sys.exit(0)
-json.dump({"ok": True, "tools": [{"name": t.get("name"), "description": t.get("description")} for t in tools], "output": out}, sys.stdout)
-`;
-
-function runSmoke(root: string, manifest: SkillManifest): Promise<{ ok: true; tools: ToolSpec[]; output: string } | { ok: false; diagnostic: SkillDiagnostic }> {
-  return new Promise((resolve) => {
-    const child = spawn('python3', ['-c', HARNESS], {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH ?? '',
-        PYTHONPATH: [join(root, 'vendor'), root].join(delimiter),
-        PYTHONDONTWRITEBYTECODE: '1',
-        PYTHONNOUSERSITE: '1',
-        LANG: 'C.UTF-8',
-      },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    const timer = setTimeout(() => child.kill('SIGKILL'), SMOKE_TIMEOUT_MS);
-    child.stdout.on('data', (chunk) => stdout.push(chunk));
-    child.stderr.on('data', (chunk) => stderr.push(chunk));
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({
-        ok: false,
-        diagnostic: diagnostic('SK1.smoke', 'dry-run smoke harness could not start', { path: manifest.entry, stderr: err.message }),
-      });
-    });
-    child.on('close', () => {
-      clearTimeout(timer);
-      const errText = Buffer.concat(stderr).toString('utf8');
-      const text = Buffer.concat(stdout).toString('utf8').trim();
-      let parsed: Record<string, unknown> | undefined;
-      try {
-        parsed = text ? JSON.parse(text) as Record<string, unknown> : undefined;
-      } catch {
-        parsed = undefined;
-      }
-      if (!parsed || parsed.ok !== true) {
-        resolve({
-          ok: false,
-          diagnostic: diagnostic(
-            typeof parsed?.rule === 'string' ? parsed.rule : 'SK1.smoke',
-            typeof parsed?.message === 'string' ? parsed.message : 'dry-run smoke harness failed',
-            {
-              path: manifest.entry,
-              stderr: (typeof parsed?.stderr === 'string' && parsed.stderr) || errText || text || 'no harness output',
-            },
-          ),
-        });
-        return;
-      }
-      const tools = Array.isArray(parsed.tools)
-        ? parsed.tools.flatMap((t) => {
-            if (!t || typeof t !== 'object') return [];
-            const row = t as Record<string, unknown>;
-            return typeof row.name === 'string' ? [{ name: row.name, ...(typeof row.description === 'string' ? { description: row.description } : {}) }] : [];
-          })
-        : [];
-      resolve({ ok: true, tools, output: typeof parsed.output === 'string' ? parsed.output : '' });
-    });
-    child.stdin.end(JSON.stringify({
-      root,
-      entry: manifest.entry,
-      action: manifest.smoke?.action ?? '',
-      input: manifest.smoke?.input ?? {},
-    }));
-  });
-}
-
 export type PackageValidation =
-  | { ok: true; manifest: SkillManifest; sha256: string; tools: ToolSpec[] }
+  | { ok: true; manifest: SkillManifest; sha256: string }
   | { ok: false; diagnostics: SkillDiagnostic[] };
 
-/** Validates a spec: 1 package in memory. Writes nothing. */
+/** What a caller is told about the dry run, so an accepted package is never taken for one that ran. */
+type DryRunReport = { ran: boolean; state: 'not_available' | 'running' | 'busy' | 'passed'; message: string };
+
+const NOT_AVAILABLE: DryRunReport = {
+  ran: false,
+  state: 'not_available',
+  message: 'Static checks only: the package was not run here, so its dry run and tests have not been checked. The factory\'s isolated skill checker runs them after registration.',
+};
+const RUNNING: DryRunReport = {
+  ran: false,
+  state: 'running',
+  message: 'Static checks passed. The tests and dry run are running in the factory\'s isolated test stage and take a few minutes. Validate the same package again to read the result. Do not say it passed until then.',
+};
+const BUSY: DryRunReport = { ran: false, state: 'busy', message: 'Static checks passed. Other dry runs of yours are still running, so this one has not started. Validate the same package again when they have finished.' };
+const PASSED: DryRunReport = { ran: true, state: 'passed', message: 'The tests and dry run passed in the factory\'s isolated test stage. Registration checks the package again.' };
+
+type DryRun = { actor: string; outcome?: SkillCheckOutcome };
+const MAX_DRY_RUNS_PER_CALLER = 2;
+const MAX_DRY_RUNS_KEPT = 200;
+/** Dry runs by package hash. In memory: after a restart, validating again starts one again. */
+const dryRuns = new WeakMap<FactoryState, Map<string, DryRun>>();
+
+/**
+ * SK1, §6.8 L3: the dry run of a package that passed the static checks. It runs in the test stage, never here. The first
+ * call starts it and later calls with the same package read it, so no request waits for a build.
+ */
+async function dryRunOf(state: FactoryState, actor: string, sha256: string, buffer: Buffer, manifest: SkillManifest): Promise<DryRunReport | { failures: string[] }> {
+  const tester = await packageTester(state);
+  if (!tester) return NOT_AVAILABLE;
+  const runs = dryRuns.get(state) ?? new Map<string, DryRun>();
+  dryRuns.set(state, runs);
+  const known = runs.get(sha256);
+  if (known) {
+    if (!known.outcome) return RUNNING;
+    if (known.outcome.passed) return PASSED;
+    // A run that could not finish says nothing about the package: the next call tries again.
+    if (known.outcome.failures.every((f) => f.startsWith('checks:'))) {
+      runs.delete(sha256);
+      return { ran: false, state: 'not_available', message: `Static checks passed, but the dry run could not be run (${known.outcome.failures[0]}). Validate the same package again to retry.` };
+    }
+    return { failures: known.outcome.failures };
+  }
+  if ([...runs.values()].filter((r) => !r.outcome && r.actor === actor).length >= MAX_DRY_RUNS_PER_CALLER) return BUSY;
+  const run: DryRun = { actor };
+  runs.set(sha256, run);
+  for (const [key, old] of runs) {
+    if (runs.size <= MAX_DRY_RUNS_KEPT) break;
+    if (old.outcome) runs.delete(key);
+  }
+  void tester
+    .start({ buffer, manifest })
+    .then((id) => tester.result(id, manifest))
+    .catch((err): SkillCheckOutcome => ({ passed: false, failures: [`checks: the dry run could not be run (${err instanceof Error ? err.message : String(err)})`] }))
+    .then((outcome) => { run.outcome = outcome; });
+  return RUNNING;
+}
+
+/** A dry-run failure as a diagnostic, in the form every other refusal has. */
+function dryRunDiagnostic(failure: string): SkillDiagnostic {
+  const kind = failure.split(':', 1)[0];
+  const rule = kind === 'dry run' ? 'SK1.smoke' : kind === 'tests' ? 'SK1.tests' : `SK1.${kind.replace(/\W+/g, '-')}`;
+  return diagnostic(rule, failure, { stderr: failure });
+}
+
+/** The files `entry` may name: a path, or a module (`pkg.mod` is `pkg/mod.py` or `pkg/mod/__init__.py`). */
+function entryPresent(entry: string, paths: ReadonlySet<string>): boolean {
+  const module = entry.replace(/\./g, '/');
+  return [entry, `${module}.py`, `${module}/__init__.py`].some((path) => paths.has(path));
+}
+
+/** SK1 (GAP-464): static checks of a spec: 1 package, in memory. Writes nothing and runs nothing. */
 export async function validateSkillBuilderPackage(buffer: Buffer): Promise<PackageValidation> {
   const validated = await validateSkillPackage(buffer);
   if (!validated.ok) return { ok: false, diagnostics: packageIssues(validated.issues) };
@@ -362,25 +338,16 @@ export async function validateSkillBuilderPackage(buffer: Buffer): Promise<Packa
     ...skillDesignIssues(manifest).map((issue) => diagnostic('SK1.manifest', issue.message, { path: issue.path, stderr: `${issue.path}: ${issue.message}` })),
   ];
   if (manifest.smoke?.dryRun !== true) {
-    diagnostics.push(diagnostic('SK1.smoke.dryRun', 'smoke must set dryRun: true and the dry-run harness must pass (SK1)', {
+    diagnostics.push(diagnostic('SK1.smoke.dryRun', 'smoke must set dryRun: true (SK1)', {
       path: 'skill.yaml',
-      stderr: 'smoke.dryRun is not true; harness was not run',
+      stderr: 'smoke.dryRun is not true',
     }));
   }
-  if (diagnostics.length) return { ok: false, diagnostics };
-  const dir = await mkdtemp(join(tmpdir(), 'skill-builder-'));
-  try {
-    const extracted = await extractSkillPackage(buffer, dir);
-    if (!extracted.ok) return { ok: false, diagnostics: packageIssues(extracted.issues) };
-    const smoke = await runSmoke(dir, manifest);
-    if (!smoke.ok) return { ok: false, diagnostics: [smoke.diagnostic] };
-    if (!smoke.tools.length) {
-      return { ok: false, diagnostics: [diagnostic('SK1.tools', 'tools() must return list[dict]', { path: manifest.entry, stderr: 'tools() returned an empty list' })] };
-    }
-    return { ok: true, manifest, sha256: validated.sha256, tools: smoke.tools };
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+  if (!entryPresent(manifest.entry, new Set(files.map((f) => f.path)))) {
+    diagnostics.push(diagnostic('SK1.tools', `entry ${manifest.entry} is not a file or module in the package`, { path: 'skill.yaml', stderr: manifest.entry }));
   }
+  if (diagnostics.length) return { ok: false, diagnostics };
+  return { ok: true, manifest, sha256: validated.sha256 };
 }
 
 function matchesQuery(text: string, caps: string[], body: Record<string, unknown>): boolean {
@@ -582,7 +549,12 @@ export async function handleSkillBuilder(
     // #962: a delegated registration needs the person's confirmation first; an invalid package is refused before asking.
     if (op === 'register_package' && !confirmationGate(state, run, 'skills.build', 'register_package', body, caller, res)) return;
     if (op === 'validate_package') {
-      json(res, 200, { ok: true, valid: true, id: checked.manifest.id, version: checked.manifest.version, sha256: checked.sha256, tools: checked.tools });
+      const dryRun = await dryRunOf(state, caller.actor, checked.sha256, decoded.buffer, checked.manifest);
+      if ('failures' in dryRun) {
+        json(res, 422, { ok: false, error: 'package_invalid', message: 'the skill package was not admitted', diagnostics: dryRun.failures.map(dryRunDiagnostic) });
+        return;
+      }
+      json(res, 200, { ok: true, valid: true, id: checked.manifest.id, version: checked.manifest.version, sha256: checked.sha256, dryRun });
       return;
     }
     const registry = skillRegistry(state);
@@ -612,7 +584,7 @@ export async function handleSkillBuilder(
       path: '.',
       manifest,
       status: 'pending',
-      tests: 'passed',
+      tests: 'pending-build',
       registeredBy: caller.actor,
       registeredAt: now,
       owner,
@@ -631,22 +603,23 @@ export async function handleSkillBuilder(
       commit: checked.sha256,
       payloadSha256: payloadHash({ id: manifest.id, version: manifest.version, packageHash: checked.sha256 }),
     });
-    const admitted = await admitSkillVersion(state, rec, caller);
-    if (!admitted.ok) {
-      json(res, 422, { ok: false, error: admitted.error, message: `own-use admission refused: ${admitted.error}` });
-      return;
-    }
+    const started = await startSkillChecks(state, rec.id, rec.version, caller.actor);
+    const current = started.record ?? rec;
     json(res, 201, {
       ok: true,
-      admitted: true,
+      admitted: false,
       skill: {
-        id: admitted.record.id,
-        version: admitted.record.version,
-        status: admitted.record.status,
-        tests: admitted.record.tests,
-        packageHash: admitted.record.packageHash,
-        owner: admitted.record.owner,
+        id: current.id,
+        version: current.version,
+        status: current.status,
+        tests: current.tests,
+        packageHash: current.packageHash,
+        owner: current.owner,
       },
+      dryRun: NOT_AVAILABLE,
+      message: started.error
+        ? `Registered, but its checks have not started: ${started.message ?? started.error}. It cannot be approved or attached until they pass.`
+        : 'Registered. The factory is checking it; it can be attached once those checks pass and it is approved.',
     });
     return;
   }
@@ -707,6 +680,7 @@ export async function handleSkillBuilder(
       },
     );
     if (written.created) ledgerVersion(state, written.record, caller.actor);
+    approveSkillActions(state, agentId, skillId, caller);
     json(res, 200, { ok: true, agentId, skillId, version, configVersion: written.record.version });
     return;
   }

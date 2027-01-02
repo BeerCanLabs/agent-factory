@@ -149,12 +149,11 @@ describe('AS-signed run tokens on the control plane (#601)', { concurrency: fals
     }
   });
 
-  it('still accepts an HS256 token from before the switch', async () => {
+  it('A2: refuses an HS256 token from before the switch, so that run ends', async () => {
     const run = live('donna');
     const legacy = await new RunTokens(KEY).mint({ runId: run.runId, agentId: 'donna' });
-    assert.equal((await call(port, `/api/v1/runs/${run.runId}/input`, 'GET', legacy)).status, 200);
-    const mcp = await call(port, '/mcp/run', 'POST', legacy, { jsonrpc: '2.0', id: 5, method: 'tools/list' });
-    assert.equal(mcp.status, 200, JSON.stringify(mcp.body));
+    assert.equal((await call(port, `/api/v1/runs/${run.runId}/input`, 'GET', legacy)).status, 401);
+    assert.equal((await call(port, '/mcp/run', 'POST', legacy, { jsonrpc: '2.0', id: 5, method: 'tools/list' })).status, 401);
   });
 });
 

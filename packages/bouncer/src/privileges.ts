@@ -48,6 +48,8 @@ export const PRIVILEGES = [
   'egress.routes.read',
   'egress.models.read',
   'egress.connections.token',
+  // §6.20 AS6: the factory's word for which agent is calling an add-on.
+  'egress.addons.assertion',
   // TSK-327 (M5(7a)): subscription plan-limit windows, held in the control plane for the egress
   'egress.subscription-windows.read',
   'egress.subscription-windows.write',
@@ -136,6 +138,9 @@ export const PRIVILEGES = [
   'subscriptions.own',
   // TSK-346 (GAP-260): the fleet's one go/stop state (running, deploy-freeze, ..., paused), set only by an admin.
   'fleet.state.set',
+  // TSK-514 (§6.20 AS2): add-on services, installed, upgraded and removed only by an admin.
+  'addons.read',
+  'addons.manage',
 ] as const;
 
 export type Privilege = (typeof PRIVILEGES)[number];
@@ -247,6 +252,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'egress.routes.read',
     'egress.models.read',
     'egress.connections.token',
+    'egress.addons.assertion',
     'egress.models.failover',
     'egress.subscription-windows.read',
     'egress.subscription-windows.write',
@@ -298,7 +304,6 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'egress.approvals.request',
     'egress.holds.create',
     'egress.approvals.consume',
-    'egress.keymaster.checkout',
     'egress.progress.report',
     'egress.routes.read',
     'egress.models.read',
@@ -367,6 +372,8 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'subscriptions.own',
     'identity.self',
     'fleet.state.set',
+    'addons.read',
+    'addons.manage',
   ],
 };
 

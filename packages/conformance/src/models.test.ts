@@ -12,6 +12,7 @@ import {
   type ModelPolicy,
   type ModelCatalog,
 } from '@beercanlabs/factory-executive';
+import { files, read } from './support.js';
 import {
   applyModelsRemoval,
   validatePolicy,
@@ -102,6 +103,17 @@ describe('M1: OpenAI-compatible factory model API', () => {
 });
 
 describe('M2: Model policy, failback selection, and retirement transitions', () => {
+  it('M2 no package falls back to a model named in code', () => {
+    // `a ?? 'name'`, `a || 'name'` and `a ? b : 'name'`.
+    const named = /(?:\?\?|\|\||\?\s[^:]*:)\s*['"`](?:claude|gemini|gpt|grok|llama|mistral|nova)-/;
+    assert.match("state.defaultModel ?? 'gemini-2.0-flash'", named, 'the pattern finds what it is for');
+    assert.match("typeof m === 'string' ? m : 'gemini-2.0-flash'", named, 'the pattern finds what it is for');
+    const sources = files('packages', (f) => /^packages\/[^/]+\/src\/.*\.(ts|tsx|js|mjs)$/.test(f) && !/\.test\./.test(f));
+    assert.ok(sources.includes('packages/control-plane/src/agent-creation.ts'));
+    const found = sources.flatMap((f) => read(f).split('\n').flatMap((line, i) => (named.test(line) ? [`${f}:${i + 1}`] : [])));
+    assert.deepEqual(found, [], 'with no default set, refuse with no_default_model');
+  });
+
   it('M2 two-tier authority: agents never choose models; selectModel serves currentModel (or primaryModel/defaultModel)', () => {
     const policy: ModelPolicy = {
       allowedModels: ['model-primary', 'model-secondary'],
@@ -326,6 +338,30 @@ describe('M2: Model policy, failback selection, and retirement transitions', () 
     assert.equal(p4.currentModel, 'm1');
     assert.equal(p4.primaryModel, 'm1');
     assert.equal(p4.secondaryModel, undefined);
+  });
+
+  it('M2 the owner may choose an approved model for scheduled, background and helper work; where none is chosen the current model serves it', () => {
+    const p: ModelPolicy = { defaultModel: 'd', training: false, allowedModels: ['a', 'b', 'c'], currentModel: 'a', primaryModel: 'a', secondaryModel: 'c', modelsByWork: { schedule: 'b' } };
+    const served = (over: Partial<ModelPolicy>) => { const s = selectModel({ ...p, ...over }, 'c'); return s.ok ? s.model : s.code; };
+    assert.equal(served({ work: 'schedule' }), 'b');
+    for (const work of ['background', 'helper', 'conversation', 'event', undefined]) assert.equal(served({ work }), 'a');
+    // Only the three kinds have a choice, whatever the stored object holds.
+    assert.equal(served({ work: 'conversation', modelsByWork: { conversation: 'b' } as never }), 'a');
+    assert.equal(served({ work: 'schedule', pinnedModel: 'c' }), 'c', "a run's own model wins");
+    assert.equal(served({ work: 'schedule', modelsByWork: { schedule: 'z' } }), 'model_not_allowed');
+    assert.equal(served({ work: 'schedule', currentModel: null }), 'model_not_allowed', 'an agent with no model stays unserved');
+    assert.deepEqual(failbackCandidates({ ...p, work: 'schedule' }), ['b', 'a', 'c']);
+    assert.deepEqual(failbackCandidates({ ...p, work: 'conversation' }), ['a', 'c']);
+
+    const policy = { routes: [], models: ['a', 'b'], currentModel: 'a', primaryModel: 'a', modelsByWork: { schedule: 'b', helper: 'a' } };
+    const checked = validatePolicy(policy);
+    assert.ok(checked.ok && checked.policy.modelsByWork?.schedule === 'b');
+    assert.equal(validatePolicy({ ...policy, modelsByWork: { schedule: 'z' } }).ok, false);
+    assert.equal(validatePolicy({ ...policy, modelsByWork: { chat: 'b' } }).ok, false);
+    assert.equal(validatePolicy({ ...policy, modelsByWork: { schedule: '' } }).ok, false);
+    assert.deepEqual(applyModelsRemoval(policy, ['b']).modelsByWork, { helper: 'a' });
+    assert.equal(applyModelsRemoval(policy, ['a', 'b']).modelsByWork, undefined);
+    assert.deepEqual(effectiveAgentModels(policy, 'd').modelsByWork, { schedule: 'b', helper: 'a' });
   });
 
   it('M2 policy validation rejects invalid model slot combinations', () => {

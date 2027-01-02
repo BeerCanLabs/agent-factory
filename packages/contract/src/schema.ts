@@ -1,9 +1,18 @@
 import { z } from 'zod';
+import { skillActionSchema } from './actions.js';
+import { addonDeclarationSchema, addonOfRoute } from './addon.js';
+
+/**
+ * Names the factory keeps for the signing secrets of configured webhook triggers (GAP-555, S1). It checks deliveries with
+ * them and delivers them nowhere, so nothing may declare one.
+ */
+export const WEBHOOK_SIGNING_PREFIX = 'WEBHOOK_SIGNING_';
 
 export const secretName = z
   .string()
   .min(1)
-  .regex(/^[A-Z][A-Z0-9_]*$/, 'secret names must be ENV-style (A-Z, 0-9, _)');
+  .regex(/^[A-Z][A-Z0-9_]*$/, 'secret names must be ENV-style (A-Z, 0-9, _)')
+  .regex(new RegExp(`^(?!${WEBHOOK_SIGNING_PREFIX})`), `names that start with ${WEBHOOK_SIGNING_PREFIX} are the factory's own (S1)`);
 
 export const secretGate = z.enum(['ungated', 'gated']);
 export type SecretGate = z.infer<typeof secretGate>;
@@ -125,6 +134,11 @@ export const artifactSchema = z
 /** A gatekeeper-egress route id: a plain name, never a host, URL or port. */
 export const ROUTE_ID = /^[a-z0-9][a-z0-9_-]*$/;
 
+/** A route a skill may name: a route id, or an add-on's `addon:<name>` (§6.20 AS6). */
+export function isSkillRoute(route: string): boolean {
+  return ROUTE_ID.test(route) || addonOfRoute(route) !== undefined;
+}
+
 export const skillEntry = z
   .object({
     id: z.string().min(1),
@@ -140,7 +154,7 @@ export const skillEntry = z
      * E12: the gatekeeper-egress routes this skill goes through, by id. A role allows or denies a skill, and the egress
      * sees routes, so this is how one becomes the other. A registered skill's routes are `requires.routes` (SK2).
      */
-    routes: z.array(z.string().regex(ROUTE_ID, 'a skill route is a gatekeeper-egress route id (lowercase letters, digits, - and _), never a host')).optional(),
+    routes: z.array(z.string().refine(isSkillRoute, 'a skill route is a gatekeeper-egress route id (lowercase letters, digits, - and _), never a host')).optional(),
   })
   .strict();
 
@@ -315,7 +329,7 @@ export function cartridgeRoleProblems(cartridge: { roles?: unknown; skills?: unk
       const routes = s && typeof s === 'object' ? (s as { routes?: unknown }).routes : undefined;
       if (routes === undefined) return;
       const id = typeof (s as { id?: unknown }).id === 'string' ? (s as { id: string }).id : String(n);
-      if (!Array.isArray(routes) || routes.some((r) => typeof r !== 'string' || !ROUTE_ID.test(r))) {
+      if (!Array.isArray(routes) || routes.some((r) => typeof r !== 'string' || !isSkillRoute(r))) {
         reasons.push(`skills.${id}.routes: a skill route is a gatekeeper-egress route id (lowercase letters, digits, - and _), never a host`);
       }
     });
@@ -365,6 +379,10 @@ export const cartridgeSchema = z
       .object({
         routes: z.array(z.string()).optional(),
         hosts: z.array(z.string()).optional(),
+        /** §6.20 AS6: the add-on actions the agent needs, by add-on name. */
+        addons: addonDeclarationSchema.optional(),
+        /** E11: what the agent's own code does at each system. An action no skill or cartridge declares is refused. */
+        actions: z.array(skillActionSchema).max(500).optional(),
       })
       .strict()
       .optional(),
@@ -392,6 +410,10 @@ export const egressSchema = z
   .object({
     routes: z.array(z.string()).optional(),
     hosts: z.array(z.string()).optional(),
+    /** §6.20 AS6: the add-on actions the agent needs, by add-on name. */
+    addons: addonDeclarationSchema.optional(),
+    /** E11: what the agent's own code does at each system. An action no skill or cartridge declares is refused. */
+    actions: z.array(skillActionSchema).max(500).optional(),
   })
   .strict();
 
@@ -413,9 +435,9 @@ export function deriveEgress(cartridge?: {
   models?: string[];
   approvedModels?: string[];
   model?: string;
-  egress?: { routes?: string[]; hosts?: string[] };
+  egress?: { routes?: string[]; hosts?: string[]; actions?: Array<{ route: string }> };
 }): { routes: string[]; hosts: string[] } {
-  const routes = new Set<string>(cartridge?.egress?.routes ?? []);
+  const routes = new Set<string>([...(cartridge?.egress?.routes ?? []), ...(cartridge?.egress?.actions ?? []).map((a) => a.route)]);
   const hosts = new Set<string>(cartridge?.egress?.hosts ?? []);
 
   // 1. Triggers requiring dedicated egress routes

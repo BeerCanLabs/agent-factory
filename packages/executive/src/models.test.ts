@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ModelUpstreamError, bedrockConverse, formatModelDisplayLabel, fromConverse, parseModelCatalog, toConverse, type CatalogEntry, type ChatRequest } from './models.js';
+import { ModelUpstreamError, anthropicMessages, bedrockConverse, finishOf, formatModelDisplayLabel, fromConverse, openAiCompatible, parseChatRequest, parseModelCatalog, toConverse, vertexGemini, type CatalogEntry, type ChatRequest, type ModelAdapter } from './models.js';
 import { signV4 } from './sigv4.js';
 
 describe('model catalog and translation', () => {
@@ -116,13 +116,166 @@ describe('Converse response mapping', () => {
     assert.equal(reason('content_filtered'), 'content_filter');
     assert.equal(reason('something_new'), 'stop');
     assert.equal(reason(undefined), 'stop');
+    assert.equal(reason('refusal'), 'content_filter');
+  });
+
+  it('GAP-576 names how an answer ended where the factory has no word for it, and never passes text on', () => {
+    const empty = { content: '', toolCalls: [] };
+    const names = { STOP: 'stop', SAFETY: 'content_filter' };
+    assert.deepEqual(finishOf('STOP', names, empty), { finishReason: 'stop' });
+    assert.deepEqual(finishOf('SAFETY', names, empty), { finishReason: 'content_filter', stopReason: 'safety' });
+    assert.deepEqual(finishOf('MALFORMED_FUNCTION_CALL', names, empty), { finishReason: 'stop', stopReason: 'malformed_function_call' });
+    assert.deepEqual(finishOf('function_call_filter: MALFORMED_FUNCTION_CALL', names, empty).stopReason, 'function_call_filter_malformed_function_call');
+    assert.deepEqual(finishOf('see "the" <text>', names, empty).stopReason, 'unreadable');
+    assert.deepEqual(finishOf('constructor', names, empty).stopReason, 'constructor');
+    assert.deepEqual(finishOf(undefined, names, empty), { finishReason: 'stop', stopReason: 'missing' });
+    assert.deepEqual(finishOf(undefined, names, { content: 'hi', toolCalls: [] }), { finishReason: 'stop' });
+    assert.deepEqual(finishOf('OTHER', names, { content: '', toolCalls: [{}] }), { finishReason: 'tool_calls' });
+  });
+
+  it('GAP-576 an answer that is no answer is told from a plain stop at every provider', async () => {
+    const give = (body: unknown) => (async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: 200 })) as unknown as typeof fetch;
+    const ask = (adapter: ModelAdapter) => adapter.complete({ provider: 'p', id: 'm', region: 'r' }, { messages: [{ role: 'user', content: 'x' }] });
+    const gemini = (b: unknown) => ask(vertexGemini({ project: 'p', accessToken: async () => 't', fetch: give(b) }));
+    const openai = (b: unknown) => ask(openAiCompatible({ apiKey: async () => 'k', fetch: give(b) }));
+    const anthropic = (b: unknown) => ask(anthropicMessages({ apiKey: async () => 'k', fetch: give(b) }));
+    for (const call of [gemini, openai, anthropic]) for (const b of ['<html>', {}]) assert.equal((await call(b)).stopReason, 'missing');
+    const blocked = await gemini({ promptFeedback: { blockReason: 'SAFETY' } });
+    assert.deepEqual([blocked.finishReason, blocked.stopReason], ['content_filter', 'prompt_blocked']);
+    const odd = await openai({ choices: [{ message: { content: '' }, finish_reason: 'error' }] });
+    assert.deepEqual([odd.finishReason, odd.stopReason], ['error', 'error']);
+    assert.equal((await openai({ choices: [{ message: { content: '' }, finish_reason: 'stop' }] })).stopReason, undefined);
+    assert.equal((await anthropic({ content: [], stop_reason: 'end_turn' })).stopReason, undefined);
+    for (const word of ['end_turn', 'eos', 'EOS_TOKEN']) {
+      const r = await openai({ choices: [{ message: { content: '' }, finish_reason: word }] });
+      assert.deepEqual([r.finishReason, r.stopReason], ['stop', undefined]);
+    }
+    assert.equal((await openai({ choices: [{ message: { content: '' }, finish_reason: 'content_filter: PROHIBITED_CONTENT' }] })).finishReason, 'content_filter');
   });
 
   it('reports no usage unless both counts are numbers, and survives a malformed body', () => {
     assert.equal(fromConverse({ output: { message: { content: [{ text: 'a' }] } } }).usage, null);
     assert.equal(fromConverse({ usage: { inputTokens: '1', outputTokens: 2 } }).usage, null);
-    assert.deepEqual(fromConverse(undefined), { content: '', finishReason: 'stop', usage: null });
-    assert.deepEqual(fromConverse('nope'), { content: '', finishReason: 'stop', usage: null });
+    assert.deepEqual(fromConverse(undefined), { content: '', finishReason: 'stop', stopReason: 'missing', usage: null });
+    assert.deepEqual(fromConverse('nope'), { content: '', finishReason: 'stop', stopReason: 'missing', usage: null });
+  });
+
+  it('normalizes toolUse.input to a JSON object string for every Bedrock shape (#1403)', () => {
+    const argsOf = (input: unknown) =>
+      fromConverse({
+        output: { message: { content: [{ toolUse: { toolUseId: 'call_1', name: 'read_document', input } }] } },
+        stopReason: 'tool_use',
+      }).toolCalls?.[0].function.arguments;
+    assert.equal(argsOf({}), '{}');
+    assert.equal(argsOf({ a: 1 }), '{"a":1}');
+    assert.equal(argsOf('{}'), '{}');
+    assert.equal(argsOf('{"a":1}'), '{"a":1}');
+    assert.equal(argsOf(''), '{}');
+    assert.equal(argsOf('null'), '{}');
+    assert.equal(argsOf(null), '{}');
+    assert.equal(argsOf(undefined), '{}');
+    assert.equal(argsOf('""'), '{}');
+    assert.equal(argsOf('"{\\"a\\":1}"'), '{"a":1}');
+    assert.equal(argsOf([1, 2]), '{}');
+    assert.equal(argsOf(3), '{}');
+    assert.equal(argsOf(true), '{}');
+    assert.equal(argsOf('{"a":'), '{}');
+    assert.equal(argsOf('not-json'), '{}');
+  });
+});
+
+describe('Bedrock Converse toolUse.input is always a JSON object (#1403)', () => {
+  const TOOLS = [{ type: 'function', function: { name: 'read_document', description: 'Returns the document to summarize.', parameters: { type: 'object', properties: {} } } }];
+
+  function converseInput(args: unknown) {
+    const parsed = parseChatRequest({
+      messages: [
+        { role: 'system', content: 'You summarize documents.' },
+        { role: 'user', content: 'Summarize the document.' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_document', arguments: args } }] },
+        { role: 'tool', tool_call_id: 'call_1', content: 'doc' },
+      ],
+      tools: TOOLS,
+    });
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    const body = toConverse((parsed as { ok: true; req: ChatRequest }).req, 'openai.gpt-oss-20b-1:0');
+    const block = body.messages[1].content[0] as { toolUse?: { input?: unknown } };
+    return { body, input: block.toolUse?.input };
+  }
+
+  function assertPlainObject(input: unknown, expected: Record<string, unknown>) {
+    assert.equal(input !== null && typeof input === 'object' && !Array.isArray(input), true, JSON.stringify(input));
+    assert.deepEqual(input, expected);
+    const wire = JSON.parse(JSON.stringify({ input })) as { input: unknown };
+    assert.equal(wire.input !== null && typeof wire.input === 'object' && !Array.isArray(wire.input), true);
+  }
+
+  it('maps every echoed argument shape to a plain object on the follow-up Converse request', () => {
+    const cases: Array<[unknown, Record<string, unknown>]> = [
+      ['', {}],
+      ['null', {}],
+      [undefined, {}],
+      [null, {}],
+      ['{}', {}],
+      ['{"a":1}', { a: 1 }],
+      ['"{\\"a\\":1}"', { a: 1 }],
+      [{ a: 1 }, { a: 1 }],
+      [[1, 2], {}],
+      [3, {}],
+      ['[]', {}],
+      ['{"a":', {}],
+      ['not-json', {}],
+      ['""', {}],
+    ];
+    for (const [args, expected] of cases) {
+      const { input } = converseInput(args);
+      assertPlainObject(input, expected);
+    }
+  });
+
+  it('round-trips llm-summarizer turn 2 through bedrock-converse with a plain toolUse.input', async () => {
+    const sent: unknown[] = [];
+    const adapter = bedrockConverse({
+      credentials: async () => ({ accessKeyId: 'AKID', secretAccessKey: 'secret' }),
+      endpoint: (region) => `https://bedrock.test/${region}/`,
+      fetch: (async (_url: URL, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        if (sent.length === 1) {
+          return new Response(JSON.stringify({
+            output: { message: { content: [{ toolUse: { toolUseId: 'call_1', name: 'read_document', input: '' } }] } },
+            stopReason: 'tool_use',
+            usage: { inputTokens: 8, outputTokens: 4 },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          output: { message: { content: [{ text: 'A short summary.' }] } },
+          stopReason: 'end_turn',
+          usage: { inputTokens: 12, outputTokens: 4 },
+        }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    const entry: CatalogEntry = { provider: 'bedrock-converse', id: 'openai.gpt-oss-20b-1:0', region: 'us-east-1' };
+
+    // Same message shapes as agents/examples/llm-summarizer/worker.mjs.
+    const messages: Array<Record<string, unknown>> = [
+      { role: 'system', content: 'You summarize documents. Always call read_document to get the document; never invent its content.' },
+      { role: 'user', content: 'Summarize the document.' },
+    ];
+    const turn1 = parseChatRequest({ model: 'gpt-oss-20b', max_tokens: 300, messages, tools: TOOLS });
+    assert.equal(turn1.ok, true);
+    const first = await adapter.complete(entry, (turn1 as { ok: true; req: ChatRequest }).req);
+    assert.equal(first.finishReason, 'tool_calls');
+    messages.push({ role: 'assistant', content: first.content || null, tool_calls: first.toolCalls });
+    messages.push({ role: 'tool', tool_call_id: first.toolCalls![0].id, content: 'Reference code ABC.' });
+
+    const turn2 = parseChatRequest({ model: 'gpt-oss-20b', max_tokens: 300, messages, tools: TOOLS });
+    assert.equal(turn2.ok, true, JSON.stringify(turn2));
+    const second = await adapter.complete(entry, (turn2 as { ok: true; req: ChatRequest }).req);
+    assert.equal(second.content, 'A short summary.');
+
+    const followUp = sent[1] as { messages: Array<{ role: string; content: Array<{ toolUse?: { input?: unknown } }> }> };
+    const input = followUp.messages[1].content[0].toolUse?.input;
+    assertPlainObject(input, {});
   });
 });
 
@@ -1481,5 +1634,129 @@ describe('Bedrock service tier (#557)', () => {
 
   it('labels bedrock-converse entries as Bedrock', () => {
     assert.equal(formatModelDisplayLabel({ id: 'deepseek.v3.2', provider: 'bedrock-converse' }), 'deepseek.v3.2 · Bedrock');
+  });
+});
+
+describe('Bedrock guard user input (GAP-419, M1, M3)', () => {
+  const CREDS = { accessKeyId: 'AKIDGUARD', secretAccessKey: 'guard-secret-key' };
+  const OK = { output: { message: { content: [{ text: 'Hi.' }] } }, stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1 } };
+  const REQ: ChatRequest = {
+    messages: [
+      { role: 'system', content: 'You are the builder.' },
+      { role: 'user', content: 'Process incoming operational turn' },
+      { role: 'assistant', content: 'What must it do, and what must it never do?' },
+      { role: 'user', content: 'Show my agents as a table.' },
+    ],
+  };
+  const sent = async (guardUserInput?: boolean) => {
+    const bodies: Record<string, unknown>[] = [];
+    const f = (async (_url: URL, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(OK), { status: 200 });
+    }) as unknown as typeof fetch;
+    await bedrockConverse({ credentials: async () => CREDS, endpoint: (r) => `https://bedrock.test/${r}/`, fetch: f, guardUserInput }).complete({ provider: 'bedrock-converse', id: 'm', region: 'us-east-1' }, REQ);
+    return bodies[0];
+  };
+
+  it('is off by default: every block stays plain text', () => {
+    const body = toConverse(REQ, 'm');
+    assert.equal(JSON.stringify(body).includes('guardContent'), false);
+  });
+
+  it('tags only the person\'s text; the system prompt and the agent\'s answers stay plain', () => {
+    const body = toConverse(REQ, 'm', undefined, { guardUserInput: true });
+    assert.deepEqual(body.system, [{ text: 'You are the builder.' }]);
+    assert.deepEqual(body.messages, [
+      { role: 'user', content: [{ guardContent: { text: { text: 'Process incoming operational turn' } } }] },
+      { role: 'assistant', content: [{ text: 'What must it do, and what must it never do?' }] },
+      { role: 'user', content: [{ guardContent: { text: { text: 'Show my agents as a table.' } } }] },
+    ]);
+  });
+
+  it('leaves tool calls and tool results untagged', () => {
+    const body = toConverse(
+      {
+        messages: [
+          { role: 'user', content: 'What time is it?' },
+          { role: 'assistant', content: '', toolCalls: [{ id: 't1', type: 'function', function: { name: 'clock', arguments: '{}' } }] },
+          { role: 'tool', toolCallId: 't1', content: '12:00 UTC' },
+        ],
+      },
+      'm',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.deepEqual(body.messages[0].content, [{ guardContent: { text: { text: 'What time is it?' } } }]);
+    assert.deepEqual(body.messages[1].content, [{ toolUse: { toolUseId: 't1', name: 'clock', input: {} } }]);
+    assert.deepEqual(body.messages[2].content, [{ toolResult: { toolUseId: 't1', content: [{ text: '12:00 UTC' }] } }]);
+  });
+
+  it('a tool result followed by the person\'s text: only the text is tagged in the merged user turn', () => {
+    const body = toConverse(
+      {
+        messages: [
+          { role: 'user', content: 'What time is it?' },
+          { role: 'assistant', content: '', toolCalls: [{ id: 't1', type: 'function', function: { name: 'clock', arguments: '{}' } }] },
+          { role: 'tool', toolCallId: 't1', content: '12:00 UTC' },
+          { role: 'user', content: 'Also say hi.' },
+        ],
+      },
+      'm',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.deepEqual(body.messages[2], {
+      role: 'user',
+      content: [{ toolResult: { toolUseId: 't1', content: [{ text: '12:00 UTC' }] } }, { guardContent: { text: { text: 'Also say hi.' } } }],
+    });
+  });
+
+  it('a model without vision gets "[image attached]" text, which is tagged', () => {
+    const body = toConverse(
+      { messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] }] },
+      'deepseek.v3.2',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.deepEqual(body.messages[0].content, [{ guardContent: { text: { text: 'look' } } }, { guardContent: { text: { text: '[image attached]' } } }]);
+  });
+
+  it('a request with an image is left untagged, so the guardrail evaluates all of it', () => {
+    const body = toConverse(
+      { messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] }] },
+      'us.anthropic.claude-sonnet-4-5',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.equal(JSON.stringify(body).includes('guardContent'), false);
+  });
+
+  it('the adapter tags user input when asked or when FACTORY_BEDROCK_GUARD_USER_INPUT=true', async () => {
+    assert.equal(JSON.stringify(await sent(true)).includes('guardContent'), true);
+    assert.equal(JSON.stringify(await sent(false)).includes('guardContent'), false);
+    const prev = process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+    process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = 'true';
+    try {
+      assert.equal(JSON.stringify(await sent()).includes('guardContent'), true);
+    } finally {
+      if (prev === undefined) delete process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+      else process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = prev;
+    }
+    assert.equal(JSON.stringify(await sent()).includes('guardContent'), false);
+  });
+
+  it('only the exact env value true turns it on, and an explicit false overrides the env', async () => {
+    const prev = process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+    try {
+      for (const v of ['false', 'TRUE', '1', '']) {
+        process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = v;
+        assert.equal(JSON.stringify(await sent()).includes('guardContent'), false, v);
+      }
+      process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = 'true';
+      assert.equal(JSON.stringify(await sent(false)).includes('guardContent'), false);
+    } finally {
+      if (prev === undefined) delete process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+      else process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = prev;
+    }
   });
 });

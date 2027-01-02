@@ -34,6 +34,25 @@ test('GCP record validates with the same rules as AWS, minus the ACM certificate
   assert.ok(validate({ ...rec(), network: { ...rec().network, egress_mode: 'none' } }).some((e) => /acknowledge_no_egress/.test(e)));
 });
 
+const RUNTIME = { shared_runtime_image: 'ghcr.io/beercanlabs/factory-agent-runtime:abc1234', shared_runtime_digest: `sha256:${'b'.repeat(64)}`, shared_runtime_commit: 'c'.repeat(40), shared_runtime_repo: 'https://github.com/example/factory' };
+
+test('RT1: the shared runtime the release names is deployed from the factory\'s own registry, by its signed digest', async () => {
+  const p = await loadProvider(moduleDir);
+  const cfg = toProviderConfig({ ...rec(), images: { ...rec().images, ...RUNTIME } });
+  assert.deepEqual(p.validate(cfg), []);
+  const vars = p.toTfvars(cfg);
+  assert.equal(vars.shared_runtime_image, `us-east1-docker.pkg.dev/acme-factory-01/factory-prod-platform/factory-agent-runtime@${RUNTIME.shared_runtime_digest}`);
+  assert.deepEqual([vars.shared_runtime_commit, vars.shared_runtime_repo], [RUNTIME.shared_runtime_commit, RUNTIME.shared_runtime_repo]);
+  assert.deepEqual(p.mirrorPlan(cfg).at(-1), { name: 'factory-agent-runtime', source: `ghcr.io/beercanlabs/factory-agent-runtime@${RUNTIME.shared_runtime_digest}`, digest: RUNTIME.shared_runtime_digest });
+  // A release that does not say which runtime it was signed with, or built from, is refused.
+  for (const key of ['shared_runtime_digest', 'shared_runtime_commit']) {
+    const images = { ...rec().images, ...RUNTIME };
+    delete images[key];
+    assert.ok(p.validate(toProviderConfig({ ...rec(), images })).some((e) => e.includes(key)), key);
+  }
+  assert.equal(p.toTfvars(toProviderConfig(rec())).shared_runtime_image, '', 'a record without one still installs');
+});
+
 test('the shared record maps onto the GCP provider with renamed endpoints intact, and the shipped provider accepts it', async () => {
   const cfg = toProviderConfig(rec());
   assert.deepEqual(cfg.hostnames, { auth: 'login.acme.test', api: 'factoryapi.acme.test', console: 'garrison.acme.test', extra: [] });
@@ -101,6 +120,19 @@ test('install --answers for GCP saves the record 0600 with renamed endpoints bef
   } finally { process.env.PATH = savedPath; }
 });
 
+test('a fresh GCP plan-only record with no release images gets past provider validation', async () => {
+  const fresh = rec();
+  delete fresh.images;
+  const p = await loadProvider(moduleDir);
+  assert.ok(p.validate(toProviderConfig(fresh)).some((e) => /release\.images\.control_plane must be pinned by digest/.test(e)));
+  const cfg = toProviderConfig(fresh, { planOnly: true });
+  assert.deepEqual(p.validate(cfg), []);
+  assert.match(cfg.release.images.control_plane, /@sha256:[0-9a-f]{64}$/);
+  assert.match(cfg.release.images.gatekeeper_ingress, /@sha256:[0-9a-f]{64}$/);
+  assert.match(cfg.release.images.gatekeeper_egress, /@sha256:[0-9a-f]{64}$/);
+  assert.equal(fresh.images, undefined);
+});
+
 test('toProviderConfig reads only the current image keys (control_plane_image, …)', () => {
   const cfg = toProviderConfig(rec());
   assert.equal(cfg.release.images.control_plane, digest('cp'));
@@ -133,7 +165,10 @@ test('factory plan on a GCP record does not leave plan-only set for a later comm
     const { run } = await import('../src/index.mjs');
     mkdirSync(join(home, 'config', 'deployments'), { recursive: true });
     writeFileSync(join(home, 'config', 'deployments', 'acme-gcp.json'), JSON.stringify(rec()));
-    await assert.rejects(run(['plan', '--deployment', 'acme-gcp', '--yes'], { stdout: sink(), stdin: { isTTY: false } }), /gcloud: not installed/);
+    const planOut = sink();
+    assert.equal(await run(['plan', '--deployment', 'acme-gcp', '--yes'], { stdout: planOut, stdin: { isTTY: false } }), 1);
+    assert.match(planOut.text, /Google sign-in is missing/);
+    assert.doesNotMatch(planOut.text, /release\.module_url is not set/);
     // A subsequent install in this process must still be willing to apply (it will fail at gcloud, not "plan only").
     const out = sink();
     await assert.rejects(run(['install', '--deployment', 'acme-gcp', '--yes'], { stdout: out, stdin: { isTTY: false } }), /gcloud: not installed/);

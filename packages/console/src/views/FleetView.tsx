@@ -1,4 +1,8 @@
-import React, { useState } from 'react';
+import { ReadyPool } from '../components/ReadyPool.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
+import React, { useEffect, useState } from 'react';
 import {
   Play,
   Square,
@@ -17,21 +21,34 @@ import {
   KeyRound,
   ArrowUpCircle,
   Sparkles,
+  Plus,
 } from 'lucide-react';
-import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/types.js';
+import type { AgentRecord, AgentState, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
+import { agentGroup, mayCreateAgents, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentAction, type AgentGroup } from '../auth/privileges.js';
+import { AddAgentDialog } from '../components/AddAgentDialog.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
-import { FACTORY_SYSTEM_SERVICES, PLACEMENT_STATE_LABELS, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { FACTORY_SYSTEM_SERVICES, fleetSummaryCounts, isDeployed, isOutOfBudget, matchesStateFilter, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
-import {
-  budgetFormFromPolicy,
-  applyBudgetFormToPolicy,
-  isPersonalByomModel,
-  isSubscriptionModel,
-  modelDisplayLabel,
-  type BudgetFormData,
-} from '../components/models-model.js';
+import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../components/models-model.js';
+import { BudgetEditor } from '../components/BudgetEditor.js';
+import { screenTitle } from '../copy/screen-names.js';
+import { READY_IDLE, agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
+import { budgetLine, factoryBudgetLines, formatSpend, hasBudget, noBudgetYetText, totalSpend } from '../components/spend-model.js';
+
+/** GAP-445: the Agents tabs. Each agent is in one of them (All is their sum). */
+export type FleetCategory = 'USER' | 'HELPERS' | 'OTHERS' | 'BUILTIN' | 'ALL';
+
+const FLEET_CATEGORY_WORDS: Record<FleetCategory, string> = {
+  USER: 'Your agents',
+  HELPERS: 'Factory helpers',
+  OTHERS: 'Other agents',
+  BUILTIN: 'Built-in services',
+  ALL: 'All agents',
+};
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
 export const FLEET_STATE_FILTERS = ['ALL', 'RUNNING', 'SLEEPING', 'PAUSED', 'ISOLATED'] as const;
@@ -59,6 +76,10 @@ interface FleetViewProps {
   onOpenCredentials?: (agentId: string) => void;
   onOpenUpdateModal?: (agent: AgentRecord) => void;
   onCheckUpdate?: (agentId: string) => Promise<void>;
+  /** The tab it opens on (tests); otherwise Your agents, or All for someone who owns none. */
+  initialCategory?: FleetCategory;
+  /** GAP-458 (d5): open on the Add an agent form (Get started's Add an agent). */
+  initialAdding?: boolean;
 }
 
 export const FleetView: React.FC<FleetViewProps> = ({
@@ -73,55 +94,80 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onOpenCredentials,
   onOpenUpdateModal,
   onCheckUpdate,
+  initialCategory,
+  initialAdding = false,
 }) => {
   const permissions = usePermissions();
-  const agents = visibleAgents(allAgents, showFixtures);
+  const { whoami } = useAuth();
+  // GAP-438 (d5): a control is on when the person's role allows it, or whoami says they hold it on this agent (an owner
+  // wakes their own agent). The control plane still decides every call.
+  const ROLE_ALLOWS: Record<AgentAction, boolean> = {
+    wake: permissions.canWake,
+    sleep: permissions.canSleep,
+    reset: permissions.canReset,
+    pause: permissions.canPause,
+    resume: permissions.canResume,
+    deploy: permissions.canDeploy,
+    update: permissions.canInstallUpdates,
+    budget: permissions.canSetBudget,
+    chat: permissions.canDispatchPrompt,
+    retire: permissions.canRetire,
+    delete: permissions.canPurge,
+    models: permissions.canSwitchModel,
+    quarantine: permissions.canQuarantine,
+  };
+  const may = (action: AgentAction, agent: AgentRecord) => ROLE_ALLOWS[action] || mayOnAgent(whoami, action, agent.id);
+  // GAP-437 (d17 d1): Add an agent shows for whoever whoami says may create agents (GAP-438 helper).
+  const canAddAgent = mayCreateAgents(whoami);
+  const [adding, setAdding] = useState(initialAdding && canAddAgent);
+  // GAP-445 (d6): the factory's own workings (System, test fixtures, program and login chips) are for people who run it.
+  const internals = showsFactoryInternals(whoami, permissions.canWake);
+  const shownAgents = visibleAgents(allAgents, internals && showFixtures);
   const fixtureCount = allAgents.length - visibleAgents(allAgents, false).length;
+  // GAP-445 (d5): every agent is in one group, so the tab counts add up to All. A member never sees built-in parts.
+  const groupOf = (a: AgentRecord): AgentGroup => agentGroup(whoami, a);
+  const agents = internals ? shownAgents : shownAgents.filter((a) => groupOf(a) !== 'builtin');
+  const byGroup = (g: AgentGroup) => agents.filter((a) => groupOf(a) === g);
+  const myAgents = byGroup('mine');
+  const helperAgents = byGroup('helpers');
+  const otherAgents = byGroup('others');
+  const builtinAgents = byGroup('builtin');
   const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null);
-  const [filterCategory, setFilterCategory] = useState<'USER' | 'BUILTIN' | 'ALL'>('USER');
+  // Opens on Your agents, or on All for someone who owns none (an admin who added agents for others).
+  const [chosenCategory, setFilterCategory] = useState<FleetCategory | null>(initialCategory ?? null);
+  const filterCategory: FleetCategory = chosenCategory && (chosenCategory !== 'BUILTIN' || internals) ? chosenCategory : myAgents.length ? 'USER' : 'ALL';
   const [filterState, setFilterState] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [wakeModalAgent, setWakeModalAgent] = useState<AgentRecord | null>(null);
-  const [wakePrompt, setWakePrompt] = useState('Process incoming operational turn');
+  const [wakePrompt, setWakePrompt] = useState('');
   const [isWaking, setIsWaking] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  // TSK-522 (d6): a failed action shows an inline banner, never a browser alert.
+  const [actionError, setActionError] = useState<unknown>(null);
+  useEffect(() => {
+    if (actionMessage) setActionError(null);
+  }, [actionMessage]);
+  // GAP-443 (d1): the agent whose budget the one budget editor is open for.
   const [budgetModalAgent, setBudgetModalAgent] = useState<AgentRecord | null>(null);
-  const [budgetForm, setBudgetForm] = useState<BudgetFormData>({
-    monthlyUsd: '',
-    hasDailyLimit: false,
-    dailyUsd: '',
-  });
-  const [budgetPolicy, setBudgetPolicy] = useState<AgentPolicy | null>(null);
-  const [budgetError, setBudgetError] = useState<string | null>(null);
-  const [isSettingBudget, setIsSettingBudget] = useState(false);
 
-  const userAgents = agents.filter((a) => !a.isBuiltin && a.category !== 'builtin');
-  const builtinAgents = agents.filter((a) => Boolean(a.isBuiltin || a.category === 'builtin'));
+  const displayedAgents =
+    filterCategory === 'USER' ? myAgents : filterCategory === 'HELPERS' ? helperAgents : filterCategory === 'OTHERS' ? otherAgents : filterCategory === 'BUILTIN' ? builtinAgents : agents;
 
-  const filteredAgents = agents.filter((a) => {
-    const isBuiltin = Boolean(a.isBuiltin || a.category === 'builtin');
-    const matchesCategory =
-      filterCategory === 'ALL' ||
-      (filterCategory === 'USER' && !isBuiltin) ||
-      (filterCategory === 'BUILTIN' && isBuiltin);
-    const matchesState = filterState === 'ALL' || a.state === filterState;
+  const filteredAgents = displayedAgents.filter((a) => {
+    // GAP-456: a state chip keeps the rows whose agentState() is that chip's words, the same words each row shows.
+    const matchesState = matchesStateFilter(a, filterState);
     const matchesSearch =
       a.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       a.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (a.role && a.role.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesCategory && matchesState && matchesSearch;
+    return matchesState && matchesSearch;
   });
 
-  const displayedAgents =
-    filterCategory === 'USER' ? userAgents : filterCategory === 'BUILTIN' ? builtinAgents : agents;
-  const runningCount = displayedAgents.filter((a) => a.state === 'RUNNING').length;
-  const sleepingCount = displayedAgents.filter((a) => a.state === 'SLEEPING').length;
-  const totalMonthlyCost = displayedAgents.reduce(
-    (sum, a) => sum + (Number.isFinite(a.currentSpendMonthlyUsd) && (a.currentSpendMonthlyUsd ?? 0) > 0
-      ? (a.currentSpendMonthlyUsd ?? 0)
-      : (Number.isFinite(a.currentSpendUsd) ? (a.currentSpendUsd ?? 0) : 0)),
-    0
-  );
+  // GAP-456 (d17 r5 d1): the summary counts agentState(), the label each row shows. It used to count the stored RUNNING and
+  // SLEEPING, but the factory reports a busy agent as WORKING, so a row said "Working" over "Working now 0".
+  const { working: runningCount, readyIdle: sleepingCount } = fleetSummaryCounts(displayedAgents);
+  // GAP-440: the same total and rounding as Costs, so the two pages agree to the cent.
+  const totalMonthlyCost = totalSpend(displayedAgents).month;
   const totalMonthlyBudget = displayedAgents
     .filter((a) => !a.isBuiltin && a.category !== 'builtin' && !a.budgetExempt)
     .reduce((sum, a) => {
@@ -131,19 +177,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       return sum + monthly;
     }, 0);
 
-  const openBudgetModal = async (agent: AgentRecord) => {
-    setBudgetModalAgent(agent);
-    setBudgetError(null);
-    const initialForm = budgetFormFromPolicy(null, agent);
-    setBudgetForm(initialForm);
-    try {
-      const pol = await factoryApi.getPolicy(agent.id);
-      setBudgetPolicy(pol);
-      setBudgetForm(budgetFormFromPolicy(pol, agent));
-    } catch {
-      setBudgetPolicy(null);
-    }
-  };
+  const openBudgetModal = (agent: AgentRecord) => setBudgetModalAgent(agent);
 
   const handleWake = async () => {
     if (!wakeModalAgent) return;
@@ -152,53 +186,24 @@ export const FleetView: React.FC<FleetViewProps> = ({
       // A prompt is a conversation turn (GAP-177): handed to a live run or waking the agent. No prompt is a plain wake.
       if (wakePrompt.trim()) {
         const out = await factoryApi.converse(wakeModalAgent.id, wakePrompt);
-        setActionMessage(out.woke ? `${wakeModalAgent.name} woke with your message.` : `Message handed to ${wakeModalAgent.name}'s live run.`);
+        setActionMessage(out.woke ? `${wakeModalAgent.name} started with your message.` : `${wakeModalAgent.name} was already working and has your message.`);
       } else {
         await factoryApi.wakeAgent(wakeModalAgent.id, {});
-        setActionMessage(`Agent ${wakeModalAgent.name} awakened successfully.`);
+        setActionMessage(`${wakeModalAgent.name} started.`);
       }
       setWakeModalAgent(null);
+      setWakePrompt('');
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to wake agent: ${err.message}`);
+      setActionError(failed(`start ${wakeModalAgent.name}`, err));
     } finally {
       setIsWaking(false);
     }
   };
 
-  const handleBudgetSubmit = async () => {
-    if (!budgetModalAgent) return;
-    setIsSettingBudget(true);
-    setBudgetError(null);
-    try {
-      let basePolicy = budgetPolicy;
-      if (!basePolicy) {
-        try {
-          basePolicy = await factoryApi.getPolicy(budgetModalAgent.id);
-        } catch {
-          basePolicy = { routes: [] };
-        }
-      }
-      const applied = applyBudgetFormToPolicy(basePolicy, budgetForm);
-      if (!applied.ok) {
-        setBudgetError(applied.error);
-        setIsSettingBudget(false);
-        return;
-      }
-      await factoryApi.saveAgentBudgetPolicy(budgetModalAgent.id, applied.policy, 'budget updated in console');
-      setActionMessage(`Budget updated for ${budgetModalAgent.name}.`);
-      setBudgetModalAgent(null);
-      onRefresh();
-    } catch (err: any) {
-      setBudgetError(err.message || 'Failed to update budget');
-    } finally {
-      setIsSettingBudget(false);
-    }
-  };
-
   const handleSleep = async (agent: AgentRecord) => {
     if (!agent.lastRunId) {
-      alert('Agent is already cold or has no active run.');
+      setActionMessage(`${agent.name} is already ${READY_IDLE.toLowerCase()}; there is nothing to stop.`);
       return;
     }
     try {
@@ -206,17 +211,20 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Sleep command sent to ${agent.name}.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to sleep agent: ${err.message}`);
+      setActionError(failed(`sleep ${agent.name}`, err));
     }
   };
 
+  // GAP-425: Pause asks first and says what stops.
+  const [pauseConfirm, setPauseConfirm] = useState<AgentRecord | null>(null);
   const handlePause = async (agent: AgentRecord) => {
+    setPauseConfirm(null);
     try {
       await factoryApi.pauseAgent(agent.id);
-      setActionMessage(`Agent ${agent.name} quarantined/paused.`);
+      setActionMessage(`${agent.name} is paused.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to pause agent: ${err.message}`);
+      setActionError(failed(`pause ${agent.name}`, err));
     }
   };
 
@@ -225,10 +233,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
     if (live && !window.confirm(`Reset ${agent.name}? This ends the task it is running now.`)) return;
     try {
       await factoryApi.resetAgent(agent.id);
-      setActionMessage(`Agent ${agent.name} reset. It is asleep and its budget and memory are unchanged.`);
+      setActionMessage(`Agent ${agent.name} reset. It is ${READY_IDLE.toLowerCase()} and its budget and memory are unchanged.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to reset agent: ${err.message}`);
+      setActionError(failed(`reset ${agent.name}`, err));
     }
   };
 
@@ -238,7 +246,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Agent ${agent.name} resumed to active service.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to resume agent: ${err.message}`);
+      setActionError(failed(`resume ${agent.name}`, err));
     }
   };
 
@@ -248,7 +256,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Deployment triggered for ${agent.name}. Compute identity and task definitions are provisioning.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to deploy agent: ${err.message}`);
+      setActionError(failed(`deploy ${agent.name}`, err));
     }
   };
 
@@ -260,81 +268,108 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage('Checked GitHub for latest release.');
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to check update: ${err.message}`);
+      setActionError(failed('check for an update', err));
     } finally {
       setCheckingUpdateId(null);
     }
   };
 
   const getStateBadge = (agent: AgentRecord) => {
-    // Out of budget outranks every stored state, ERROR included: the factory refuses its wakes until the budget is raised.
-    if (isOutOfBudget(agent)) {
+    // GAP-439: the label is agentState, the same one the agent page and the chat header read. Out of budget outranks every
+    // stored state, ERROR included: the factory refuses its wakes until the budget is raised.
+    const label = agentState(agent);
+    // GAP-443 (d2): an agent that has never had a budget says so and offers Set budget; it is not "Out of budget".
+    if (label === 'No budget yet') {
+      return (
+        <div data-no-budget={agent.id} className="space-y-1">
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+            <DollarSign className="w-3 h-3 mr-1 text-amber-600 dark:text-amber-400" />
+            {label}
+          </span>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">{noBudgetYetText(agent.name)}.</div>
+          {may('budget', agent) && (
+            <button
+              type="button"
+              data-set-budget={agent.id}
+              onClick={() => openBudgetModal(agent)}
+              className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              Set budget
+            </button>
+          )}
+        </div>
+      );
+    }
+    if (label === 'Out of budget') {
       return (
         <span
           data-budget-badge={agent.id}
-          title={`${PLACEMENT_STATE_LABELS.out_of_budget}. Wakes are refused until the budget is raised. Stored state: ${agent.state}.`}
+          title="Out of budget. It cannot wake until its budget is raised."
           className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800"
         >
           <DollarSign className="w-3 h-3 mr-1 text-red-600 dark:text-red-400" />
-          OUT OF BUDGET
+          {label}
         </span>
       );
     }
-    const state = agent.state;
-    switch (state) {
-      case 'RUNNING':
-        return (
+    if (label === 'Working') {
+      // GAP-456: every stored state that reads "Working" (the factory's WORKING included) gets the same pill.
+      return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-800">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-1.5" />
-            RUNNING
+            {label}
           </span>
         );
+    }
+    const state = agent.state;
+    switch (state) {
       case 'SLEEPING':
         return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
-            <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mr-1.5" />
-            SLEEPING ($0 Compute)
+          // GAP-452: ready and idle is a calm state, not an alarm and not "off": a soft sky pill.
+          <span data-state-tone="calm" className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 mr-1.5" />
+            {label} (costs nothing)
           </span>
         );
       case 'PENDING_DEPLOY':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
             <Clock className="w-3 h-3 mr-1 text-blue-600 dark:text-blue-400" />
-            PENDING DEPLOY
+            {label}
           </span>
         );
       case 'DEPLOYING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-ping mr-1.5" />
-            DEPLOYING...
+            {label}: deploying
           </span>
         );
       case 'PENDING_BUDGET':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
             <AlertCircle className="w-3 h-3 mr-1 text-amber-600 dark:text-amber-400" />
-            PENDING BUDGET
+            {label}: needs a budget
           </span>
         );
       case 'PAUSED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-400 border border-amber-800">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5" />
-            PAUSED (Quarantine)
+            {label}
           </span>
         );
       case 'RETIRED_PENDING_PURGE':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-950 text-red-400 border border-red-800">
             <AlertCircle className="w-3 h-3 mr-1" />
-            SCREAM TEST (Retiring)
+            {label}
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700">
-            {state}
+            {label}
           </span>
         );
     }
@@ -342,7 +377,38 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {pauseConfirm && (
+        <ConfirmDialog
+          title={`Pause ${pauseConfirm.name}?`}
+          confirmLabel="Pause"
+          onConfirm={() => handlePause(pauseConfirm)}
+          onCancel={() => setPauseConfirm(null)}
+        >
+          <p>
+            {pauseConfirm.name} stops and will not wake or answer anyone until someone resumes it. Messages sent to it wait until
+            then.
+          </p>
+        </ConfirmDialog>
+      )}
+      {adding && (
+        <AddAgentDialog
+          takenIds={allAgents.map((a) => a.id)}
+          onClose={() => setAdding(false)}
+          onAdded={(a, budgetProblem) => {
+            setAdding(false);
+            // GAP-439: the state named here is agentState, the same label the list shows. GAP-443: and its budget line.
+            setActionMessage(
+              // GAP-455: a plain sentence, not the state in brackets ("Ada added (Setting up)").
+              (hasBudget(a) ? `${a.name} is added with ${budgetLine(a).budget.replace(/^Budget /, 'a budget of ')}. ${agentState(a) === 'Not deployed' ? 'It is not deployed yet' : `Its state is ${agentState(a)}`}. ` : `${a.name} is added. ${noBudgetYetText(a.name)}. `) +
+                (budgetProblem ? `${budgetProblem} ` : '') +
+                `Open ${a.name} and go to the Rules tab to allow a connection, then deploy.`,
+            );
+            onRefresh();
+          }}
+        />
+      )}
       {/* Action Notification */}
+      <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
       {actionMessage && (
         <div className="bg-emerald-950/80 border border-emerald-800 text-emerald-300 px-4 py-2.5 rounded-lg flex items-center justify-between text-xs animate-fade-in">
           <div className="flex items-center space-x-2">
@@ -360,118 +426,100 @@ export const FleetView: React.FC<FleetViewProps> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <Zap className="w-5 h-5 text-indigo-500" />
-            <span>
-              {filterCategory === 'USER'
-                ? 'Autonomous Agents'
-                : filterCategory === 'BUILTIN'
-                ? 'System'
-                : 'All Fleet Cartridges'}
-            </span>
+            <span>{screenTitle('fleet')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {filterCategory === 'USER'
-              ? 'User-defined staff agent personas and autonomous operational agents.'
+              ? 'The agents people in this factory added.'
               : filterCategory === 'BUILTIN'
-              ? 'The factory\'s own services, and any built-in cartridges.'
-              : 'Complete unified view of all factory agents and system actors.'}
+              ? 'The factory\'s own services, and any built-in agents.'
+              : 'Every agent in this factory: the ones people added and the built-in ones.'}
           </p>
         </div>
 
+        {canAddAgent && (
+          <button
+            type="button"
+            data-add-agent
+            onClick={() => setAdding(true)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 flex items-center space-x-1.5 shadow-sm"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add an agent</span>
+          </button>
+        )}
+
         <div className="flex items-center space-x-1.5 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-          <button
-            onClick={() => setFilterCategory('USER')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-2 ${
-              filterCategory === 'USER'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <span>User Agents</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                filterCategory === 'USER'
-                  ? 'bg-indigo-700 text-white'
-                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+          {([
+            { id: 'USER', label: 'Your agents', count: myAgents.length, show: true },
+            { id: 'HELPERS', label: 'Factory helpers', count: helperAgents.length, show: helperAgents.length > 0 },
+            { id: 'OTHERS', label: 'Other agents', count: otherAgents.length, show: otherAgents.length > 0 },
+            { id: 'BUILTIN', label: 'System', count: builtinAgents.length, show: internals },
+            { id: 'ALL', label: 'All', count: agents.length, show: true },
+          ] as const).filter((t) => t.show).map((t) => (
+            <button
+              key={t.id}
+              data-fleet-tab={t.id}
+              onClick={() => setFilterCategory(t.id)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-2 ${
+                filterCategory === t.id
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {userAgents.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setFilterCategory('BUILTIN')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-2 ${
-              filterCategory === 'BUILTIN'
-                ? 'bg-slate-800 dark:bg-slate-700 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <span>System</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                filterCategory === 'BUILTIN'
-                  ? 'bg-slate-900 text-slate-300'
-                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              {builtinAgents.length + FACTORY_SYSTEM_SERVICES.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setFilterCategory('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-              filterCategory === 'ALL'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            All ({agents.length})
-          </button>
+              <span>{t.label}</span>
+              <span
+                data-fleet-tab-count={t.id}
+                className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                  filterCategory === t.id ? 'bg-indigo-700 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {t.count}
+              </span>
+            </button>
+          ))}
         </div>
       </div>
 
       {/* KPI Metric Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Fleet Size</span>
+            <span>Agents</span>
             <Zap className="w-4 h-4 text-blue-500" />
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{displayedAgents.length}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {filterCategory === 'USER' ? 'Staff Agent Personas' : filterCategory === 'BUILTIN' ? 'System Utilities' : 'Autonomous Cartridges'}
+            {FLEET_CATEGORY_WORDS[filterCategory]}
           </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Active Containers</span>
+            <span>Working now</span>
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{runningCount}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{sleepingCount} Cold / Sleeping</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{READY_IDLE}: {sleepingCount} (costs nothing)</div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Total Monthly Cost</span>
+            <span>Spent this month</span>
             <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">${totalMonthlyCost.toFixed(2)}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">of ${totalMonthlyBudget.toFixed(2)} allocated budget</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{formatSpend(totalMonthlyCost)}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            {/* GAP-452: never "no monthly budget" while daily budgets exist; name the budgets there are. */}
+            {totalMonthlyBudget > 0
+              ? `of ${formatSpend(totalMonthlyBudget)} monthly budget`
+              : (() => {
+                  const daily = factoryBudgetLines(displayedAgents.filter((a) => !a.isBuiltin && a.category !== 'builtin' && !a.budgetExempt)).find((b) => b.window === 'day');
+                  return daily ? `Daily budgets: ${daily.limitText}` : 'No budget set';
+                })()}
+          </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Perimeter Isolation</span>
-            <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-400 px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-800">
-              Zero-Trust
-            </span>
-          </div>
-          <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 mt-1">No Public IPs</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">Egress only via gatekeeper-egress</div>
-        </div>
       </div>
 
       {/* Filter & Search Bar */}
@@ -481,7 +529,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
             <input
               type="text"
-              placeholder="Search fleet by name, role, ID..."
+              placeholder="Search agents by name, role or ID"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-emerald-500"
@@ -489,14 +537,16 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
         </div>
 
-        <label className="flex items-center space-x-1.5 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-          <input
-            type="checkbox"
-            checked={showFixtures}
-            onChange={(e) => onShowFixturesChange?.(e.target.checked)}
-          />
-          <span>Show test fixtures ({fixtureCount})</span>
-        </label>
+        {internals && (
+          <label className="flex items-center space-x-1.5 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={showFixtures}
+              onChange={(e) => onShowFixturesChange?.(e.target.checked)}
+            />
+            <span>Show built-in test agents ({fixtureCount})</span>
+          </label>
+        )}
 
         <div className="flex items-center space-x-1.5 self-start sm:self-auto overflow-x-auto w-full sm:w-auto">
           {FLEET_STATE_FILTERS.map((st) => (
@@ -509,7 +559,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800'
               }`}
             >
-              {st}
+              {st === 'ALL' ? 'All' : st === 'ISOLATED' ? 'Paused for safety' : plainState(st)}
             </button>
           ))}
         </div>
@@ -535,16 +585,20 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <thead className="bg-slate-100 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Agent</th>
-                <th className="py-3 px-4">Department</th>
                 <th className="py-3 px-4">State</th>
-                <th className="py-3 px-4">Active Model</th>
+                <th className="py-3 px-4">AI model</th>
                 <th className="py-3 px-4">Spend</th>
-                <th className="py-3 px-4">Persistence</th>
-                <th className="py-3 px-4 text-right">Quick Controls</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
-              {filteredAgents.map((agent) => (
+              {filteredAgents.map((agent) => {
+                // GAP-456 (d17 r5 d1): a control the person can never use on this agent is not shown (no greyed admin-only
+                // Reset, Start now or Pause for a member). Every row control here is held by role or by what whoami grants
+                // on the agent; nothing the person could change themselves would turn one on, so none shows greyed.
+                const can = (a: AgentAction) => may(a, agent);
+                const budgetable = may('budget', agent) && !(agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt);
+                return (
                 <tr key={agent.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
                   <td className="py-3 px-4">
                     <div className="flex items-center space-x-2">
@@ -552,18 +606,25 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         onClick={() => onSelectAgent(agent.id)}
                         className="text-left font-bold text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 transition flex items-center space-x-1.5"
                       >
-                        <span>{agent.name}</span>
+                        <span>{agentDisplayName(agent)}</span>
                         <ExternalLink className="w-3 h-3 text-slate-400" />
                       </button>
-                      {agent.isBuiltin || agent.category === 'builtin' ? (
-                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
-                          Built-in
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                          User Agent
-                        </span>
-                      )}
+                      {(() => {
+                        // GAP-438 / GAP-445: "Your agent" only on an agent this person owns; otherwise who owns it.
+                        const owner = ownerLabel(whoami, agent);
+                        return (
+                          <span
+                            data-owner-label={agent.id}
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              owner.kind === 'yours'
+                                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {owner.text}
+                          </span>
+                        );
+                      })()}
                       {(() => {
                         const dmCount = normalizeUnreadCount(unreadDms?.[agent.id]);
                         if (dmCount === 0) return null;
@@ -584,19 +645,21 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       })()}
                     </div>
                     <div className="flex items-center space-x-2">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{agent.id}</p>
-                      {isConfigurationHostedAgent(agent) ? (
+                      {internals && <p className="text-[11px] text-slate-500 dark:text-slate-400" title="The name the factory uses for this agent in its records">ID: <span className="font-mono">{agent.id}</span></p>}
+                      {!internals ? null : isConfigurationHostedAgent(agent) ? (
                         <span
                           className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800"
-                          title="Runs the pinned shared runtime. Cartridge releases are not this agent's version."
+                          title="Built from settings on this site. A new release in a code repository does not change it."
                         >
-                          shared runtime
+                          Built here
                         </span>
                       ) : (
                         <>
-                          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800">
-                            v{agent.installedVersion || '0.1.0'}
-                          </span>
+                          {agent.installedVersion && (
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800">
+                              v{agent.installedVersion}
+                            </span>
+                          )}
                           {agent.updateAvailable && (
                             <button
                               onClick={() => onOpenUpdateModal?.(agent)}
@@ -619,10 +682,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
                           )}
                         </>
                       )}
-                      {outstandingCredentials && agent.id in outstandingCredentials && (
+                      {internals && outstandingCredentials && agent.id in outstandingCredentials && (
                         <button
                           onClick={() => onOpenCredentials?.(agent.id)}
-                          title="Open credentials"
+                          title="Open saved logins"
                           className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border flex items-center space-x-1 transition ${
                             outstandingCredentials[agent.id] > 0
                               ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800 hover:bg-amber-100'
@@ -630,13 +693,12 @@ export const FleetView: React.FC<FleetViewProps> = ({
                           }`}
                         >
                           <KeyRound className="w-3 h-3" />
-                          <span>{outstandingCredentials[agent.id] > 0 ? `${outstandingCredentials[agent.id]} outstanding` : 'credentials ok'}</span>
+                          <span>{outstandingCredentials[agent.id] > 0 ? `${outstandingCredentials[agent.id]} ${outstandingCredentials[agent.id] === 1 ? 'login' : 'logins'} missing` : 'All logins saved'}</span>
                         </button>
                       )}
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-slate-700 dark:text-slate-300 font-medium">{agent.domain || 'Core'}</td>
-                  <td className="py-3 px-4">{getStateBadge(agent)}</td>
+                  <td className="py-3 px-4" data-agent-state={agent.id}>{getStateBadge(agent)}</td>
                   <td className="py-3 px-4">
                     {(() => {
                       const cat = catalogModels.find((m) => m.name === agent.model);
@@ -649,13 +711,13 @@ export const FleetView: React.FC<FleetViewProps> = ({
                             {cat && isSubscriptionModel(cat) && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                                 <Sparkles className="w-2.5 h-2.5" />
-                                {isPersonalByomModel(cat) ? 'BYOM' : 'Sub'}
+                                {isPersonalByomModel(cat) ? 'Own plan' : 'Sub'}
                               </span>
                             )}
                           </div>
-                          {cat && modelDisplayLabel(cat) !== agent.model && (
+                          {cat && (
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              {modelDisplayLabel(cat)}
+                              {modelSourceLabel(cat)}
                             </div>
                           )}
                         </div>
@@ -663,36 +725,21 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     })()}
                   </td>
                   <td className="py-3 px-4">
-                    {(() => {
-                      const spend = rowSpend(agent);
-                      return (
-                        <div className={`font-semibold ${isOutOfBudget(agent) ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-slate-200'}`}>
-                          ${spend.usd.toFixed(2)} <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{spend.period}</span>
-                        </div>
-                      );
-                    })()}
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                      cap: {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
-                        ? 'Exempt'
-                        : agent.spendLimitMonthlyUsd
-                        ? `$${agent.spendLimitMonthlyUsd}/mo`
-                        : `$${agent.spendLimitUsd || 0}/day`}
+                    {/* GAP-443 (d1): the one budget line, the same words as the agent page and Costs. */}
+                    <div data-spend-line={agent.id} className={`font-semibold ${isOutOfBudget(agent) ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-slate-200'}`}>
+                      {budgetLine(agent).spent}
                     </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="text-[11px] text-slate-700 dark:text-slate-300">
-                      SQLite: {(agent.sqliteSizeKb || 0) > 1024 ? `${((agent.sqliteSizeKb || 0) / 1024).toFixed(1)}MB` : `${agent.sqliteSizeKb || 0}KB`}
+                    <div data-budget-line={agent.id} className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt ? 'No budget applies' : budgetLine(agent).budget}
                     </div>
-                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400/80">S3 WAL Checkpointed</div>
                   </td>
                   <td className="py-3 px-4 text-right">
                     <div className="flex items-center justify-end space-x-1.5">
-                      {agent.state === 'PENDING_DEPLOY' && (
+                      {agent.state === 'PENDING_DEPLOY' && can('deploy') && (
                         <button
                           onClick={() => handleDeploy(agent)}
-                          disabled={!permissions.canDeploy}
                           className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
-                          title="Deploy Agent: Provision Cloud Compute & IAM"
+                          title="Deploy: start this agent so it can work"
                         >
                           <UploadCloud className="w-3.5 h-3.5" />
                           <span>Deploy</span>
@@ -706,10 +753,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                       )}
 
-                      {!isConfigurationHostedAgent(agent) && agent.updateAvailable && (
+                      {!isConfigurationHostedAgent(agent) && agent.updateAvailable && can('update') && (
                         <button
                           onClick={() => onOpenUpdateModal?.(agent)}
-                          disabled={!permissions.canInstallUpdates}
                           title={`Install update to v${agent.offeredVersion}`}
                           className="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
                         >
@@ -718,32 +764,34 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </button>
                       )}
 
-                      {(agent.state === 'SLEEPING' || agent.state === 'ERROR') && (
+                      {(agent.state === 'SLEEPING' || agent.state === 'ERROR') && can('wake') && (
                         <button
-                          onClick={() => setWakeModalAgent(agent)}
-                          disabled={!permissions.canWake}
+                          onClick={() => {
+                            setWakePrompt('');
+                            setActionError(null);
+                            setWakeModalAgent(agent);
+                          }}
+                          title={`Start ${agent.name} now. A message in chat also starts it by itself.`}
                           className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
                         >
                           <Play className="w-3 h-3 fill-current" />
-                          <span>Wake</span>
+                          <span>Start now</span>
                         </button>
                       )}
 
-                      {agent.state === 'RUNNING' && (
+                      {agent.state === 'RUNNING' && can('sleep') && (
                         <button
                           onClick={() => handleSleep(agent)}
-                          disabled={!permissions.canSleep}
-                          className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded font-medium text-xs flex items-center space-x-1 border border-slate-300 dark:border-slate-700 transition"
+                          className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded font-medium text-xs flex items-center space-x-1 border border-slate-300 dark:border-slate-700 transition disabled:opacity-40"
                         >
                           <Square className="w-3 h-3 fill-current text-amber-500 dark:text-amber-400" />
                           <span>Sleep</span>
                         </button>
                       )}
 
-                      {(agent.state === 'ERROR' || agent.state === 'WORKING' || agent.state === 'RUNNING') && (
+                      {(agent.state === 'ERROR' || agent.state === 'WORKING' || agent.state === 'RUNNING') && can('reset') && (
                         <button
                           onClick={() => handleReset(agent)}
-                          disabled={!permissions.canReset}
                           title="Reset: end stuck runs and return the agent to sleep (budget and memory unchanged)"
                           className="px-2 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded font-medium text-xs flex items-center space-x-1 border border-slate-300 dark:border-slate-700 transition disabled:opacity-40"
                         >
@@ -752,135 +800,86 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </button>
                       )}
 
+                      {/* GAP-456: Pause only for a deployed agent; there is nothing running to pause before that. */}
                       {fleetQuarantineAction(agent.state) === 'pause' ? (
+                        isDeployed(agent.state) && can('pause') && (
                         <button
-                          onClick={() => handlePause(agent)}
-                          disabled={!permissions.canPause}
-                          title="Quarantine / Pause Agent"
-                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-amber-500 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
+                          onClick={() => setPauseConfirm(agent)}
+                          title={`Pause ${agent.name}`}
+                          aria-label={`Pause ${agent.name}`}
+                          className="px-2 py-1 text-slate-600 dark:text-slate-300 hover:text-amber-600 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium flex items-center space-x-1 transition disabled:opacity-40"
                         >
                           <Pause className="w-3.5 h-3.5" />
+                          <span>Pause</span>
                         </button>
+                        )
                       ) : (
+                        can('resume') && (
                         <button
                           onClick={() => handleResume(agent)}
-                          disabled={!permissions.canResume}
                           title="Resume Agent"
-                          className="px-2 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded font-medium text-xs flex items-center space-x-1 transition"
+                          className="px-2 py-1 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 transition"
                         >
                           <RotateCcw className="w-3 h-3" />
                           <span>Resume</span>
                         </button>
+                        )
+                      )}
+
+                      {/* GAP-438: setting a budget is an admin's; it is not shown to others, nor for an agent that has no budget. */}
+                      {budgetable && (
+                        <button
+                          onClick={() => openBudgetModal(agent)}
+                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-40 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
+                          data-set-budget={agent.id}
+                          title="Set budget"
+                          aria-label={`Set budget for ${agent.name}`}
+                        >
+                          <DollarSign className="w-3.5 h-3.5" />
+                        </button>
                       )}
 
                       <button
-                        onClick={() => openBudgetModal(agent)}
-                        disabled={!permissions.canSetBudget || agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt}
-                        className="p-1 text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-40 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
-                        title="Configure Budget Limits"
-                      >
-                        <DollarSign className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
                         onClick={() => onSelectAgent(agent.id)}
-                        className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
-                        title="Open Workbench"
+                        className="px-2 py-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium flex items-center space-x-1 transition"
+                        title={`Open ${agent.name}`}
+                        aria-label={`Open ${agent.name}`}
                       >
                         <Sliders className="w-3.5 h-3.5" />
+                        <span>Open</span>
                       </button>
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
+              {filteredAgents.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="p-4">
+                    {agents.length === 0 ? (
+                      <EmptyState title="No agents yet." body={canAddAgent ? 'Add one with Add an agent, and it shows up here.' : 'When someone adds an agent, it shows up here.'} />
+                    ) : (
+                      <EmptyState title="No agents match." body="Clear the search or pick another tab to see the rest." />
+                    )}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Budget Configuration Modal */}
+      {/* GAP-443 (d1): the one budget editor. */}
       {budgetModalAgent && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-sm w-full p-6 space-y-4 shadow-2xl transition-colors">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <div className="flex items-center space-x-2">
-                <div className="w-3 h-3 rounded-full bg-emerald-500" />
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Budget: {budgetModalAgent.name}</h3>
-              </div>
-              <button onClick={() => setBudgetModalAgent(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
-                ✕
-              </button>
-            </div>
-            
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Set the monthly LLM egress spend limit and optional daily limit for this agent in USD.
-            </p>
-            
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Monthly Limit ($)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={budgetForm.monthlyUsd}
-                  onChange={(e) => setBudgetForm({ ...budgetForm, monthlyUsd: e.target.value })}
-                  placeholder="no monthly limit"
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={budgetForm.hasDailyLimit}
-                    onChange={(e) => setBudgetForm({ ...budgetForm, hasDailyLimit: e.target.checked })}
-                    className="rounded text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>Set a daily limit</span>
-                </label>
-
-                {budgetForm.hasDailyLimit && (
-                  <div className="space-y-1">
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={budgetForm.dailyUsd}
-                      onChange={(e) => setBudgetForm({ ...budgetForm, dailyUsd: e.target.value })}
-                      placeholder="daily limit in USD"
-                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {budgetError && (
-              <div className="text-xs text-red-600 dark:text-red-400">
-                {budgetError}
-              </div>
-            )}
-            
-            <div className="flex items-center justify-end space-x-3 pt-2">
-              <button
-                onClick={() => setBudgetModalAgent(null)}
-                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold transition"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleBudgetSubmit}
-                disabled={isSettingBudget}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-lg transition"
-              >
-                <DollarSign className="w-3.5 h-3.5" />
-                <span>{isSettingBudget ? 'Saving...' : 'Save Budget'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <BudgetEditor
+          agent={budgetModalAgent}
+          onClose={() => setBudgetModalAgent(null)}
+          onSaved={(message) => {
+            setBudgetModalAgent(null);
+            setActionMessage(message);
+            onRefresh();
+          }}
+        />
       )}
 
       {/* Wake Dispatch Modal */}
@@ -890,31 +889,33 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <div className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse" />
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Wake Agent: {wakeModalAgent.name}</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Start {wakeModalAgent.name} now</h3>
               </div>
-              <button onClick={() => setWakeModalAgent(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
+              <button onClick={() => { setWakeModalAgent(null); setWakePrompt(''); }} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
                 ✕
               </button>
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Awakening will initialize the container from cold storage, pull remote mind SQLite notebook from S3,
-              and start the warm operational window.
+              You do not need this to talk to {wakeModalAgent.name}: a message in chat starts it by itself. Starting it here begins
+              work now, with its saved notes. It goes back to {READY_IDLE} after a while with nothing to do.
             </p>
 
+            <ErrorBanner error={actionError} />
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Initial Turn Prompt / Input Payload</label>
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">First message (optional)</label>
               <textarea
                 rows={4}
                 value={wakePrompt}
                 onChange={(e) => setWakePrompt(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3 text-xs text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
+                placeholder="Optional: a message for it to start with"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div className="flex items-center justify-end space-x-3 pt-2">
               <button
-                onClick={() => setWakeModalAgent(null)}
+                onClick={() => { setWakeModalAgent(null); setWakePrompt(''); }}
                 className="px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold transition"
               >
                 Cancel
@@ -925,12 +926,14 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-lg transition"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{isWaking ? 'Awakening...' : 'Confirm Wake'}</span>
+                <span>{isWaking ? 'Starting...' : 'Start now'}</span>
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <ReadyPool />
     </div>
   );
 };

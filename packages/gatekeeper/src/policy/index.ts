@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
+import { actionGrantsIssue, addonGrantsIssue, agentTeamsIssue, ciJobsIssue, evaluatePolicyEnvBudget, workspaceIssue, type ActionGrants, type AddonGrants, type CiJob, type WorkspaceSetting } from '@beercanlabs/factory-contract';
+import { MODEL_WORK_KINDS, type ModelsByWork } from '@beercanlabs/factory-executive';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
+import { parseHostGrant } from '../egress/dial.js';
 export type ToolRule = { allow: string[] | '*'; requireApproval?: string[] };
 
 /** Admin-set egress policy for one agent. Deny by default: no routes, no tools. */
@@ -19,6 +22,8 @@ export type AgentPolicy = {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  /** M2 (GAP-552): the approved model for scheduled, background and helper work. A kind left out runs on `currentModel`. */
+  modelsByWork?: ModelsByWork;
   /** E1.3 (#294): the helper (subagent) ids this agent may list and start. Admin-set; none by default. */
   subagents?: string[];
   /** #319: the named agents this agent may wake with its run token. Admin-set, per agent only; none by default. */
@@ -43,6 +48,18 @@ export type AgentPolicy = {
    * configuration, a URL it calls back). Never a credential: those are the agent's secrets. Per agent only.
    */
   env?: Record<string, string>;
+  /** §6.20 AS6: what this agent may do at each add-on service. Admin-set, per agent only; none by default. */
+  addons?: AddonGrants;
+  /** E11: the actions an admin approved for this agent, by system. Written by the factory with who approved them and when; per agent only. */
+  actionGrants?: ActionGrants;
+  /** §6.18 RT7: keep one container waiting for this agent. Set by its owner or an admin; off unless true. */
+  alwaysWarm?: boolean;
+  /** RT9: the teams this agent serves. A job for a team uses only that team's memory. Admin-set, per agent only; none by default. */
+  teams?: string[];
+  /** RT10: the repositories and package sites of this agent's workspace. Admin-set, per agent only; none by default. */
+  workspace?: WorkspaceSetting;
+  /** RT10: the CI jobs this agent may start. Admin-set, per agent only; none by default. */
+  ciJobs?: CiJob[];
 };
 
 /**
@@ -64,7 +81,7 @@ const CREDENTIAL_URL = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^/\s@:]{1,25
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const MAX_ENV_VARS = 32;
 
-export function validateEnv(v: unknown, opts?: { routes?: readonly string[] }): string | undefined {
+export function validateEnv(v: unknown, opts?: { routes?: readonly string[]; addons?: readonly string[] }): string | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return 'env must be an object of names to text values';
   const entries = Object.entries(v as Record<string, unknown>);
   if (entries.length > MAX_ENV_VARS) return `env holds at most ${MAX_ENV_VARS} variables`;
@@ -93,6 +110,9 @@ export function validateEnv(v: unknown, opts?: { routes?: readonly string[] }): 
 }
 
 const EMPTY: AgentPolicy = { routes: [] };
+
+/** R2: what a policy that cannot be read, and has no previous copy, stands for: nothing reachable and nothing to spend. */
+const UNREADABLE: AgentPolicy = { routes: [], models: [], hosts: [], tools: {}, budgetUsd: { perRun: 0, perDay: 0, perMonth: 0 } };
 
 /** The factory-wide default policy (`PUT /api/v1/policies/budget`). Not an agent; never archived. */
 export const GLOBAL_POLICY_ID = '__global__';
@@ -164,11 +184,39 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'riskyOps', 'env']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'modelsByWork', 'subagents', 'wakeAgents', 'handoffAgents', 'delegatedOps', 'actionGrants', 'riskyOps', 'env', 'addons', 'alwaysWarm', 'teams', 'workspace', 'ciJobs']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
+  if (((r.routes as string[] | undefined) ?? []).some((id) => id === 'addons' || id.startsWith('addon:'))) return { ok: false, error: 'an add-on is granted in addons, by action, not in routes' };
+  if (r.addons !== undefined) {
+    const bad = addonGrantsIssue(r.addons);
+    if (bad) return { ok: false, error: bad };
+  }
+  if (r.actionGrants !== undefined) {
+    const bad = actionGrantsIssue(r.actionGrants);
+    if (bad) return { ok: false, error: bad };
+  }
+  if (r.alwaysWarm !== undefined && typeof r.alwaysWarm !== 'boolean') return { ok: false, error: 'alwaysWarm must be true or false' };
+  if (r.teams !== undefined) {
+    const bad = agentTeamsIssue(r.teams);
+    if (bad) return { ok: false, error: bad };
+  }
+  if (r.ciJobs !== undefined) {
+    const bad = ciJobsIssue(r.ciJobs);
+    if (bad) return { ok: false, error: bad };
+  }
+  if (r.workspace !== undefined) {
+    const bad = workspaceIssue(r.workspace);
+    if (bad) return { ok: false, error: bad };
+    const site = ((r.workspace as WorkspaceSetting).packageSites ?? []).find((h) => !parseHostGrant(h));
+    if (site !== undefined) return { ok: false, error: `workspace.packageSites: ${JSON.stringify(site.slice(0, 80))} is not a valid host name` };
+  }
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
   if (r.hosts !== undefined && !isStringArray(r.hosts)) return { ok: false, error: 'hosts must be an array of hostnames' };
+  const badHost = ((r.hosts as string[] | undefined) ?? []).find((h) => !parseHostGrant(h));
+  if (badHost !== undefined) {
+    return { ok: false, error: `hosts: ${JSON.stringify(badHost.slice(0, 80))} is not a valid grant; use a name such as api.example.com, *.example.com or api.example.com:8443 (not *, an IP address or an add-on's address)` };
+  }
   if (r.subagents !== undefined && !isStringArray(r.subagents)) return { ok: false, error: 'subagents must be an array of helper ids' };
   if (r.wakeAgents !== undefined && !isStringArray(r.wakeAgents)) return { ok: false, error: 'wakeAgents must be an array of agent ids' };
   if (r.handoffAgents !== undefined && !isStringArray(r.handoffAgents)) return { ok: false, error: 'handoffAgents must be an array of agent ids' };
@@ -179,7 +227,7 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
     return { ok: false, error: 'riskyOps must be an array of operation keys (<set>:<op> or a route operationId)' };
   }
   if (r.env !== undefined) {
-    const bad = validateEnv(r.env, { routes: (r.routes as string[] | undefined) ?? [] });
+    const bad = validateEnv(r.env, { routes: (r.routes as string[] | undefined) ?? [], addons: Object.keys((r.addons as object | undefined) ?? {}) });
     if (bad) return { ok: false, error: bad };
   }
   if (r.tokensPerMinute !== undefined && !positive(r.tokensPerMinute)) return { ok: false, error: 'tokensPerMinute must be >= 0' };
@@ -251,12 +299,28 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
     }
   }
 
+  if (r.modelsByWork !== undefined) {
+    if (!r.modelsByWork || typeof r.modelsByWork !== 'object' || Array.isArray(r.modelsByWork)) return { ok: false, error: 'modelsByWork must be an object' };
+    for (const [kind, model] of Object.entries(r.modelsByWork)) {
+      if (!(MODEL_WORK_KINDS as readonly string[]).includes(kind)) return { ok: false, error: `modelsByWork names ${MODEL_WORK_KINDS.join(', ')} only` };
+      if (typeof model !== 'string' || model.length === 0) return { ok: false, error: `modelsByWork.${kind} must be a non-empty string` };
+      if (!dedupedModels?.includes(model)) return { ok: false, error: `modelsByWork.${kind} must be in models` };
+    }
+  }
+
   const policy: AgentPolicy = {
     ...(r as unknown as AgentPolicy),
     routes: (r.routes as string[] | undefined) ?? [],
     ...(dedupedModels !== undefined ? { models: dedupedModels } : {}),
   };
+  if (policy.modelsByWork && Object.keys(policy.modelsByWork).length === 0) delete policy.modelsByWork;
   return { ok: true, policy };
+}
+
+/** M2 (GAP-552): the choices for kinds of work that do not name a removed model. What loses its choice runs on `currentModel`. */
+export function modelsByWorkWithout(modelsByWork: ModelsByWork | undefined, removed: ReadonlySet<string>): ModelsByWork | undefined {
+  const kept = Object.entries(modelsByWork ?? {}).filter(([, m]) => !removed.has(m));
+  return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
 /**
@@ -273,9 +337,13 @@ export function applyModelsRemoval(policy: AgentPolicy, removed: Iterable<string
     delete next.currentModel;
     delete next.primaryModel;
     delete next.secondaryModel;
+    delete next.modelsByWork;
     return next;
   }
   next.models = remaining;
+  const byWork = modelsByWorkWithout(next.modelsByWork, remSet);
+  if (byWork) next.modelsByWork = byWork;
+  else delete next.modelsByWork;
 
   let current = policy.currentModel;
   let primary = policy.primaryModel;
@@ -332,6 +400,7 @@ export type EffectiveAgentModels = {
   currentModel: string | null;
   primaryModel: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
 };
 
 /**
@@ -368,12 +437,23 @@ export function effectiveAgentModels(policy?: AgentPolicy, defaultModel?: string
     currentModel: current,
     primaryModel: primary,
     secondaryModel: secondary,
+    ...(policy.modelsByWork ? { modelsByWork: { ...policy.modelsByWork } } : {}),
   };
+}
+
+/** E1: a stored policy written before host grants were checked. An entry that grants nothing is dropped, so other changes to the policy still save. */
+function withValidHosts(id: string, policy: AgentPolicy): AgentPolicy {
+  if (!Array.isArray(policy.hosts)) return policy;
+  const hosts = policy.hosts.filter((h) => typeof h === 'string' && parseHostGrant(h));
+  if (hosts.length === policy.hosts.length) return policy;
+  console.warn(`[policy] ${id}: ignored ${policy.hosts.length - hosts.length} host grant(s) that are * or an address; grant the host by name`);
+  return { ...policy, hosts };
 }
 
 export class PolicyStore {
   private readonly policies = new Map<string, AgentPolicy>();
   private readonly ephemeralIds = new Set<string>();
+  private readonly files?: StateDir<AgentPolicy>;
 
   constructor(
     private readonly dir?: string,
@@ -381,10 +461,20 @@ export class PolicyStore {
   ) {
     if (!dir) return;
     mkdirSync(dir, { recursive: true });
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith('.json')) continue;
-      this.policies.set(name.slice(0, -5), JSON.parse(readFileSync(join(dir, name), 'utf8')) as AgentPolicy);
-    }
+    this.files = new StateDir<AgentPolicy>(dir, {
+      parse: (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not a policy');
+        return raw as AgentPolicy;
+      },
+    });
+    for (const [id, policy] of this.files.load()) this.policies.set(id, withValidHosts(id, policy));
+    // Never the fallback: that is what an agent with no policy gets, and this one had limits of its own.
+    for (const id of this.files.damaged()) if (!this.policies.has(id)) this.policies.set(id, structuredClone(UNREADABLE));
+  }
+
+  /** R2: true when the policy on disk cannot be read, so what is served is its previous copy or nothing at all. */
+  isDamaged(agentId: string): boolean {
+    return this.files?.isDamaged(agentId) ?? false;
   }
 
   get(agentId: string): AgentPolicy {
@@ -418,6 +508,8 @@ export class PolicyStore {
           try {
             mkdirSync(to, { recursive: true });
             moveFile(from, join(to, `${id}.json`));
+            // The previous copy goes with it: left behind, it would bring the policy back.
+            if (existsSync(`${from}.prev`)) moveFile(`${from}.prev`, join(to, `${id}.json.prev`));
           } catch (err) {
             console.error(`[control-plane] policy ${id} not archived: ${err instanceof Error ? err.message : String(err)}`);
             continue;
@@ -442,13 +534,9 @@ export class PolicyStore {
     this.policies.delete(agentId);
   }
 
+  /** A helper run's policy stays in memory when it changes (a model retired while it works, for one). */
   set(agentId: string, policy: AgentPolicy): void {
+    if (!this.ephemeralIds.has(agentId)) this.files?.write(agentId, policy);
     this.policies.set(agentId, policy);
-    this.ephemeralIds.delete(agentId);
-    if (!this.dir) return;
-    const path = join(this.dir, `${agentId}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(policy, null, 2));
-    renameSync(tmp, path);
   }
 }

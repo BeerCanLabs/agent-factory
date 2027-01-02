@@ -52,7 +52,7 @@ Always-on services (desired count 1 unless noted):
 
 | Service | Task size in `ecs.tf` | Notes |
 |---|---|---|
-| Control plane | 512 CPU (0.5 vCPU), 1024 MB | Single ledger writer |
+| Control plane | 1024 CPU (1 vCPU), 2048 MB; the Starter tier uses 512 / 1024 | Single ledger writer |
 | Gatekeeper-egress | 512 CPU, 1024 MB | `gatekeeper_egress_count` default 1 |
 | Gatekeeper-ingress | 256 CPU (0.25 vCPU), 512 MB | Discord mailbox; still runs even if unused |
 | Console | 512 CPU, 1024 MB | Only if `console_image` is set |
@@ -69,26 +69,29 @@ Using those on-demand rates and 730 hours/month (`HOURS_PER_MONTH` in the same f
 
 | Always-on task | Approx. Fargate compute / month |
 |---|---|
-| Control plane (0.5 vCPU, 1 GB) | ~$18 |
-| Gatekeeper-egress (same) | ~$18 |
+| Control plane (1 vCPU, 2 GB; about half that on Starter) | ~$36 |
+| Gatekeeper-egress (0.5 vCPU, 1 GB), only with NAT gateways; otherwise it runs on the outbound host | ~$18 |
 | Gatekeeper-ingress (0.25 vCPU, 0.5 GB) | ~$9 |
 | Console, if deployed (0.5 vCPU, 1 GB) | ~$18 |
-| **Subtotal, Fargate house services (with console)** | **~$63** |
+| **Subtotal, Fargate house services (with console, without NAT)** | **~$63** |
 
-That is **not** the full AWS bill. The same README states there are no NAT gateways, and that fixed costs also include:
+That is **not** the full AWS bill. The installer shows an itemized estimate for each tier before it changes anything (`packages/installer/src/install-cost.mjs`). A test compares its counts with what Terraform plans. At us-east-1 list prices, for a quiet factory, with no model spend, traffic charges or credits:
 
-- An **Application Load Balancer**
-- **Four interface VPC endpoints, billed hourly per AZ, in two AZs**
-- **EFS** (ledger) and S3 (mind, ledger checkpoints with Object Lock)
-- CloudWatch logs and metrics
+| Tier | With a load balancer | Behind the free Cloudflare tunnel |
+|---|---|---|
+| Starter (one zone) | ~$138/month | ~$115/month |
+| Standard (two zones) | ~$219/month | ~$189/month |
+| Enterprise (three zones, NAT gateways) | ~$460/month | ~$469/month |
 
-Those line items are not priced in the repo. Using commonly published AWS *list* prices for us-east-1 (external estimate, confirm in the AWS calculator before promising a number):
+The largest fixed lines, besides the always-on tasks:
 
-- ALB: on the order of $16/month plus light LCU usage (~$5–15 for a small factory)
-- Interface VPC endpoints: 4 endpoints × 2 AZs × ~$0.01/hour ≈ **$58/month**, plus per-GB data processing — often the single largest *fixed* line for a quiet factory
-- EFS, S3, logs: typically a few dollars to a couple of tens of dollars at this scale, depending on log retention and ledger size
+- **Interface VPC endpoints**, about $7.30 a month each per zone. Starter and Standard have the four an agent needs to start: $29 in one zone, $58 in two. Enterprise has seven in three zones: $153. They are why an agent can start without any path to the internet.
+- **NAT gateways** (Enterprise only), about $37 a month per zone with the public address.
+- **Application Load Balancer**, about $32 with light use and two public addresses. The Cloudflare tunnel replaces it on Starter and Standard.
 
-**Planning band for AWS infrastructure, quiet factory, us-east-1, no model spend, no credits: about $140–220/month.** The VPC endpoints and always-on tasks dominate. This is the most important cost surprise for a small nonprofit.
+An install that names no tier gets the module's own defaults: two zones, all seven endpoints, the load balancer, AWS WAF and Container Insights, about **$263/month**.
+
+**Check the AWS calculator for your region before you promise a number.** Storage is a few dollars at this scale. Old versions of agent memory are kept for 90 days and then removed, except the newest 10 of each file.
 
 **Compose on one host** (`landing-zones/compose/README.md`) avoids most of that AWS fixed cost (you pay for the host only) but is a weaker trust boundary and the local ledger is not write-once unless pointed at an Object Lock bucket. **GCP** has a landing zone; **Azure** is interview notes only (`landing-zones/azure/README.md`). Neither publishes a cost table in-repo.
 
@@ -114,7 +117,7 @@ The factory does not bill adopters, take a card, or split costs by organization.
 Assumptions shared by both scenarios:
 
 - One dedicated factory on the AWS reference landing zone in `us-east-1`, on-demand Fargate (not Spot), console deployed, quiet webhook traffic.
-- Infrastructure mid-point **$180/month** (see the band in §1.2). This is the line that does not shrink when the agents are idle.
+- Infrastructure mid-point **$180/month** (between the Starter and Standard figures in §1.2). This is the line that does not shrink when the agents are idle.
 - Model mix is Bedrock catalog rates from `variables.tf`. No prompt caching discount is assumed (the pricer supports cache rates, but we do not have measured cache hit rates).
 - Three to six agents, used on weekdays, with a person in the loop for outbound mail.
 - No ChMS/SMS/Microsoft usage, because those integrations are not available (see `connectors-and-integrations.md`).
@@ -158,6 +161,7 @@ A **Compose host** or a **hosted-for-you** shared platform (not built) would cha
 
 - `GET /api/v1/spend` — fleet spend summary
 - `GET /api/v1/spend/report?period=current|last` — AI by agent, cloud bill summary, compute attribution (`packages/control-plane/src/spend.ts`)
+- `GET /api/v1/spend/work?period=current|last` — the month's AI model spend split by what started the work: `conversation`, `schedule`, `background` (background tasks), `helper`, `agent` (another agent woke it), `event` (webhooks, queues and factory events), `checks` (activation checks), `other` (a job started by hand or through the API) and `unknown`. It is added up from the ledger's own rows, so the parts always make the ledger's total; `notConversation` is the share that is not known to be conversation. A schedule's helpers count as `helper`. It includes activation checks, which `/spend` may leave out. Read it before choosing a cheaper model for scheduled, background or helper work (`docs/CREATING_AGENTS.md`)
 - `GET /api/v1/spend/compute` — live house services and agent tasks, with estimated monthly Fargate cost from the rates in §1.2
 - `GET /api/v1/spend/budgets` — factory-level budget documents
 - Console **FinOps** view (`packages/console/src/views/FinOpsView.tsx`)

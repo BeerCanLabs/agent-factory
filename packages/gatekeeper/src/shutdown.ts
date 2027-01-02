@@ -13,6 +13,13 @@ export type ShutdownOptions = {
   name: string;
   /** How long in-flight requests may run before their connections are closed. Default 20 s. */
   graceMs?: number;
+  /** Resolves when no work is left that outlives its connection. Waited for within `graceMs`. */
+  idle?: () => Promise<void>;
+  /** Ends the work still running when `graceMs` is over. */
+  abandon?: () => void;
+  /** Resolves when everything that must be written before the exit is written. Waited for at most `flushMs` (default 5 s). */
+  flush?: () => Promise<void>;
+  flushMs?: number;
   /** For tests: the signal source and the exit call. Default: the process. */
   proc?: Pick<EventEmitter, 'on'>;
   exit?: (code: number) => void;
@@ -43,19 +50,22 @@ export function installGracefulShutdown(server: http.Server, opts: ShutdownOptio
         done = true;
         clearTimeout(timer);
         clearInterval(sweep);
-        console.log(`[${opts.name}] stopped${forced ? ` (${forced} open connection${forced === 1 ? '' : 's'} closed at the deadline)` : ''}`);
-        resolve();
-        exit(0);
+        void Promise.race([Promise.resolve(opts.flush?.()).then(() => true, () => false), new Promise<boolean>((r) => setTimeout(() => r(false), opts.flushMs ?? 5_000))]).then((flushed) => {
+          console.log(`[${opts.name}] stopped${forced ? ` (${forced} open connection${forced === 1 ? '' : 's'} closed at the deadline)` : ''}${flushed ? '' : ' (not everything was written)'}`);
+          resolve();
+          exit(0);
+        });
       };
       const timer = setTimeout(() => {
         const left = open.size;
+        opts.abandon?.();
         server.closeAllConnections();
         finish(left);
       }, graceMs);
       const sweep = setInterval(() => server.closeIdleConnections(), 250);
       timer.unref?.();
       sweep.unref?.();
-      server.close(() => finish(0));
+      server.close(() => void Promise.resolve(opts.idle?.()).then(() => finish(0), () => finish(0)));
       server.closeIdleConnections();
     }));
   const proc = opts.proc ?? process;

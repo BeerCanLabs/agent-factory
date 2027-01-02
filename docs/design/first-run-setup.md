@@ -89,7 +89,8 @@ Code properties:
 - **Single use:** the first correct code moves the state to `claimed` and is consumed (ledger row
   `SETUP_CODE_CONSUMED:<issue id>`, so a restart cannot replay it). The browser that presented it gets a setup session:
   an HttpOnly, Secure, SameSite=Strict cookie on the console origin, 30 minutes idle and 2 hours absolute, bound to
-  the issue id. Losing the session means a reissue, not a replay.
+  the issue id. Losing the session means a reissue, not a replay. A reissued code starts a new session and keeps the
+  sign-in provider and first admin already saved, so an expired session does not force those steps again.
 - **Rate limits:** 5 failed attempts per 15 minutes per factory (today's `BOOTSTRAP_MAX_FAILURES`), plus 10 per hour per
   client address. Beyond that, 429 with `retry-after`. Every failure is ledgered (no code material). The error never says
   whether a code was close, expired or used until the caller presents the right code (same rule as `first-admin.ts`).
@@ -106,7 +107,9 @@ The setup session holder fills one form:
   `IDP_<KIND>_CLIENT_SECRET` (AWS: `factory/<environment>/IDP_<KIND>_CLIENT_SECRET`, which the control plane may already
   create and write but, as with agent secrets, the setup routes never read back), then stored as `clientSecretRef`.
   Never echoed, logged or returned. An adopter who prefers to manage the secret can instead name an existing secret.
-- **The redirect URI to register** is shown with a copy button: `https://<auth host>/api/v1/auth/<kind>/callback`.
+- **The redirect URIs to register** are shown with a copy button. Sign-in finishes on the host it started on, so the
+  page lists `<host>/api/v1/auth/<kind>/callback` for the login host and for every host in
+  `FACTORY_LOGIN_ALLOWED_ORIGINS` (typically the factory host and the auth host).
 - **Admin identity:** the email the provider will assert (verified) for the first admin. For Entra, it must sit in the
   chosen tenant; for allowed domains, it must match one.
 

@@ -4,8 +4,7 @@
 #                              default route is the egress point, or none.
 #   agent subnets (private):  agent tasks only. NO NAT, NO IGW route. Their reachable set is the
 #                             control plane, the gatekeeper-egress, and the AWS endpoints needed to start a task
-#                             (ECR, S3 layers + mind, Secrets Manager, Logs). Only the S3 endpoint's policy is
-#                             locked to this account today; the interface endpoints allow any principal (GAP-264).
+#                             (ECR, S3 layers + mind, Secrets Manager, Logs). Every endpoint's policy names this account.
 # Existing-VPC mode (existing_vpc_id set) does not create the factory VPC, its internet gateway, edge or service
 # subnets, route tables, or the service-tier gateway endpoints: the operator's VPC and subnets are used instead. The
 # moved blocks below map each now-counted resource's old address to [0], so default mode plans no change.
@@ -42,13 +41,13 @@ locals {
   # Placement existing puts them across the peering, where CIDR rules are used by design (one rule shape for both sides, no peer-group references).
   agents_same_vpc_as_services = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island"
 
-  edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
+  edge_subnet_ids    = var.existing_vpc_id == null ? concat(aws_subnet.edge[*].id, aws_subnet.edge_alb_ha[*].id) : var.existing_edge_subnet_ids
   service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_vpc_service_placement == "island" ? local.island_service_subnet_ids : var.existing_service_subnet_ids
   agents_subnet_ids  = aws_subnet.agents[*].id
   # Option B (operator_nat) egress subnets are the operator's; every other mode and placement has none.
   egress_subnet_ids = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? var.existing_egress_subnet_ids : []
 
-  edge_subnet_cidrs    = var.existing_vpc_id == null ? aws_subnet.edge[*].cidr_block : data.aws_subnet.existing_edge[*].cidr_block
+  edge_subnet_cidrs    = var.existing_vpc_id == null ? concat(aws_subnet.edge[*].cidr_block, aws_subnet.edge_alb_ha[*].cidr_block) : data.aws_subnet.existing_edge[*].cidr_block
   # Island placement: the island service subnets.
   service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : var.existing_vpc_service_placement == "island" ? local.island_service_subnet_cidrs : data.aws_subnet.existing_service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
@@ -88,8 +87,8 @@ locals {
   island_egress_subnet_cidrs = data.aws_subnet.existing_egress[*].cidr_block
 
   # The island's only routes: one per existing service subnet CIDR (placement existing) or per egress subnet CIDR (option B,
-  # island placement), via the peering. Empty in default mode, and under island placement without option B (both data sources
-  # have count 0). Never 0.0.0.0/0, and never an internet, NAT or transit gateway. Every field of the provider's route object is listed.
+  # island placement), via the peering. Empty in default mode. Never 0.0.0.0/0, in any mode or tier (E6, GAP-480).
+  # Every field of the provider's route object is listed.
   agents_peering_routes = var.existing_vpc_id == null ? [] : [
     for c in concat(data.aws_subnet.existing_service[*].cidr_block, local.island_egress_subnet_cidrs) : {
       cidr_block                 = c
@@ -177,6 +176,16 @@ resource "aws_subnet" "edge" {
   tags                    = { Name = "${local.name}-edge-${count.index}" }
 }
 
+# 1-AZ install with a public ALB: AWS requires the load balancer in two AZs. This extra edge subnet is ALB-only.
+resource "aws_subnet" "edge_alb_ha" {
+  count                   = local.alb_ha_edge ? 1 : 0
+  vpc_id                  = local.edge_vpc_id
+  cidr_block              = cidrsubnet(local.edge_vpc_cidr, 8, 21)
+  availability_zone       = data.aws_availability_zones.available.names[1]
+  map_public_ip_on_launch = false
+  tags                    = { Name = "${local.name}-edge-alb-ha" }
+}
+
 # The table that used to serve the service subnets (IGW default route) is now the edge table; the service subnets move
 # to service_private below, so no service has an internet route of its own.
 moved {
@@ -207,6 +216,12 @@ moved {
 resource "aws_route_table_association" "edge" {
   count          = var.existing_vpc_id == null ? var.az_count : 0
   subnet_id      = local.edge_subnet_ids[count.index]
+  route_table_id = aws_route_table.edge[0].id
+}
+
+resource "aws_route_table_association" "edge_alb_ha" {
+  count          = local.alb_ha_edge ? 1 : 0
+  subnet_id      = local.edge_subnet_ids[var.az_count]
   route_table_id = aws_route_table.edge[0].id
 }
 
@@ -253,6 +268,8 @@ resource "aws_route_table" "agents" {
   vpc_id = local.agents_vpc_id
   route  = local.agents_peering_routes
   tags   = { Name = "${local.name}-agents-no-egress" }
+  # Upgrade order (GAP-480): the endpoints a task needs to start exist before an older install's default route goes.
+  depends_on = [aws_vpc_endpoint.interface]
 }
 
 resource "aws_route_table_association" "agents" {
@@ -398,6 +415,18 @@ resource "aws_security_group" "control_plane" {
   vpc_id = local.service_vpc_id
 }
 
+# P3 (GAP-481): the console and Garrison have their own groups, with only the ports each uses.
+resource "aws_security_group" "console" {
+  name   = "${local.name}-console"
+  vpc_id = local.service_vpc_id
+}
+
+resource "aws_security_group" "garrison" {
+  count  = local.garrison_on ? 1 : 0
+  name   = "${local.name}-garrison"
+  vpc_id = local.service_vpc_id
+}
+
 resource "aws_security_group" "gatekeeper_egress" {
   name   = "${local.name}-gatekeeper-egress"
   vpc_id = local.gatekeeper_egress_vpc_id
@@ -410,15 +439,16 @@ resource "aws_security_group" "gatekeeper_ingress" {
 
 # E1/E6: the agents' egress is declared inline, so Terraform owns the group's whole egress list. Any rule added by
 # hand (as the all-protocol 0.0.0.0/0 rule added with the AWS CLI on 2026-09-25 was) is revoked by the next apply.
-# Agents reach only the control plane, the gatekeeper-egress, the VPC interface endpoints (their policies are not yet
-# account-locked, GAP-264), S3 through its VPC endpoint (account-locked), the VPC resolver, and the ECS task
+# Agents reach only the control plane, the gatekeeper-egress, the VPC interface endpoints and S3 through its VPC endpoint
+# (each accepts only this account), the VPC resolver, and the ECS task
 # metadata/credentials address. Nothing else, and never the internet.
 resource "aws_security_group" "agents" {
   name   = "${local.name}-agents"
   vpc_id = local.agents_vpc_id
   # Under option B the 8081 egress references the gatekeeper-egress group in the operator VPC, which resolves only once the
   # peering exists. Count-gated resource, so an empty list in every other mode (no new dependency there).
-  depends_on = [aws_vpc_peering_connection.island]
+  # The endpoints exist before an older install's open 443 rule is replaced (GAP-480), so agents keep starting.
+  depends_on = [aws_vpc_peering_connection.island, aws_vpc_endpoint.interface]
 
   egress {
     protocol        = "tcp"
@@ -488,15 +518,26 @@ locals {
   # sources are the island CIDR, not a group reference. Under island placement (and default mode) the agents share the
   # services' VPC, so cp_from_ag and gw_from_ag reference the agents security group, except gw_from_ag and cp_from_gw under
   # option B (operator_nat), which are removed here and replaced by the CIDR rules below (the gatekeeper-egress is in the operator VPC). Load balancer ingress is in alb.tf (§6.12 A1).
+  # AWS stores one rule per destination SG, protocol, ports and source. When the public ALB is omitted, the Cloudflare
+  # tunnel sidecar and gatekeeper-ingress wake/handoff share that 8088 path, so they are one rule (cp_from_dm).
   ingress = merge({
+    cp_from_console = [aws_security_group.control_plane.id, 8088, aws_security_group.console.id, "factory API from console"]
+    }, !local.garrison_on ? {} : merge({
+      cp_from_garrison      = [aws_security_group.control_plane.id, 8088, aws_security_group.garrison[0].id, "factory API from Garrison"]
+      garrison_from_console = [aws_security_group.garrison[0].id, 3000, aws_security_group.console.id, "Garrison from console"]
+      }, local.alb_enabled ? {
+      garrison_from_alb = [aws_security_group.garrison[0].id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
+    } : {}), local.alb_enabled ? {
     cp_from_alb       = [aws_security_group.control_plane.id, 8088, aws_security_group.alb.id, "API via ALB"]
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
-    garrison_from_alb = [aws_security_group.control_plane.id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
-    garrison_from_cp  = [aws_security_group.control_plane.id, 3000, aws_security_group.control_plane.id, "Garrison from console"]
-    console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
-    cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
+    console_from_alb  = [aws_security_group.console.id, 3000, aws_security_group.alb.id, "console via ALB"]
+    console_probe_alb = [aws_security_group.console.id, 3001, aws_security_group.alb.id, "console private health probe"]
+    } : {}, var.enable_cloudflare_tunnel ? {
+    console_from_tunnel = [aws_security_group.console.id, 3000, aws_security_group.gatekeeper_ingress.id, "console via Cloudflare tunnel sidecar"]
+    } : {}, {
+    cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from itself"]
     cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
-    cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "gatekeeper-ingress wake/handoff"]
+    cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, local.alb_enabled ? "gatekeeper-ingress wake/handoff" : "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]
     ep_from_vpc       = [aws_security_group.endpoints.id, 443, "agents_vpc", "AWS APIs via endpoints"]
@@ -517,6 +558,13 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   # The CIDR sources are the agents tier (the endpoints SG and, under placement existing only, cp_from_ag and gw_from_ag; island placement uses the agents SG reference, except gw_from_ag under option B, which has CIDR rules in gatekeeper_egress_cidr).
   cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
   description = each.value[3]
+
+  lifecycle {
+    precondition {
+      condition     = length(local.ingress) == length(distinct([for v in values(local.ingress) : "${v[0]}:${v[1]}:${v[2]}"]))
+      error_message = "local.ingress defines the same destination security group, port, and source more than once. AWS rejects the second rule as a duplicate."
+    }
+  }
 }
 
 # Option B (operator_nat): gatekeeper-egress is in the operator VPC, and its 8081 ingress deliberately uses CIDR rules
@@ -566,6 +614,7 @@ resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egres
 # Platform egress, tightened (private network). The ALB reaches only targets inside the VPC. The control plane,
 # gatekeeper-egress and gatekeeper-ingress reach anything inside the VPC (each target's ingress names its source) and
 # the internet only on 443 (and 80 for redirects/OCSP), through the egress point egress_mode declares (egress.tf).
+# When enable_cloudflare_tunnel is on, gatekeeper-ingress also reaches Cloudflare Tunnel on TCP and UDP 7844.
 # Keymaster reaches auth.x.ai / auth.openai.com, gatekeeper-egress the model and tool APIs, gatekeeper-ingress
 # Discord and Buzz. Agents have no internet egress at all (E6).
 # S19: under island placement the control plane gets no 443/80 rule to the internet. Its only way out is 8081 to the
@@ -579,8 +628,48 @@ locals {
       }, k == "cp" && var.existing_vpc_service_placement == "island" ? {} : {
       "${k}_https" = [sg, "tcp", 443, "0.0.0.0/0"]
       "${k}_http"  = [sg, "tcp", 80, "0.0.0.0/0"]
-    })]...)
+    })]...),
+    # cloudflared connects to Cloudflare on 7844 (QUIC/UDP and HTTP/2/TCP). Only the ingress sidecar needs this.
+    var.enable_cloudflare_tunnel ? {
+      dm_tunnel_tcp = [aws_security_group.gatekeeper_ingress.id, "tcp", 7844, "0.0.0.0/0"]
+      dm_tunnel_udp = [aws_security_group.gatekeeper_ingress.id, "udp", 7844, "0.0.0.0/0"]
+    } : {},
   )
+}
+
+# P3 (GAP-481): what the console and Garrison may reach. The factory API, each other's port, DNS, and what ECS needs to
+# start the task and write its logs (ECR, S3 layers, CloudWatch Logs). Those have private endpoints wherever the services
+# share the endpoints' VPC; under placement existing the services are in the operator's VPC, which has its own path (NAT
+# or its own endpoints), so 443 is not narrowed there.
+locals {
+  web_groups = merge({ console = aws_security_group.console.id }, local.garrison_on ? { garrison = aws_security_group.garrison[0].id } : {})
+  # [sg, protocol, from, to, destination sg or null, prefix list or null, cidr or null, description]
+  web_egress = merge(
+    merge([for k, sg in local.web_groups : merge(
+      { "${k}_to_cp" = [sg, "tcp", 8088, 8088, aws_security_group.control_plane.id, null, null, "factory API"] },
+      { for p in setproduct(["udp", "tcp"], local.service_vpc_cidrs) : "${k}_dns_${p[0]}_${replace(replace(p[1], ".", "_"), "/", "_")}" => [sg, p[0], 53, 53, null, null, p[1], "DNS inside the VPC"] },
+      local.agents_same_vpc_as_services ? {
+        "${k}_to_endpoints" = [sg, "tcp", 443, 443, aws_security_group.endpoints.id, null, null, "image pull and logs via endpoints"]
+        "${k}_to_s3"        = [sg, "tcp", 443, 443, null, aws_vpc_endpoint.s3.prefix_list_id, null, "image layers via the S3 gateway endpoint"]
+        } : {
+        "${k}_to_https" = [sg, "tcp", 443, 443, null, null, "0.0.0.0/0", "image pull and logs through the operator's own egress"]
+      },
+    )]...),
+    local.garrison_on ? { console_to_garrison = [aws_security_group.console.id, "tcp", 3000, 3000, aws_security_group.garrison[0].id, null, null, "Garrison"] } : {},
+    local.addons_on ? { console_to_addons = [aws_security_group.console.id, "tcp", 1024, 65535, aws_security_group.addons[0].id, null, null, "add-on services"] } : {},
+  )
+}
+
+resource "aws_vpc_security_group_egress_rule" "web" {
+  for_each                     = local.web_egress
+  security_group_id            = each.value[0]
+  ip_protocol                  = each.value[1]
+  from_port                    = each.value[2]
+  to_port                      = each.value[3]
+  referenced_security_group_id = each.value[4]
+  prefix_list_id               = each.value[5]
+  cidr_ipv4                    = each.value[6]
+  description                  = each.value[7]
 }
 
 # S19: island placement without option B, the control plane reaches the gatekeeper-egress (same VPC) by security group
@@ -618,6 +707,21 @@ resource "aws_vpc_security_group_egress_rule" "service" {
   from_port         = each.value[2]
   to_port           = each.value[2]
   cidr_ipv4         = each.value[3]
+}
+
+# rc.9 tunnel mode recorded the same AWS 8088 rule twice (`cp_from_dm` and `cp_from_tunnel`). A `removed` block
+# cannot name one for_each instance, so the leftover address is moved to its own resource and then forgotten
+# without deleting the live rule that `cp_from_dm` still manages.
+moved {
+  from = aws_vpc_security_group_ingress_rule.rules["cp_from_tunnel"]
+  to   = aws_vpc_security_group_ingress_rule.cp_from_tunnel_retired
+}
+
+removed {
+  from = aws_vpc_security_group_ingress_rule.cp_from_tunnel_retired
+  lifecycle {
+    destroy = false
+  }
 }
 
 # The agents' egress rules used to be separate resources; they are now the inline `egress` blocks on
@@ -666,9 +770,7 @@ removed {
 }
 
 # ---- endpoints --------------------------------------------------------------------------------
-# GAP-264 (open): despite its name, `endpoint_same_account` has no condition, so the interface endpoints accept any
-# principal, including credentials from another account. Only the S3 endpoint below is locked to this account
-# (aws:PrincipalAccount). Adding the condition here is the follow-up.
+# E6 (GAP-264, GAP-482): every interface endpoint accepts only this account's identities, like the S3 endpoint below.
 
 data "aws_iam_policy_document" "endpoint_same_account" {
   statement {
@@ -679,20 +781,26 @@ data "aws_iam_policy_document" "endpoint_same_account" {
       type        = "*"
       identifiers = ["*"]
     }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:PrincipalAccount"
+      values   = [var.account_id]
+    }
   }
 }
 
 locals {
-  # Three branches. Default (no existing VPC): the full historical set in the agents subnets (ECR, logs, secretsmanager,
-  # bedrock-runtime, sts, ecs, ssm, monitoring). Island placement (S17): the E0-final set from
-  # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: unchanged, only what a
-  # task needs to start: ECR (api, dkr) and logs, plus secretsmanager only when some agent declares secrets.
-  interface_endpoint_services = var.existing_vpc_id == null ? [
-    "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
-    ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(
-    ["ecr.api", "ecr.dkr", "logs"],
-    anytrue([for a in var.agents : length(a.secrets) > 0]) ? ["secretsmanager"] : [],
-  )
+  # What an agent or add-on task needs to start, log and read its declared secrets. Every mode has at least these, because
+  # agent subnets have no other path (E6). secretsmanager is always here: agents registered through the API may declare
+  # secrets this module never sees.
+  startup_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "secretsmanager"]
+
+  # Default (no existing VPC), vpc_endpoints_mode = all: the full historical set in the agents subnets (ECR, logs, secretsmanager,
+  # bedrock-runtime, sts, ecs); minimal: startup_endpoint_services only. Island placement (S17): the E0-final set from
+  # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: startup_endpoint_services.
+  interface_endpoint_services = var.existing_vpc_id == null && var.vpc_endpoints_mode != "all" ? local.startup_endpoint_services : var.existing_vpc_id == null ? [
+    "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs",
+    ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : local.startup_endpoint_services
 
   # Island placement (S17): the E0-final set from docs/island-privatelink-investigation.md. secretsmanager is
   # unconditional (the control plane needs it); ec2 is added for property-manager; monitoring and ssm are dropped.
@@ -866,7 +974,7 @@ resource "aws_route53_zone_association" "edge" {
 }
 
 resource "aws_service_discovery_service" "svc" {
-  for_each = toset(["control-plane", "gatekeeper-egress", "gatekeeper-ingress", "garrison"])
+  for_each = toset(["control-plane", "gatekeeper-egress", "gatekeeper-ingress", "garrison", "console"])
   name     = each.key
   dns_config {
     namespace_id   = aws_service_discovery_private_dns_namespace.factory.id

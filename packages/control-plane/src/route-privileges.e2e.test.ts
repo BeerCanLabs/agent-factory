@@ -63,6 +63,7 @@ const ATTESTATION = { privilege: 'ledger.attest-run-actor', role: 'gatekeeper-eg
 const SKILL = 'x';
 const ROUTES: RouteRow[] = [
   // viewer
+  { method: 'GET', path: '/api/v1/ready-pool', privilege: 'agents.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/runtime', privilege: 'agents.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/agents', privilege: 'agents.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/registry/agents', privilege: 'agents.read', role: 'viewer' },
@@ -95,6 +96,9 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/ledger', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/ledger/verify', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/auth/legacy-credentials', privilege: 'ledger.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/egress/undeclared-actions', privilege: 'policy.set', role: 'admin' },
+  { method: 'GET', path: '/api/v1/agents/castle/action-grants', privilege: 'policy.read', role: 'viewer' },
+  { method: 'PUT', path: '/api/v1/agents/nope/action-grants', privilege: 'policy.set', role: 'admin', body: {} },
   { method: 'GET', path: '/api/v1/models', privilege: 'models.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/models/probe', privilege: 'models.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/metrics', privilege: 'metrics.read', role: 'viewer' },
@@ -102,6 +106,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/triage', privilege: 'triage.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend/report', privilege: 'spend.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/spend/work', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend/compute', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/spend/budgets', privilege: 'spend.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/approvals', privilege: 'approvals.read', role: 'viewer' },
@@ -118,6 +123,9 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/registry/skills', privilege: 'skills.version.add', role: 'admin', body: {} },
   { method: 'GET', path: `/api/v1/skills/${SKILL}/adopters`, privilege: 'skills.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/agents/castle/skills', privilege: 'config.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/connectors', privilege: 'systems.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/connectors/gmail', privilege: 'systems.read', role: 'viewer' },
+  { method: 'POST', path: '/api/v1/connectors/gmail/add', privilege: 'systems.decide', role: 'admin', body: {} },
   { method: 'GET', path: '/api/v1/systems', privilege: 'systems.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/systems/nope', privilege: 'systems.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/system-templates', privilege: 'systems.decide', role: 'admin' },
@@ -151,6 +159,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/runs/nope/cancel', privilege: 'runs.cancel', role: 'operator', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/conversation', privilege: 'agents.converse', role: 'operator', body: {} },
   { method: 'GET', path: '/api/v1/agents/nope/replies', privilege: 'agents.converse', role: 'operator' },
+  { method: 'POST', path: '/api/v1/agents/nope/handback', privilege: 'agents.converse', role: 'operator', body: {} },
   { method: 'GET', path: '/api/v1/agents/nope/pending-actions', privilege: 'agents.converse', role: 'operator' },
   { method: 'POST', path: '/api/v1/agents/nope/pending-actions/pa_nope', privilege: 'agents.converse', role: 'operator', body: { decision: 'confirm' } },
   { method: 'POST', path: '/api/v1/agents/nope/conversation-requests', privilege: 'agents.converse', role: 'operator', body: {} },
@@ -193,7 +202,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/gatekeeper-egress/approvals', privilege: 'egress.approvals.request', role: 'gatekeeper-egress', body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/holds', privilege: 'egress.holds.create', role: 'gatekeeper-egress', body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/approvals/nope/consume', privilege: 'egress.approvals.consume', role: 'gatekeeper-egress', body: {} },
-  { method: 'POST', path: '/api/v1/gatekeeper-egress/keymaster/checkout', privilege: 'egress.keymaster.checkout', role: 'gatekeeper-egress', body: {} },
+  { method: 'POST', path: '/api/v1/gatekeeper-egress/keymaster/checkout', privilege: 'egress.keymaster.checkout', role: 'gatekeeper-egress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/progress', privilege: 'egress.progress.report', role: 'gatekeeper-egress', body: {} },
   { method: 'GET', path: '/api/v1/gatekeeper-egress/routes', privilege: 'egress.routes.read', role: 'gatekeeper-egress' },
   { method: 'GET', path: '/api/v1/models/internal/catalog', privilege: 'egress.models.read', role: 'gatekeeper-egress' },
@@ -202,11 +211,20 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/gatekeeper-egress/subscription-windows', privilege: 'egress.subscription-windows.read', role: 'gatekeeper-egress', exclusive: true },
   { method: 'PUT', path: '/api/v1/gatekeeper-egress/subscription-windows/nope', privilege: 'egress.subscription-windows.write', role: 'gatekeeper-egress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/runs/nope/failover', privilege: 'egress.models.failover', role: 'gatekeeper-egress', exclusive: true, body: {} },
+  { method: 'POST', path: '/api/v1/gatekeeper-egress/addons/assertion', privilege: 'egress.addons.assertion', role: 'gatekeeper-egress', exclusive: true, body: {} },
   // admin
+  { method: 'PUT', path: '/api/v1/ready-pool', privilege: 'runtime.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/runtime', privilege: 'runtime.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/fleet/state', privilege: 'fleet.state.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/subagents', privilege: 'registry.register', role: 'admin', body: {} },
+  { method: 'GET', path: '/api/v1/addons', privilege: 'addons.read', role: 'admin' },
+  { method: 'GET', path: '/api/v1/addons/nope', privilege: 'addons.read', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/addons/nope', privilege: 'addons.manage', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/addons/nope', privilege: 'addons.manage', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/addons/nope/setup-approval', privilege: 'policy.set', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/addons/nope/setup-approval', privilege: 'policy.set', role: 'admin' },
+  { method: 'POST', path: '/api/v1/addons/nope/setup-approval/resume', privilege: 'policy.set', role: 'admin' },
   { method: 'PUT', path: '/api/v1/registry/subagents/x/models', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/registry/agents/nope/budget', privilege: 'registry.budget.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents/nope/retire', privilege: 'registry.retire', role: 'admin', body: {} },
@@ -225,10 +243,21 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/factory-manager/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/agent-builder/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/skill-builder/admit', privilege: 'registry.register', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/finley/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/models/admit', privilege: 'models.manage', role: 'admin', body: { name: 'm', provider: 'p', id: 'i' } },
   { method: 'PUT', path: '/api/v1/models/m/pricing', privilege: 'models.manage', role: 'admin', body: { price: { inputPerMTok: 1, outputPerMTok: 2 } } },
   { method: 'DELETE', path: '/api/v1/models/m', privilege: 'models.manage', role: 'admin' },
+  { method: 'GET', path: '/api/v1/models/providers', privilege: 'models.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/models/providers/vendor:openai', privilege: 'models.manage', role: 'admin' },
+  { method: 'POST', path: '/api/v1/models/providers/vendor:openai/models', privilege: 'models.manage', role: 'admin', body: { add: [] } },
+  { method: 'DELETE', path: '/api/v1/models/providers/vendor:openai', privilege: 'models.manage', role: 'admin', body: { replacements: {} } },
+  { method: 'GET', path: '/api/v1/models/m/retire-preview', privilege: 'models.manage', role: 'admin' },
   { method: 'PUT', path: '/api/v1/models/default', privilege: 'models.manage', role: 'admin', body: { model: 'm' } },
+  { method: 'GET', path: '/api/v1/model-access', privilege: 'models.manage', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/models/m/restricted', privilege: 'models.manage', role: 'admin', body: { restricted: true } },
+  { method: 'GET', path: '/api/v1/agents/castle/model-access', privilege: 'agents.models.read', role: 'viewer' },
+  { method: 'POST', path: '/api/v1/agents/nope/model-access', privilege: 'agents.models.set', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/agents/nope/model-access/m', privilege: 'models.manage', role: 'admin' },
   { method: 'PUT', path: '/api/v1/agents/nope/policy', privilege: 'policy.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/agents/nope/models', privilege: 'agents.models.set', role: 'admin', body: {} },
   { method: 'GET', path: '/api/v1/policies/budget', privilege: 'policy.budget.read', role: 'admin' },
@@ -264,7 +293,11 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/keymaster/agents/castle/app-setup/p/s', privilege: 'credentials.agent.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/keymaster/agents/castle/discord-app/token', privilege: 'credentials.agent.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/keymaster/agents/castle/github-app/installations', privilege: 'credentials.agent.set', role: 'admin', body: {} },
+  { method: 'GET', path: '/api/v1/keymaster/github-registration-app', privilege: 'credentials.provider.read', role: 'viewer' },
+  { method: 'POST', path: '/api/v1/keymaster/github-registration-app/start', privilege: 'credentials.provider.set', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/keymaster/github-registration-app/conversions', privilege: 'credentials.provider.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/keymaster/github-app/conversions', privilege: 'credentials.agent.set', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/keymaster/agents/castle/github-app/link', privilege: 'credentials.agent.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/gatekeeper-egress/github-app/token', privilege: 'egress.connections.token', role: 'gatekeeper-egress', exclusive: true, body: {} },
   { method: 'PUT', path: '/api/v1/keymaster/agents/castle/credentials/n', privilege: 'credentials.agent.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/keymaster/providers/p/client', privilege: 'credentials.provider.set', role: 'admin', body: {} },
@@ -301,6 +334,12 @@ const ROUTES: RouteRow[] = [
   { method: 'DELETE', path: '/api/v1/groups/nope', privilege: 'groups.manage', role: 'admin' },
   { method: 'POST', path: '/api/v1/groups/nope/members', privilege: 'groups.manage', role: 'admin', body: {} },
   { method: 'DELETE', path: '/api/v1/groups/nope/members', privilege: 'groups.manage', role: 'admin', body: {} },
+  // RT9: teams
+  { method: 'GET', path: '/api/v1/teams', privilege: 'groups.manage', role: 'admin' },
+  { method: 'POST', path: '/api/v1/teams', privilege: 'groups.manage', role: 'admin', body: {} },
+  { method: 'GET', path: '/api/v1/teams/nope', privilege: 'groups.manage', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/teams/nope', privilege: 'groups.manage', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/teams/nope', privilege: 'groups.manage', role: 'admin' },
   // TSK-277 (Slice 3b): Skill ownership, transfer, group assignment, package inspection (A8, A9, A18, A21, A24)
   { method: 'POST', path: `/api/v1/skills/${SKILL}/transfer`, privilege: 'skills.transfer', role: 'admin', body: {} },
   { method: 'POST', path: `/api/v1/skills/${SKILL}/transfer/accept`, privilege: 'skills.register', role: 'admin', body: {} },
@@ -478,6 +517,20 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     assert.deepEqual(failures, []);
   });
 
+  it('GAP-572: the repo setup routes need agents.wake, and then a person signed in through the add-on', async () => {
+    for (const [method, path] of [
+      ['GET', '/api/v1/keymaster/agents/castle/github-app/repo-setup'],
+      ['GET', '/api/v1/keymaster/agents/castle/github-app/repo-setup/apps'],
+      ['POST', '/api/v1/keymaster/agents/castle/github-app/repo-setup/start'],
+      ['POST', '/api/v1/keymaster/github-app/repo-setup/finish'],
+    ] as const) {
+      for (const cred of CREDENTIALS) {
+        const r = await call(port, method, path, cred, method === 'POST' ? {} : undefined);
+        assert.equal(r.status, cred === 'none' ? 401 : 403, `${method} ${path} as ${cred}`);
+      }
+    }
+  });
+
   it('the WebSocket upgrade needs a viewer, an operator, an approver or an admin', async () => {
     for (const cred of CREDENTIALS) {
       const status = await upgrade(port, cred);
@@ -558,6 +611,16 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('AS7: an add-on\'s teams take only a sign-in through that add-on, and its approval is read with addons.read', async () => {
+    for (const cred of CREDENTIALS) {
+      const want = cred === 'none' ? 401 : 403;
+      assert.equal((await call(port, 'GET', '/api/v1/addons/nope/teams', cred)).status, want, `list its teams as ${cred}`);
+      assert.equal((await call(port, 'PUT', '/api/v1/addons/nope/teams/nope-a', cred, {})).status, want, `set a team as ${cred}`);
+      assert.equal((await call(port, 'DELETE', '/api/v1/addons/nope/teams/nope-a', cred)).status, want, `remove a team as ${cred}`);
+      assert.equal((await call(port, 'GET', '/api/v1/addons/nope/setup-approval', cred)).status, cred === 'admin' ? 404 : want, `read the approval as ${cred}`);
+    }
+  });
+
   it('S12: logout needs no credential and only clears the cookie', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/logout', cred)).status, 200, `logout as ${cred}`);
   });
@@ -628,7 +691,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
   });
 
   it('public routes and the OAuth callback answer every credential alike, and whoami needs only a verified principal', async () => {
-    for (const path of ['/ui', '/login', '/api/v1/auth/oidc/start', '/api/v1/auth/oidc/callback', '/api/v1/connections/p/callback', '/api/v1/keymaster/github-app/callback']) {
+    for (const path of ['/ui', '/login', '/api/v1/auth/oidc/start', '/api/v1/auth/oidc/callback', '/api/v1/connections/p/callback', '/api/v1/keymaster/github-app/callback', '/api/v1/addons/routes']) {
       for (const cred of CREDENTIALS) {
         const r = await call(port, 'GET', path, cred);
         assert.ok(r.status !== 401 && r.status !== 403, `${path} as ${cred}: ${r.status}`);
@@ -739,11 +802,12 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     } as never;
     state.agents.set('gh-release-agent', agentRecord);
 
+    state.releaseFetch = (async () => new Response('deadbeef'.repeat(5))) as typeof fetch;
     const secret = 'release-webhook-secret';
     const payloadObj = {
       action: 'published',
       repository: { html_url: 'https://github.com/BeerCanLabs/test-repo' },
-      release: { tag_name: 'v2.0.0', target_commitish: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' },
+      release: { tag_name: 'v2.0.0', target_commitish: 'main' },
     };
     const validBody = JSON.stringify(payloadObj);
     const validSig = 'sha256=' + createHmac('sha256', secret).update(validBody).digest('hex');
@@ -844,6 +908,8 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     } as never;
     state.agents.set('gh-utf8-agent', agentRecord);
 
+    // The factory reads the full commit the release tag points at (GAP-526).
+    state.releaseFetch = (async () => new Response('e'.repeat(40))) as typeof fetch;
     const secret = 'utf8-webhook-secret';
     state.providers = [envProvider({ FACTORY_GITHUB_WEBHOOK_SECRET: secret })];
 
@@ -854,7 +920,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
         repository: { html_url: 'https://github.com/BeerCanLabs/utf8-repo' },
         release: {
           tag_name: 'v2.0.0',
-          target_commitish: 'e'.repeat(40),
+          target_commitish: 'main',
           body: releaseBody,
         },
       };
@@ -932,9 +998,17 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/hooks/secret-hook', body: {} },
       { method: 'POST', path: '/hooks/hooked', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/input' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-access' },
+      { method: 'GET', path: '/api/v1/runs/nope/skills/notes/package' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-objects' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-objects/a' },
+      { method: 'PUT', path: '/api/v1/runs/nope/memory-objects/a', body: {} },
+      { method: 'DELETE', path: '/api/v1/runs/nope/memory-objects/a' },
+      { method: 'POST', path: '/api/v1/ready-containers/nope/claim', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/result', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/heartbeat', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/mailbox' },
+      { method: 'GET', path: '/api/v1/runs/nope/memory-access' },
       { method: 'POST', path: '/api/v1/runs/nope/training', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/reply', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/dm', body: {} },
@@ -955,11 +1029,11 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'GET', path: '/api/v1/runs/nope/subagents' },
       { method: 'POST', path: '/api/v1/runs/nope/subagents/spawn', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/subagents/runs/h1' },
+      { method: 'POST', path: '/api/v1/runs/nope/subagents/runs/h1/cancel' },
       { method: 'POST', path: '/api/v1/runs/nope/wake/pr-reviewer', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/handoff', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/handback', body: {} },
       { method: 'PUT', path: '/api/v1/agents/castle/holds/plan-budget', body: {} },
-      { method: 'POST', path: '/api/v1/keymaster/checkout', body: {} },
       { method: 'POST', path: '/mcp/run', body: {} },
     ];
     for (const row of rows) {

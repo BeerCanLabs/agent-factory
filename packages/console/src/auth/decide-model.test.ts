@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { canDecideApproval, decideSummary, whoCanDecide } from './decide-model.js';
+import { canDecideApproval, decideSummary, roleLine, whoCanDecide } from './decide-model.js';
 
 const admin = { actor: 'user:dale', roles: ['admin'], privileges: { fleet: ['approvals.decide'] }, grants: [{ role: 'admin', source: 'direct', scope: { kind: 'fleet' } }] };
 const operator = { actor: 'user:op', roles: ['operator'], privileges: { fleet: [], agents: { a: ['approvals.decide', 'agents.wake'], b: ['agents.wake'] } }, grants: [{ role: 'operator', source: 'group', scope: { kind: 'fleet' } }] };
@@ -41,8 +41,18 @@ describe('X1203 decide model', () => {
     assert.equal(canDecideApproval(lead, { kind: 'tool', agentId: 'a' }), false);
     assert.equal(canDecideApproval(admin, { kind: 'change', agentId: 'a' }), true);
   });
-  it('the header line says what the person can decide and where the role came from', () => {
-    assert.equal(decideSummary(admin), 'Admin: decides everything except decision holds (direct grant)');
-    assert.match(decideSummary(operator), /^Operator: runs agents, approves for a \(identity-provider group\)$/);
+  it('the header line says in plain words what the person can run and approve (GAP-436)', () => {
+    assert.equal(decideSummary(admin), 'Admin: can change everything, and decide any approval except one that names another person');
+    assert.equal(decideSummary(operator), 'Operator: can run every agent and approve what a asks for');
+    assert.doesNotMatch(decideSummary(admin) + decideSummary(operator), /grant|identity-provider|decision holds/);
+  });
+  it('GAP-438 (d4): a fleet viewer who owns one agent is the owner of that agent, by name', () => {
+    const sam = { actor: 'user:sam', roles: ['viewer'], privileges: { fleet: ['agents.read'], agents: { ada: ['agents.converse', 'agents.wake', 'approvals.decide'] } } };
+    assert.equal(decideSummary(sam, { ada: 'Ada' }), 'Owner of Ada: can chat with Ada and approve what Ada asks for');
+    assert.deepEqual(roleLine(sam, { ada: 'Ada' }), { title: 'Owner of Ada', detail: 'can chat with Ada and approve what Ada asks for' });
+    assert.doesNotMatch(decideSummary(sam), /whole factory|Real role|Agent owner|viewer/i);
+    const member = { actor: 'user:steph', roles: [], privileges: { fleet: [], agents: { donna: ['agents.converse', 'agents.wake'] } } };
+    assert.equal(decideSummary(member, { donna: 'Donna' }), 'Can chat with Donna and approve holds that name you');
+    assert.equal(decideSummary({ actor: 'user:v', roles: ['viewer'], privileges: { fleet: ['agents.read'], agents: {} } }), 'Viewer: can look at agents, costs and approvals, and approve holds that name you');
   });
 });

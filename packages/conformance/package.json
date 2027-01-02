@@ -2,8 +2,12 @@
   "name": "@beercanlabs/factory-conformance",
   "version": "0.1.0",
   "private": true,
-  "description": "Machine checks for DESIGN_AUTHORITY.md invariants (§6.7). A failure here means the code diverged from declared intent.",
+  "description": "Machine checks for DESIGN_AUTHORITY.md invariants (\u00a76.7). A failure here means the code diverged from declared intent.",
   "type": "module",
+  "exports": {
+    ".": "./src/plain-language.ts",
+    "./plain-language": "./src/plain-language.ts"
+  },
   "scripts": {
     "test": "tsx --test src/*.test.ts"
   },
@@ -24,8 +28,8 @@
     "@beercanlabs/factory-secrets-bind": "0.1.0"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.5.0"
   }
 }

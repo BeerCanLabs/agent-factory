@@ -17,7 +17,7 @@ describe('#705 build a skill', () => {
     assert.equal(turn.targetAgent, 'echo');
     assert.match(turn.message, /Target agent: echo/);
     assert.match(turn.content, /Turn JSON rows into CSV/);
-    assert.match(turn.message, /validate SK1 and the dry-run smoke/);
+    assert.match(turn.message, /check its manifest and run the dry-run smoke test/);
     const keys = Object.keys(turn);
     assert.deepEqual(keys.filter((k) => /token|secret|authorization|password|caller/i.test(k)), []);
     assert.equal(JSON.stringify(turn).includes('factory-dashboard'), false);

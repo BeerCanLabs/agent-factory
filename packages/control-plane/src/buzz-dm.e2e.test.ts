@@ -170,6 +170,7 @@ describe('Buzz 1:1 DM delivery end-to-end (#777)', { concurrency: false }, () =>
       resolveCommit: async () => SHA,
       secretValues: new Set([SECRET_LEAK]),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
     } as unknown as FactoryState;

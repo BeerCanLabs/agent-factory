@@ -53,6 +53,21 @@ describe('agent registry store', () => {
     }
   });
 
+  it('E1.4 never writes the record of a helper run', () => {
+    const dir = tmp();
+    try {
+      const registry = new AgentRegistry(dir);
+      const helper = agent({ id: 'juror.helper.0123456789ab', ephemeral: { subagent: 'juror', parentRunId: 'r1' } });
+      registry.save(helper);
+      assert.deepEqual(readdirSync(dir), []);
+      writeFileSync(join(dir, `${helper.id}.json`), '{}');
+      registry.update(helper);
+      assert.equal(readFileSync(join(dir, `${helper.id}.json`), 'utf8'), '{}');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('update rewrites an existing record and never creates one', () => {
     const dir = tmp();
     try {
@@ -124,6 +139,51 @@ describe('agent registry store', () => {
       assert.equal(warnings.length, 1, 'a missing record is not a failure');
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('R2 a damaged agent record', () => {
+  it('one lost while it was being replaced is read from its previous copy', () => {
+    const dir = tmp();
+    const error = mock.method(console, 'error', () => {});
+    try {
+      const registry = new AgentRegistry(dir);
+      registry.save(agent());
+      registry.update(agent({ state: 'PAUSED' }));
+      rmSync(join(dir, 'ada.json'));
+      assert.deepEqual(loadDynamicRegistry(dir).map((a) => a.id), ['ada']);
+      registry.update(agent({ state: 'ISOLATED' }));
+      assert.equal(loadDynamicRegistry(dir)[0].state, 'ISOLATED');
+      registry.remove('ada');
+      assert.deepEqual(loadDynamicRegistry(dir), []);
+    } finally {
+      error.mock.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('is kept, served from its previous copy, and not written over', () => {
+    const dir = tmp();
+    const warnings: string[] = [];
+    const error = mock.method(console, 'error', () => {});
+    try {
+      const registry = new AgentRegistry(dir, (_m, err) => warnings.push(String(err)));
+      registry.save(agent());
+      registry.update(agent({ state: 'PAUSED' }));
+      registry.save(agent({ id: 'bob' }));
+      writeFileSync(join(dir, 'ada.json'), '{"id":"ada","sta');
+      assert.deepEqual(loadDynamicRegistry(dir).map((a) => [a.id, a.state]).sort(), [['ada', 'SLEEPING'], ['bob', 'SLEEPING']]);
+      registry.update(agent({ state: 'WORKING' }));
+      registry.save(agent());
+      assert.equal(warnings.length, 2, 'the refused changes are reported');
+      assert.equal(readFileSync(join(dir, 'ada.json'), 'utf8'), '{"id":"ada","sta');
+      registry.remove('ada');
+      assert.deepEqual(loadDynamicRegistry(dir).map((a) => a.id), ['bob'], 'a removed agent does not come back');
+      assert.equal(readFileSync(join(dir, 'ada.json.damaged'), 'utf8'), '{"id":"ada","sta');
+    } finally {
+      error.mock.restore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

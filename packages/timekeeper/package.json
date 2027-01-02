@@ -15,9 +15,12 @@
     "build": "tsc",
     "test": "tsx --test src/cron.test.ts src/schedules.test.ts src/timekeeper.test.ts"
   },
+  "dependencies": {
+    "@beercanlabs/factory-ledger": "0.1.0"
+  },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.5.0"
   }
 }

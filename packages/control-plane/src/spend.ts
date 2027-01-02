@@ -3,6 +3,7 @@
  * cluster's compute allocation, and the factory budgets.
  *
  *   GET /api/v1/spend/report?period=current|last   the full report (`buildSpendReport`)
+ *   GET /api/v1/spend/work?period=current|last     model spend by what started the work (`spendByWork`)
  *   GET /api/v1/spend/compute                       live allocation: house services and agent tasks
  *   GET /api/v1/spend/budgets                       factory budgets and their history
  *   PUT /api/v1/spend/budgets                       set them (`spend.budget.set`, admin)
@@ -12,8 +13,7 @@
  * through the Accountant's `CloudCostSource`, never by an agent.
  */
 import type http from 'node:http';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import {
   attributeCompute,
   beerCanLabsFallback,
@@ -22,6 +22,7 @@ import {
   HOURS_PER_MONTH,
   hourlyUsd,
   periodWindow,
+  spendByWork,
   summarizeCloud,
   TtlCache,
   validateFactoryBudgets,
@@ -34,9 +35,11 @@ import {
   type RunInterval,
   type TaskSize,
 } from '@beercanlabs/factory-budget';
+import { LedgerRangeError } from '@beercanlabs/factory-ledger';
 import type { Principal } from '@beercanlabs/factory-auth';
 import { bearerOf, json, readJson, requirePrivilege, scopedSubscriptionSpendForCaller, type FactoryState } from './app.js';
-import { isTerminal, routeEvents, SYSTEM } from '@beercanlabs/factory-property-manager';
+import { houseStaffPrivileges, isHouseStaff } from './house-staff.js';
+import { isTerminal, READY_POOL_COMPUTE, routeEvents, SYSTEM } from '@beercanlabs/factory-property-manager';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
 /** Agent tasks are registered at 0.25 vCPU / 0.5 GB (`aws/ecs.ts`). */
@@ -52,13 +55,21 @@ type BudgetFile = { history: BudgetVersion[]; alerted: Record<string, string[]> 
 /** Factory budgets, versioned, written through to one JSON file. In memory when no path is given (tests). */
 export class FactoryBudgetStore {
   private data: BudgetFile = { history: [], alerted: {} };
-  constructor(private readonly path?: string) {
+  private readonly file?: StateFile<BudgetFile>;
+  constructor(path?: string) {
     if (!path) return;
-    try {
-      this.data = JSON.parse(readFileSync(path, 'utf8')) as BudgetFile;
-    } catch {
-      // No budgets set yet.
-    }
+    this.file = new StateFile<BudgetFile>(path, {
+      parse: (raw) => {
+        const d = raw as BudgetFile | null;
+        if (!Array.isArray(d?.history)) throw new Error('it has no budget history');
+        return { ...d, alerted: d.alerted ?? {} };
+      },
+    });
+    this.data = this.file.read() ?? this.data;
+  }
+  /** R2: why changes are refused, when the file on disk cannot be read. */
+  get damaged(): string | undefined {
+    return this.file?.damaged;
   }
   current(): BudgetVersion | undefined {
     return this.data.history[this.data.history.length - 1];
@@ -67,6 +78,7 @@ export class FactoryBudgetStore {
     return [...this.data.history];
   }
   set(budgets: FactoryBudgets, setBy: string, at = new Date().toISOString()): BudgetVersion {
+    this.file?.assertWritable();
     const v: BudgetVersion = { version: (this.current()?.version ?? 0) + 1, budgets, setBy, setAt: at };
     this.data.history.push(v);
     this.save();
@@ -78,14 +90,11 @@ export class FactoryBudgetStore {
   markAlerted(month: string, keys: string[]) {
     if (!keys.length) return;
     this.data.alerted[month] = [...new Set([...(this.data.alerted[month] ?? []), ...keys])];
-    this.save();
+    // A damaged file is not written, but the same alert is still raised only once while this process runs.
+    if (this.damaged === undefined) this.save();
   }
   private save() {
-    if (!this.path) return;
-    mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-    renameSync(tmp, this.path);
+    this.file?.write(this.data);
   }
 }
 
@@ -120,10 +129,12 @@ export async function spendReader(
   }
   if (verdict.kind === 'ok') {
     const claims = verdict.claims;
-    // Only a policy an admin set for this agent counts; the factory fallback policy never grants it.
-    const granted = state.policies.has(claims.agentId) && Object.prototype.hasOwnProperty.call(state.policies.get(claims.agentId).tools ?? {}, 'factory-spend');
+    // House staff read spend when their declared job includes spend.read. Other agents need an admin-set factory-spend tool.
+    // The factory fallback policy never grants it.
+    const houseRead = isHouseStaff(claims.agentId) && houseStaffPrivileges(claims.agentId).includes('spend.read');
+    const granted = houseRead || (state.policies.has(claims.agentId) && Object.prototype.hasOwnProperty.call(state.policies.get(claims.agentId).tools ?? {}, 'factory-spend'));
     if (!granted) {
-      json(res, 403, { error: 'forbidden', required: 'policy.tools.factory-spend' });
+      json(res, 403, { error: 'forbidden', required: houseRead ? 'spend.read' : 'policy.tools.factory-spend' });
       return undefined;
     }
     return { actor: `run:${claims.agentId}:${claims.runId}`, agentId: claims.agentId, caller: { kind: 'run', agentId: claims.agentId } };
@@ -207,6 +218,17 @@ export async function checkFactoryBudgets(state: FactoryState, now = new Date())
   return crossings.map((c) => c.key);
 }
 
+/**
+ * GAP-551: a month's model spend by what started the work, read from the ledger itself so it matches the ledger's total.
+ * This month is replayed across every segment; last month is read back from the sealed ones.
+ */
+export function workReport(state: FactoryState, period: Period, now = new Date()) {
+  const { start, end } = periodWindow(now, period);
+  const from = `${start}T00:00:00.000Z`;
+  const rows = period === 'current' ? state.ledger.replay({ from, types: ['llm'] }) : state.ledger.query({ from, to: `${end}T00:00:00.000Z` });
+  return { ...spendByWork(rows, (id) => state.runs.get(id), period, now), asOf: now.toISOString() };
+}
+
 async function computeReport(state: FactoryState, now = new Date()) {
   const source = state.treasury?.compute;
   if (!source) return { unavailable: 'no compute source on this landing zone', asOf: now.toISOString() };
@@ -220,10 +242,14 @@ async function computeReport(state: FactoryState, now = new Date()) {
     .filter((t) => !serviceNames.has(t.group))
     .map((t) => {
       const agentId = t.group.replace(/^agent-/, '');
+      const pool = agentId === READY_POOL_COMPUTE;
       const record = state.agents.get(agentId);
       const warmDownSeconds = record?.warmDownSeconds;
       const ageSeconds = t.startedAt ? Math.max(0, Math.round((now.getTime() - Date.parse(t.startedAt)) / 1000)) : undefined;
-      const live = state.runs.list({ agentId, active: true });
+      const live = pool ? state.runs.list({ active: true }).filter((r) => r.startedFrom === 'pool') : state.runs.list({ agentId, active: true });
+      // RT7, SK4: a container kept waiting has no run on purpose.
+      const inPool = pool ? state.ready?.poolStatus() : undefined;
+      const waiting = pool ? Boolean(inPool && inPool.waiting + inPool.starting > 0) : live.length === 0 && state.ready?.status(agentId).waiting === true;
       return {
         agentId,
         group: t.group,
@@ -235,10 +261,11 @@ async function computeReport(state: FactoryState, now = new Date()) {
         ageSeconds,
         hourlyUsd: Number(hourlyUsd(t.vcpu, t.memoryGb, t.spot).toFixed(5)),
         warmDownSeconds,
-        pastWarmDown: ageSeconds !== undefined && ageSeconds > (warmDownSeconds ?? 0) + WARM_DOWN_GRACE_S,
+        pastWarmDown: !waiting && !(pool && live.length > 0) && ageSeconds !== undefined && ageSeconds > (warmDownSeconds ?? 0) + WARM_DOWN_GRACE_S,
         // A task with no live run is compute the factory no longer accounts for: an orphan.
         runState: live[live.length - 1]?.state ?? null,
-        orphan: !record || live.length === 0,
+        ...(waiting ? { waiting } : {}),
+        orphan: !waiting && ((!record && !pool) || live.length === 0),
       };
     });
   return {
@@ -266,6 +293,26 @@ export async function handleSpend(state: FactoryState, req: http.IncomingMessage
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: reader.agentId, type: 'action', action: 'SPEND_REPORT_READ', actor: reader.actor });
     if (p === 'current') void checkFactoryBudgets(state).catch((e) => console.error(`[accountant] budget check: ${e instanceof Error ? e.message : String(e)}`));
     json(res, 200, { ...report, subscriptions });
+    return true;
+  }
+  if (path === '/api/v1/spend/work' && req.method === 'GET') {
+    const reader = await spendReader(state, req, res);
+    if (!reader) return true;
+    const p = new URL(req.url ?? '/', 'http://x').searchParams.get('period') ?? 'current';
+    if (p !== 'current' && p !== 'last') {
+      json(res, 400, { error: 'period must be current or last' });
+      return true;
+    }
+    let report: ReturnType<typeof workReport>;
+    try {
+      report = workReport(state, p);
+    } catch (err) {
+      if (!(err instanceof LedgerRangeError)) throw err;
+      json(res, 422, { error: err.code, message: 'That month holds too many ledger rows to add up at once.' });
+      return true;
+    }
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: reader.agentId, type: 'action', action: 'SPEND_WORK_READ', actor: reader.actor });
+    json(res, 200, report);
     return true;
   }
   if (path === '/api/v1/spend/compute' && req.method === 'GET') {

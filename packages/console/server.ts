@@ -66,7 +66,105 @@ export type ConsoleOptions = {
   environmentLabel?: string;
   /** Whether the Overworld head is installed (`FACTORY_CONSOLE_OVERWORLD=on`). Off by default: no link, `/lens/overworld` is 404. */
   overworld?: boolean;
+  /**
+   * §6.20 AS3: where an add-on service listens, as a template with `{name}` and `{port}`
+   * (`FACTORY_CONSOLE_ADDON_UPSTREAM`, e.g. `http://factory-addon-{name}:{port}`). Unset: no add-on is proxied.
+   */
+  addonUpstream?: string;
+  /**
+   * AS3: names the console to an add-on that is open only to callers it knows: a signed token for that one address
+   * (`FACTORY_CONSOLE_ADDON_IDENTITY=google`). Unset: the add-on's network decides who may call.
+   */
+  addonIdentity?: (origin: string) => Promise<string>;
+  /** How long the add-on route list from the control plane is cached. Default 15 seconds. */
+  addonRoutesTtlMs?: number;
 };
+
+/** One add-on front door, as `GET /api/v1/addons/routes` lists it. */
+export type AddonRoute = { name: string; path: string; port: number };
+
+const ADDON_SEGMENT = /^\/([a-z][a-z0-9-]{1,30}[a-z0-9])(?:\/|$)/;
+
+/** The add-on name a request path could belong to (`/fleet/x` gives `fleet`), or undefined. */
+export function addonNameOf(pathname: string): string | undefined {
+  return ADDON_SEGMENT.exec(pathname)?.[1];
+}
+
+/** Tokens from the metadata server that name this service's account to one address. Google signs them for an hour; each is used for 50 minutes. */
+export function googleIdentity(fetchFn: typeof fetch = fetch, now: () => number = Date.now): (origin: string) => Promise<string> {
+  const held = new Map<string, { token: string; until: number }>();
+  return async (origin) => {
+    const have = held.get(origin);
+    if (have && have.until > now()) return have.token;
+    const res = await fetchFn(`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(origin)}`, {
+      headers: { 'Metadata-Flavor': 'Google' },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) throw new Error(`identity token request failed (${res.status})`);
+    const token = (await res.text()).trim();
+    held.set(origin, { token, until: now() + 50 * 60_000 });
+    return token;
+  };
+}
+
+/** AS3: an add-on never receives a factory credential: no Authorization, no Access assertion, no factory cookie. */
+export function stripFactoryCredentials(headers: http.OutgoingHttpHeaders): void {
+  delete headers.authorization;
+  delete headers['proxy-authorization'];
+  delete headers['cf-access-jwt-assertion'];
+  // §6.20 AS6: only the gatekeeper-egress says which agent is calling an add-on. `_` too: some servers read it as `-`.
+  for (const h of Object.keys(headers)) if (h.toLowerCase().replace(/_/g, '-') === 'x-factory-agent-assertion') delete headers[h];
+  delete headers['x-serverless-authorization'];
+  const raw = headers.cookie;
+  if (raw === undefined) return;
+  const kept = (Array.isArray(raw) ? raw.join('; ') : String(raw))
+    .split(';')
+    .map((c) => c.trim())
+    .filter((c) => c && !/^(factory_[A-Za-z0-9_]*|CF_Authorization)=/.test(c));
+  if (kept.length) headers.cookie = kept.join('; ');
+  else delete headers.cookie;
+}
+
+/**
+ * AS3: an add-on may set only its own cookies, scoped to its own path. A cookie named like a factory cookie, one with a
+ * Domain, or one whose Path is outside `/<name>` is dropped; one with no Path gets `Path=/<name>`.
+ */
+export function addonSetCookies(name: string, raw: string | string[] | undefined): string[] {
+  const base = `/${name}`;
+  const out: string[] = [];
+  for (const cookie of raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]) {
+    const [pair, ...attrs] = cookie.split(';').map((p) => p.trim());
+    const cookieName = (pair ?? '').split('=')[0]?.trim() ?? '';
+    if (!cookieName || /^(factory_|cf_|__host-|__secure-factory)/i.test(cookieName)) continue;
+    if (attrs.some((a) => /^domain=/i.test(a))) continue;
+    const pathAttr = attrs.find((a) => /^path=/i.test(a));
+    if (pathAttr) {
+      const p = pathAttr.slice(5).trim();
+      if (p !== base && !p.startsWith(`${base}/`)) continue;
+      out.push(cookie);
+    } else {
+      out.push(`${cookie}; Path=${base}`);
+    }
+  }
+  return out;
+}
+
+/** The upstream URL for an add-on request; the path is passed unchanged so the add-on sees its own base path. */
+export function resolveAddonTarget(template: string, route: AddonRoute, pathname: string, search: string): URL | undefined {
+  if (pathname.includes('\\') || pathname.startsWith('//')) return undefined;
+  try {
+    const base = new URL(template.replace(/\{name\}/g, route.name).replace(/\{port\}/g, String(route.port)));
+    const target = new URL(`${pathname}${search}`, base);
+    return target.origin === base.origin ? target : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isAddonRoute(value: unknown): value is AddonRoute {
+  const r = value as AddonRoute;
+  return Boolean(r) && typeof r.name === 'string' && ADDON_SEGMENT.test(`/${r.name}`) && r.path === `/${r.name}` && Number.isInteger(r.port) && r.port > 0 && r.port < 65536;
+}
 
 /** `FACTORY_ENVIRONMENT_LABEL`: free text, trimmed, at most 32 characters. Blank means no badge. */
 export function resolveEnvironmentLabel(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -91,6 +189,31 @@ export function consoleConfigBody(opts: { environmentLabel?: string; garrison: b
     environmentLabel: opts.environmentLabel?.trim() || null,
     heads: ['console', ...(opts.garrison ? ['garrison'] : []), ...(opts.overworld ? ['overworld'] : [])],
   };
+}
+
+/** Whether an `Accept-Encoding` header takes `encoding` (a quality of 0 refuses it). */
+export function acceptsEncoding(header: string | string[] | undefined, encoding: string): boolean {
+  const wanted = new Map(
+    String(header ?? '').split(',').map((part) => {
+      const [name, ...params] = part.trim().toLowerCase().split(';');
+      const q = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+      return [name!.trim(), q ? Number(q.slice(2)) : 1] as const;
+    }),
+  );
+  return (wanted.get(encoding) ?? wanted.get('*') ?? 0) > 0;
+}
+
+/**
+ * Cache-Control for a file of the built client, by its path under the client directory. The HTML shell is never stored
+ * (#1332). Every file here is served to a verified caller only, so nothing is public. Content-hashed build output under
+ * assets/ (a new build gives a new name) is kept by the browser for a year; every other file is revalidated.
+ */
+export function staticCacheControl(relativePath: string): string {
+  const p = relativePath.split(path.sep).join('/');
+  if (p.toLowerCase().endsWith('.html')) return 'no-store';
+  // private: these files sit behind the verified-caller gate (S12), so no shared cache may keep and replay them.
+  if (/^assets\/(?:[^/]+\/)*[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(p)) return 'private, max-age=31536000, immutable';
+  return 'private, no-cache';
 }
 
 /** Served to verified callers only (see openStatic). */
@@ -253,6 +376,60 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   const bearer = opts.bearer === true;
   const sessions = new BffSessions();
   const clock = opts.now ?? (() => Date.now());
+  const addonUpstream = opts.addonUpstream?.trim() || undefined;
+  const addonTtl = opts.addonRoutesTtlMs ?? 15_000;
+  let addonCache: { at: number; routes: AddonRoute[] } | undefined;
+  let addonInflight: Promise<AddonRoute[]> | undefined;
+
+  /** The add-on routes the control plane publishes, cached; on a failed refresh the last good list is kept. */
+  function addonRoutes(): Promise<AddonRoute[]> {
+    if (addonCache && clock() - addonCache.at < addonTtl) return Promise.resolve(addonCache.routes);
+    addonInflight ??= (async () => {
+      let routes = addonCache?.routes ?? [];
+      try {
+        const r = await fetch(new URL('/api/v1/addons/routes', cp), { headers: { accept: 'application/json' } });
+        if (r.ok) {
+          const body = (await r.json()) as { routes?: unknown };
+          if (Array.isArray(body.routes)) routes = body.routes.filter(isAddonRoute);
+        }
+      } catch {
+        // keep the last good list
+      }
+      addonCache = { at: clock(), routes };
+      return routes;
+    })().finally(() => {
+      addonInflight = undefined;
+    });
+    return addonInflight;
+  }
+
+  async function proxyAddon(req: http.IncomingMessage, res: http.ServerResponse, target: URL, name: string) {
+    // AS3 (GAP-525): a service worker would stay in the browser, on the factory's own address, after the add-on is gone.
+    if (req.headers['service-worker'] !== undefined) return sendJsonError(res, 403, 'addon_service_worker_refused', 'An add-on cannot register a service worker on the factory address');
+    const headers = forwardHeaders(req, target);
+    stripFactoryCredentials(headers);
+    headers['x-forwarded-proto'] = req.headers['x-forwarded-proto'] ?? 'http';
+    if (opts.addonIdentity) {
+      try {
+        headers['x-serverless-authorization'] = `Bearer ${await opts.addonIdentity(target.origin)}`;
+      } catch {
+        return sendJsonError(res, 502, 'addon_unreachable', 'The add-on service is not answering');
+      }
+    }
+    const proxyReq = transportOf(target).request(target, { method: req.method, headers }, (proxyRes) => {
+      proxyRes.on('error', () => res.destroy());
+      const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+      const cookies = addonSetCookies(name, proxyRes.headers['set-cookie']);
+      if (cookies.length) outHeaders['set-cookie'] = cookies;
+      else delete outHeaders['set-cookie'];
+      delete outHeaders['service-worker-allowed'];
+      res.writeHead(proxyRes.statusCode || 502, outHeaders);
+      proxyRes.pipe(res);
+    });
+    proxyReq.on('error', () => sendJsonError(res, 502, 'addon_unreachable', 'The add-on service is not answering'));
+    req.on('aborted', () => proxyReq.destroy());
+    req.pipe(proxyReq);
+  }
 
   function originOf(req: http.IncomingMessage): string {
     if (opts.publicOrigin?.trim()) return opts.publicOrigin.trim().replace(/\/$/, '');
@@ -482,6 +659,20 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   }
 
   const server = http.createServer((req, res) => {
+    // §6.20 AS3: `/<name>` and `/<name>/*` go to an installed add-on service, without any factory credential.
+    const candidate = addonUpstream ? addonNameOf(parseUrlSafe(req.url, CONSOLE_LOCAL)?.pathname ?? '') : undefined;
+    if (!addonUpstream || !candidate) return handle(req, res);
+    void addonRoutes().then((routes) => {
+      const route = routes.find((r) => r.name === candidate);
+      if (!route) return handle(req, res);
+      const url = parseUrlSafe(req.url, CONSOLE_LOCAL);
+      const target = url && resolveAddonTarget(addonUpstream, route, url.pathname, url.search);
+      if (!target) return sendJsonError(res, 400, 'bad_request', 'Invalid add-on path');
+      return proxyAddon(req, res, target, route.name);
+    });
+  });
+
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse): unknown => {
     const parsedUrl = parseUrlSafe(req.url, CONSOLE_LOCAL);
     if (!parsedUrl) return sendJsonError(res, 400, 'bad_request', 'Invalid request URL');
     const pathname = parsedUrl.pathname;
@@ -686,7 +877,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
           });
           return res.end('');
         }
-        return serveStatic(pathname, res);
+        return serveStatic(req, pathname, res);
       });
     }
 
@@ -728,7 +919,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       const openStatic = (token?: string) => verifyCaller(req, (ok) => {
         if (!ok) return respondUnauthorized(req, res, pathname);
         if (pathname === CONSOLE_CONFIG_PATH) return sendConsoleConfig(res);
-        return serveStatic(pathname, res);
+        return serveStatic(req, pathname, res);
       }, token);
       if (!bearer) return openStatic();
       void (async () => {
@@ -738,7 +929,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
       return;
     }
-  });
+  };
 
   server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
     let aborted = false;
@@ -835,23 +1026,35 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     res.end(consoleConfigJson);
   }
 
-  function serveStatic(pathname: string, res: http.ServerResponse) {
+  function serveStatic(req: http.IncomingMessage, pathname: string, res: http.ServerResponse) {
     let filePath = path.join(clientDir, path.normalize(pathname));
     if (!filePath.startsWith(clientDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      // A built file that is gone (the console was updated under an open tab) is missing, not the page.
+      if (pathname.startsWith('/assets/')) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+        return res.end('Not Found');
+      }
       filePath = path.join(clientDir, 'index.html');
     }
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    // TSK-687: the build leaves compressed copies beside its assets; send the smallest one this browser takes.
+    const copies = [['br', '.br'], ['gzip', '.gz']].filter(([, suffix]) => fs.existsSync(filePath + suffix));
+    const copy = copies.find(([encoding]) => acceptsEncoding(req.headers['accept-encoding'], encoding!));
 
-    fs.readFile(filePath, (err, content) => {
+    fs.readFile(copy ? filePath + copy[1] : filePath, (err, content) => {
       if (err) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         return res.end('Not Found');
       }
+      // #1332: the HTML shell is no-store, so the browser never restores or reuses it (back/forward cache, HTTP cache)
+      // after the session ends; every load asks again and an expired session is sent to sign-in instead of a blank page.
       res.writeHead(200, {
         'Content-Type': contentType,
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+        'Cache-Control': staticCacheControl(path.relative(clientDir, filePath)),
+        ...(copies.length ? { Vary: 'Accept-Encoding' } : {}),
+        ...(copy ? { 'Content-Encoding': copy[0] } : {}),
       });
       res.end(content);
     });
@@ -874,6 +1077,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     oauthIssuer: process.env.FACTORY_OAUTH_ISSUER || process.env.FACTORY_FACTORY_ORIGIN,
     environmentLabel: resolveEnvironmentLabel(),
     overworld: overworldEnabled(),
+    addonUpstream: process.env.FACTORY_CONSOLE_ADDON_UPSTREAM,
+    addonIdentity: process.env.FACTORY_CONSOLE_ADDON_IDENTITY === 'google' ? googleIdentity() : undefined,
   }).listen(PORT, '0.0.0.0', () => {
     console.log(`[factory-console] Listening on http://0.0.0.0:${PORT}`);
     console.log(`[factory-console] Control Plane target: ${CP_URL}`);

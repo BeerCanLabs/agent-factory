@@ -379,8 +379,10 @@ describe('Operations Contract & Schema Conformance (GAP-249, CL11, TSK-336)', ()
       'resume_agent',
       'isolate_agent',
       'reset_agent',
+      'handback_conversation',
       'check_agent_updates',
       'cancel_run',
+      'run_cancel_subagent_run',
       'admit_submission',
       'retire_agent',
       'reinstate_agent',
@@ -399,6 +401,7 @@ describe('Operations Contract & Schema Conformance (GAP-249, CL11, TSK-336)', ()
       'admit_factory_manager',
       'admit_agent_builder',
       'admit_skill_builder',
+      'admit_finley',
       'test_channel',
     ]);
 

@@ -77,15 +77,17 @@ describe('CH-CONSOLE AC2: add, test, remove, and the guide step', () => {
     const passed = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T13:00:00.000Z') });
     const links = { onOpenChannels: () => {} };
     const open = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} builderLinks={links} done={{ channels: false }} />);
-    assert.match(open, /Set up a channel/);
+    assert.match(open, /Set up chat apps/);
     assert.doesNotMatch(open, /separate story/);
     const done = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} builderLinks={links} done={{ channels: true }} />);
-    assert.match(done, /Open Channels/);
+    assert.match(done, /Open Chat apps/);
   });
   it('the tour step for channels points at the Channels screen and is done by the same row', () => {
     const step = FIRST_RUN_STEPS.find((s) => s.id === 'channels');
     assert.equal(step?.screen, 'channels');
     assert.deepEqual(step?.rows, ['channels_configured']);
+    assert.equal(step?.optional, true);
+    assert.equal(step?.screen, 'channels');
   });
   it('the Profile screen links an admin to Channels when only the built in link exists', () => {
     assert.match(renderToStaticMarkup(<ProfileView onOpenChannels={() => {}} />), /profile-channels-link[\s\S]*Channels screen/);
@@ -97,13 +99,13 @@ describe('CH-CONSOLE AC3: a non-admin is not offered the screen', () => {
     assert.equal(channelsOffered(true), true);
     assert.equal(channelsOffered(false), false);
     const html = renderToStaticMarkup(<Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />);
-    assert.doesNotMatch(html, />Channels</);
+    assert.doesNotMatch(html, />Chat apps</);
     const asAdmin = renderToStaticMarkup(
       <AuthContext.Provider value={{ user: { roles: ['admin'] } as never, activeRole: 'admin', setActiveRole: () => {}, isLoading: false, hasRole: () => true, actAs: null, setActAs: () => {} }}>
         <Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />
       </AuthContext.Provider>,
     );
-    assert.match(asAdmin, />Channels</);
+    assert.match(asAdmin, />Chat apps</);
   });
   it('a refusal reads as admin only', () => {
     assert.equal(failureText({ status: 403 }), 'Only an admin can set up channels.');

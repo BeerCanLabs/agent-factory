@@ -2,15 +2,16 @@ import React from 'react';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { OwnersList, ownersForSave, ownersFromStored } from './OwnersEditor.js';
+import { OwnersList, ownerFromInput, ownerLabel, ownersForSave, ownersFromStored } from './OwnersEditor.js';
 import { PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
 
 describe('OwnersEditor', () => {
-  it('a stored cloudflare:a@example.com owner renders as user:a@example.com', () => {
+  it('a stored cloudflare:a@example.com owner renders as the person, a@example.com (GAP-438: no id prefix)', () => {
     const stored = ['cloudflare:a@example.com', 'oidc:b@example.com'];
     const html = renderToStaticMarkup(<OwnersList owners={ownersFromStored(stored)} canEdit={true} />);
-    assert.match(html, />user:a@example\.com</);
-    assert.match(html, />user:b@example\.com</);
+    assert.match(html, />a@example\.com</);
+    assert.match(html, />b@example\.com</);
+    assert.doesNotMatch(html, /user:/);
     assert.doesNotMatch(html, /cloudflare:|oidc:/);
     // rendering the stored list directly is also canonical
     assert.doesNotMatch(renderToStaticMarkup(<OwnersList owners={stored} canEdit={false} />), /cloudflare:|oidc:/);
@@ -33,5 +34,12 @@ describe('OwnersEditor', () => {
 
   it('the owner input placeholder never names cloudflare:', () => {
     assert.doesNotMatch(PRINCIPAL_PLACEHOLDER, /cloudflare:/);
+  });
+  it('GAP-438: a typed user name or email is a person; the label drops the user: prefix', () => {
+    assert.equal(ownerFromInput('sam'), 'user:sam');
+    assert.equal(ownerFromInput('Sam@Example.com'), 'user:sam@example.com');
+    assert.equal(ownerFromInput('service:ci'), 'service:ci');
+    assert.equal(ownerLabel('user:sam'), 'sam');
+    assert.equal(ownerLabel('service:ci'), 'service:ci');
   });
 });

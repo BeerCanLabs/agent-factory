@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { factoryApi } from '../api/client.js';
 import { readinessPage, pageIsOpen, type ReadinessPage } from './readiness-model.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /** E5-S6: the readiness page. It collapses to one line when all pass; clicking the Setup sidebar entry (reopened) shows the rows. */
 export const ReadinessView: React.FC<{ onOpenGuide?: () => void; reopened?: boolean }> = ({ onOpenGuide, reopened = false }) => {
   const [page, setPage] = useState<ReadinessPage | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   useEffect(() => {
-    factoryApi.getReadiness().then((r) => setPage(readinessPage(r)), (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    factoryApi.getReadiness().then((r) => setPage(readinessPage(r)), (e: unknown) => setError(failed('load the setup status', e)));
   }, []);
-  if (error) return <div className="text-rose-700 dark:text-rose-400" role="alert">Readiness could not be loaded: {error}</div>;
+  if (error) return <ErrorBanner error={error} />;
   if (!page) return <div className="text-slate-500">Loading setup status...</div>;
   return <ReadinessPanel page={page} reopened={reopened} onOpenGuide={onOpenGuide} />;
 };
@@ -25,7 +28,7 @@ export const ReadinessPanel: React.FC<{ page: ReadinessPage; reopened: boolean; 
   }
   return (
     <div className="space-y-4 max-w-3xl" data-testid="readiness-view">
-      <h2 className="text-lg font-semibold">Setup</h2>
+      <h2 className="text-lg font-semibold">{screenTitle('readiness')}</h2>
       {page.collapsed && <p className="text-emerald-700 dark:text-emerald-400">Every delivered check passes.</p>}
       <ol className="space-y-2">
         {page.unmet.map((r) => (

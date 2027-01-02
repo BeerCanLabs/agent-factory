@@ -16,8 +16,8 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { recordModelProbe } from './model-probe-state.js';
-import { DEFAULT_SOUL, FACTORY_MANAGER_ID, PREVIOUS_SOUL } from './factory-manager-admit.js';
-import { admissionFailure, buildAgentImage } from '@beercanlabs/factory-property-manager/aws/codebuild';
+import { DEFAULT_SOUL, FACTORY_MANAGER_ID, PRE_OPTIONAL_CHANNEL_DEFAULT_SOUL, PREVIOUS_SOUL } from './factory-manager-admit.js';
+import { admissionFailure, buildAgentImage, type BuildStage } from '@beercanlabs/factory-property-manager/aws/codebuild';
 
 const ADMIN = 'admin-admission-token';
 const REPO = 'https://github.com/BeerCanLabs/SM-donna.git';
@@ -56,6 +56,21 @@ function fakeDeployProvider(): FakeDeploy {
     },
   };
   return fake;
+}
+
+/** Stand-in for the bucket between build stages. */
+const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => `https://write.example/${k}`, put: async () => undefined };
+
+/** A registry without the tag until the build has run (L4: a published tag is never built again). */
+const DIGEST = `sha256:${'d'.repeat(64)}`;
+function newTag() {
+  let asked = 0;
+  return {
+    send: async (): Promise<any> => {
+      if (asked++ === 0) throw Object.assign(new Error('no such tag'), { name: 'ImageNotFoundException' });
+      return { imageDetails: [{ imageDigest: DIGEST }] };
+    },
+  };
 }
 
 describe('§6.8 L3/L4: pinned registration, admission build, and SHA-tagged deploy', { concurrency: false }, () => {
@@ -97,6 +112,7 @@ describe('§6.8 L3/L4: pinned registration, admission build, and SHA-tagged depl
       registryDir: regDir,
       ledger,
       auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),
+      defaultModel: 'test-model',
       version: '0.1.0',
       providers: [envProvider({})],
       runtime: noopRuntime(),
@@ -261,23 +277,23 @@ describe('AWS admission build (CodeBuild)', () => {
   });
 
   it('maps the buildspec exit codes and failed phase to refusal reasons', () => {
-    const cases: Array<[string, string, AdmissionRefusal]> = [
-      ['PRE_BUILD', 'Error while executing command: case "$KIND" in ... Reason: exit status 3', 'no_tests'],
-      ['PRE_BUILD', 'Error while executing command: KNOWN=... Reason: exit status 6', 'hardcoded_secret'],
-      ['PRE_BUILD', 'Error while executing command: case "$KIND" in ... Reason: exit status 4', 'tests_failed'],
-      ['INSTALL', 'Error while executing command: git clone. Reason: exit status 5', 'source_unavailable'],
-      ['BUILD', 'Error while executing command: docker build. Reason: exit status 1', 'build_failed'],
-      ['POST_BUILD', 'Error while executing command: docker push. Reason: exit status 1', 'push_failed'],
+    const cases: Array<[BuildStage, string, string, AdmissionRefusal]> = [
+      ['fetch', 'PRE_BUILD', 'Error while executing command: case "$KIND" in ... Reason: exit status 3', 'no_tests'],
+      ['fetch', 'PRE_BUILD', 'Error while executing command: KNOWN=... Reason: exit status 6', 'hardcoded_secret'],
+      ['test', 'BUILD', 'Error while executing command: case "$KIND" in ... Reason: exit status 4', 'tests_failed'],
+      ['fetch', 'INSTALL', 'Error while executing command: git clone. Reason: exit status 5', 'source_unavailable'],
+      ['test', 'PRE_BUILD', 'Error while executing command: docker build. Reason: exit status 9', 'build_failed'],
+      ['publish', 'POST_BUILD', 'Error while executing command: docker push. Reason: exit status 1', 'push_failed'],
     ];
-    for (const [phase, message, reason] of cases) {
-      const err = admissionFailure(failed(phase, message));
+    for (const [stage, phase, message, reason] of cases) {
+      const err = admissionFailure(failed(phase, message), stage);
       assert.equal(err.reason, reason, message);
       assert.equal(err.phase, phase);
       assert.ok(err.message.includes(phase));
     }
   });
 
-  it('starts the pinned build and returns the commit-tagged image, polling until it ends', async () => {
+  it('starts the pinned build and returns the image by digest, polling until it ends', async () => {
     process.env.FACTORY_ECR_REPO_URI = ECR;
     const sent: Array<{ name: string; input: any }> = [];
     let polls = 0;
@@ -289,12 +305,13 @@ describe('AWS admission build (CodeBuild)', () => {
         return { builds: [{ id: 'b-1', buildStatus: polls < 2 ? 'IN_PROGRESS' : 'SUCCEEDED' }] };
       },
     };
-    const image = await buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, pollMs: 1 });
-    assert.equal(image, `${ECR}:donna-e3410b53beb5`);
+    const image = await buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, ecr: newTag(), handoff, pollMs: 1 });
+    assert.equal(image, `${ECR}@${DIGEST}`);
     const env = Object.fromEntries(sent[0].input.environmentVariablesOverride.map((v: any) => [v.name, v.value]));
-    assert.deepEqual(env, { AGENT_ID: 'donna', REPO_URL: REPO, GIT_COMMIT: C1, IMAGE_TAG: 'donna-e3410b53beb5' });
-    assert.equal(sent[0].input.sourceLocationOverride, undefined);
-    assert.equal(polls, 2);
+    assert.deepEqual(env, { AGENT_ID: 'donna', REPO_URL: REPO, GIT_COMMIT: C1, IMAGE_TAG: 'donna-e3410b53beb5', HANDOFF: 'agents/one' });
+    for (const s of sent.filter((c) => c.name === 'StartBuildCommand')) assert.deepEqual(Object.keys(s.input).sort(), ['environmentVariablesOverride', 'projectName'], 'only variables are overridden');
+    assert.deepEqual(sent.filter((c) => c.name === 'StartBuildCommand').map((c) => c.input.projectName), ['factory-agent-fetcher', 'factory-agent-builder', 'factory-agent-publisher']);
+    assert.equal(polls, 4);
   });
 
   it('surfaces a failed build as an AdmissionRefusedError', async () => {
@@ -306,7 +323,7 @@ describe('AWS admission build (CodeBuild)', () => {
       },
     };
     await assert.rejects(
-      buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, pollMs: 1 }),
+      buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, ecr: newTag(), handoff, pollMs: 1 }),
       (err: unknown) => err instanceof AdmissionRefusedError && err.reason === 'no_tests' && err.phase === 'PRE_BUILD',
     );
   });
@@ -542,11 +559,12 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
       assert.equal((await fmCall(g.port)).status, 200);
       const soul = soulOf(g.state)!;
       assert.equal(soul, DEFAULT_SOUL);
-      const steps = ['Add models', 'Give the Factory Manager a model', 'Add the Agent Builder', 'Set up channels', 'Link channel ids to factory ids', 'Hand off to the Agent Builder'];
+      const steps = ['Add models', 'Give the Factory Manager a model', 'Add the Agent Builder', 'Set up channels', 'Link chat accounts', 'Hand off to the Agent Builder'];
       const at = steps.map((s) => soul.indexOf(s));
       assert.ok(at.every((i) => i >= 0), `every step is named: ${at}`);
       assert.deepEqual([...at].sort((a, b) => a - b), at, 'the steps appear in order');
       assert.match(soul, /approving comes only from owning an agent or being named/i);
+      assert.match(soul, /Set up channels and link channel ids are optional/);
     });
   });
 
@@ -596,6 +614,19 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
     assert.doesNotMatch(DEFAULT_SOUL, /\b\d{12}\b/);
     assert.doesNotMatch(DEFAULT_SOUL, /https?:\/\//i);
     assert.doesNotMatch(DEFAULT_SOUL, /\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|io|dev|local|internal|edu|aws)\b/i);
+  });
+
+  it('GAP-408: a Manager admitted with the #1316 soul keeps Chuck handoff and refreshes channel steps to optional', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      await setSoul(g.state, PRE_OPTIONAL_CHANNEL_DEFAULT_SOUL);
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const soul = soulOf(g.state)!;
+      assert.equal(soul, DEFAULT_SOUL);
+      assert.match(soul, /Set up channels and link channel ids are optional/);
+      assert.match(soul, /hand budgets, budget approvers, and roles to Chuck Finley/);
+    });
   });
 
   it('a Manager admitted with the old soul has it refreshed once, and the config version is recorded', async () => {

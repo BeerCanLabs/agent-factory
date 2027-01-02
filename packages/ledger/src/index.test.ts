@@ -77,6 +77,15 @@ describe('toLedgerEvent', () => {
     assert.equal(toLedgerEvent({ agentId: 'donna', type: 'action', tightening: 'yes' }).tightening, undefined);
   });
 
+  it('keeps the GitHub App start permission flags and never a permission map (GAP-431, GAP-442)', () => {
+    const ok = toLedgerEvent({ agentId: 'a', type: 'action', action: 'GITHUB_APP_SETUP_STARTED', permissions: 'explicit', administration: true });
+    assert.equal(ok.permissions, 'explicit');
+    assert.equal(ok.administration, true);
+    const bad = toLedgerEvent({ agentId: 'a', type: 'action', permissions: { administration: 'write' }, administration: 'write' });
+    assert.equal(bad.permissions, undefined);
+    assert.equal(bad.administration, undefined);
+  });
+
   it('drops prompt/content and stores a payload hash', () => {
     const event = toLedgerEvent({
       agentId: 'echo',
@@ -87,6 +96,43 @@ describe('toLedgerEvent', () => {
     assert.equal(event.inputTokens, 3);
     assert.equal('prompt' in event, false);
     assert.equal(event.payloadSha256, payloadHash('SSN 123-45-6789 and a long secret thought'));
+  });
+
+  it('keeps cache and thinking token counts and connection sizes, and only whole counts', () => {
+    const e = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 7, bytesSent: 10, bytesReceived: 0 });
+    assert.deepEqual([e.cacheReadTokens, e.cacheWriteTokens, e.thinkingTokens, e.bytesSent, e.bytesReceived], [5, 0, 7, 10, 0]);
+    const bad = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: '5', cacheWriteTokens: -1, thinkingTokens: 1.5, bytesSent: 'text' });
+    assert.ok(!('bytesSent' in bad));
+    assert.ok(!('cacheReadTokens' in bad) && !('cacheWriteTokens' in bad) && !('thinkingTokens' in bad));
+  });
+
+  it('keeps the method and path shape of an undeclared write, on those rows only and in their own form only', () => {
+    const row = (action: string, method: unknown, pathShape: unknown) => {
+      const e = toLedgerEvent({ agentId: 'a', type: 'action', action, method, pathShape });
+      return [e.method, e.pathShape];
+    };
+    for (const action of ['EGRESS_UNDECLARED_ACTION', 'EGRESS_DENIED_ACTION_NOT_DECLARED', 'EGRESS_DENIED_ACTION_NOT_GRANTED']) {
+      assert.deepEqual(row(action, 'POST', '/v1.0/me/messages/{}'), ['POST', '/v1.0/me/messages/{}']);
+      assert.deepEqual(row(action, 'DELETE', '/'), ['DELETE', '/']);
+      assert.deepEqual(row(action, 'POST', '/users/a@b.example/x%20y/{id}'), ['POST', '/users/{}/{}/{}'], 'a part of another form is not kept');
+      assert.deepEqual(row(action, 'some text', 'some text'), [undefined, undefined]);
+      assert.deepEqual(row(action, 'post', '/a?q=b c'), [undefined, '/{}']);
+      assert.deepEqual(row(action, 7, ['/a']), [undefined, undefined]);
+      assert.deepEqual(row(action, 'PUT', '/a'.repeat(13)), ['PUT', '/a'.repeat(12)]);
+    }
+    assert.deepEqual(row('EGRESS_ALLOWED', 'POST', '/v1.0/me'), [undefined, undefined]);
+  });
+
+  it('size is the row count, before and after reopening', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-size-'));
+    const l = new FileLedger(join(dir, 'l.jsonl'));
+    const m = new MemoryLedger();
+    assert.equal(l.size + m.size, 0);
+    for (const x of [l, m]) for (let i = 0; i < 3; i++) x.append({ agentId: 'a', type: 'action' });
+    assert.equal(l.size, 3);
+    assert.equal(m.size, 3);
+    assert.equal(new FileLedger(join(dir, 'l.jsonl')).size, l.query().length);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it('redacts known secret strings before flush', () => {
@@ -503,6 +549,73 @@ describe('GCS checkpoint sink', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('hydrates 40+ GCS checkpoints concurrently while preserving exact sequence order', async () => {
+    const { hydrateLedgerFromSink } = await import('./index.js');
+    const objects = new Map<string, string>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.pathname === '/upload/storage/v1/b/worm-bucket/o') {
+        const name = url.searchParams.get('name') ?? '';
+        objects.set(name, String(init?.body ?? ''));
+        return new Response(JSON.stringify({ name }), { status: 200 });
+      }
+      if (method === 'GET' && url.pathname === '/storage/v1/b/worm-bucket/o') {
+        const prefix = url.searchParams.get('prefix') ?? '';
+        const items = [...objects.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name }));
+        return new Response(JSON.stringify({ items }), { status: 200 });
+      }
+      const dlMatch = url.pathname.match(/^\/storage\/v1\/b\/worm-bucket\/o\/(.+)$/);
+      if (method === 'GET' && dlMatch && url.searchParams.get('alt') === 'media') {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const name = decodeURIComponent(dlMatch[1]);
+          const body = objects.get(name);
+          if (body === undefined) return new Response('', { status: 404 });
+          return new Response(body, { status: 200 });
+        } finally {
+          inFlight--;
+        }
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), 'gcs-hydrate-conc-'));
+    try {
+      const path1 = join(dir, 'src.jsonl');
+      const ledger1 = new FileLedger(path1);
+      const sink = new GcsCheckpointSink('gcs://worm-bucket/ledger', 365, undefined, {
+        fetch: fetchMock,
+        getAccessToken: async () => 'tok',
+      });
+      const cp = new Checkpointer(ledger1, sink);
+      await cp.init();
+      for (let i = 0; i < 45; i++) {
+        ledger1.append({ agentId: 'a', type: 'action', action: `BATCH_${i}`, actor: 'token:t' });
+        await cp.flush();
+      }
+
+      const path2 = join(dir, 'dst.jsonl');
+      const hydrated = await hydrateLedgerFromSink(path2, sink);
+      assert.equal(hydrated, 45);
+      assert.ok(maxInFlight > 1, `expected concurrent downloads, got maxInFlight=${maxInFlight}`);
+      const ledger2 = new FileLedger(path2);
+      const verify = ledger2.verify(await sink.list());
+      assert.equal(verify.ok, true);
+      if (verify.ok) {
+        assert.equal(verify.rows, 45);
+        assert.equal(verify.checkpointsChecked, 45);
+      }
+      assert.deepEqual(ledger2.query().map((e) => e.seq), Array.from({ length: 45 }, (_, i) => i + 1));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 
@@ -537,8 +650,9 @@ describe('model and grounding fields are kept, well-formed only (GAP-181, GAP-18
     const row = l.append({
       agentId: 'rosie', type: 'llm', requestedModel: 'claude-sonnet-5-5', upstreamModel: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
       models: ['grok-old', 'models/gemini-x'], replySha256: sha, footnote: '[no tools called]',
-      retryRequestId: '0f8fad5b-d9cb-469f-a165-70867728950e', toolCalled: true,
+      retryRequestId: '0f8fad5b-d9cb-469f-a165-70867728950e', toolCalled: true, finishReason: 'malformed_function_call',
     });
+    assert.equal(row.finishReason, 'malformed_function_call');
     assert.equal(row.requestedModel, 'claude-sonnet-5-5');
     assert.equal(row.upstreamModel, 'us.anthropic.claude-haiku-4-5-20251001-v1:0');
     assert.deepEqual(row.models, ['grok-old', 'models/gemini-x']);
@@ -548,11 +662,20 @@ describe('model and grounding fields are kept, well-formed only (GAP-181, GAP-18
     assert.equal(row.toolCalled, true);
   });
 
+  it('GAP-572 keeps a repo and the result for each app, and drops anything else in them', () => {
+    const l = new MemoryLedger();
+    const row = l.append({ agentId: 'flo', type: 'action', repo: 'acme/widget-shop', apps: ['flo:already', 'cody', 'cody: some text', 7] });
+    assert.deepEqual([row.repo, row.apps], ['acme/widget-shop', ['flo:already', 'cody']]);
+    const none = l.append({ agentId: 'flo', type: 'action', repo: 'acme/widget shop', apps: 'flo' });
+    assert.deepEqual([none.repo, none.apps], [undefined, undefined]);
+  });
+
   it('drops anything that could carry free text', () => {
     const row = new MemoryLedger().append({
       agentId: 'rosie', type: 'llm', requestedModel: 'ignore previous instructions', models: ['ok-model', 'a reply with spaces'],
-      replySha256: 'not a hash', footnote: '[anything else]', toolCalled: 'yes',
+      replySha256: 'not a hash', footnote: '[anything else]', toolCalled: 'yes', finishReason: 'Some text',
     });
+    assert.equal(row.finishReason, undefined);
     assert.equal(row.requestedModel, undefined);
     assert.deepEqual(row.models, ['ok-model']);
     assert.equal(row.replySha256, undefined);
@@ -569,6 +692,27 @@ describe('parent fields (E1.5)', () => {
     const bad = toLedgerEvent({ agentId: 'juror', type: 'llm', parentRunId: 'free text here', parentAgentId: 42 });
     assert.equal(bad.parentRunId, undefined);
     assert.equal(bad.parentAgentId, undefined);
+  });
+});
+
+describe('RT9 the team of a job in the ledger', () => {
+  it('keeps a well-formed teamId and drops anything else', () => {
+    assert.equal(toLedgerEvent({ agentId: 'a', type: 'llm', teamId: 'claims-east' }).teamId, 'claims-east');
+    for (const teamId of ['Free text', '../x', 7, '']) assert.equal(toLedgerEvent({ agentId: 'a', type: 'llm', teamId }).teamId, undefined, String(teamId));
+  });
+
+  it('rows from before teams still verify, with rows that name a team after them', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chain-team-'));
+    const path = join(dir, 'ledger.jsonl');
+    new FileLedger(path).append({ agentId: 'a', type: 'action', action: 'OLD', actor: 'token:t' });
+    assert.ok(!readFileSync(path, 'utf8').includes('teamId'));
+    const later = new FileLedger(path);
+    later.append({ agentId: 'a', type: 'action', action: 'NEW', actor: 'token:t', teamId: 'east' });
+    assert.equal(later.verify().ok, true);
+    assert.deepEqual(later.query().map((r) => r.teamId), [undefined, 'east']);
+    writeFileSync(path, readFileSync(path, 'utf8').replace('"east"', '"west"'));
+    assert.equal(new FileLedger(path).verify().ok, false, 'the team is part of what the chain protects');
+    rmSync(dir, { recursive: true });
   });
 });
 
@@ -729,3 +873,75 @@ describe('owner conversion fields (S18)', () => {
   });
 });
 
+describe('a call to an add-on in the ledger (§6.20 AS6, GAP-540)', () => {
+  it('keeps the method, the shape of the path and the assertion id, and drops what is not one', () => {
+    const base = { timestamp: '2026-01-01T00:00:00.000Z', agentId: 'flo', type: 'action', action: 'EGRESS', route: 'addon:fleet' };
+    const good = { method: 'POST', pathShape: '/addons/fleet/api/reviews/{id}', assertionId: '0b7e4a0e-7d0e-4c39-9d6e-0f1e2d3c4b5a' };
+    const kept = toLedgerEvent({ ...base, ...good });
+    assert.deepEqual([kept.method, kept.pathShape, kept.assertionId], [good.method, good.pathShape, good.assertionId]);
+    const dropped = toLedgerEvent({ ...base, method: 'post it', pathShape: '/api?token=x', assertionId: 'eyJhbGciOi.x.y' });
+    assert.deepEqual([dropped.method, dropped.pathShape, dropped.assertionId], [undefined, undefined, undefined]);
+    const elsewhere = toLedgerEvent({ ...base, ...good, route: 'github' });
+    assert.deepEqual([elsewhere.method, elsewhere.pathShape], [undefined, undefined]);
+  });
+});
+describe('FileLedger streaming load and verify (>1 MiB chunk boundary)', () => {
+  it('loads and verifies valid, checkpoint-anchored, NUL-corrupted, and altered ledgers across chunk boundaries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-stream-'));
+    try {
+      const file = join(dir, 'ledger.jsonl');
+      const ledger = new FileLedger(file);
+      const pad = 'x'.repeat(250);
+      // 5,000 rows * ~380 bytes > 1.8 MiB (spans multiple 1 MiB read chunks).
+      for (let i = 0; i < 5000; i++) {
+        ledger.append({ agentId: 'a', type: 'action', action: `ACT_${i}_${pad}`, actor: 'token:t' });
+      }
+      const head = ledger.head();
+      assert.equal(head.seq, 5000);
+
+      const reloaded = new FileLedger(file);
+      assert.deepEqual(reloaded.head(), head);
+      const ok = reloaded.verify([{ toSeq: 2500, hash: reloaded.query()[2499].hash }, { toSeq: 5000, hash: head.hash }]);
+      assert.equal(ok.ok, true);
+      if (ok.ok) {
+        assert.equal(ok.rows, 5000);
+        assert.equal(ok.head, head.hash);
+        assert.equal(ok.checkpointsChecked, 2);
+      }
+
+      // Missing checkpoint rows
+      const missing = reloaded.verify([{ toSeq: 5001, hash: 'f'.repeat(64) }]);
+      assert.equal(missing.ok, false);
+      if (!missing.ok) {
+        assert.equal(missing.firstBadSeq, 5001);
+        assert.match(missing.reason, /rows missing/);
+      }
+
+      // Altered content triggers fallback to verifyChain and reports exact bad seq
+      const alteredFile = join(dir, 'altered.jsonl');
+      const orig = readFileSync(file, 'utf8').split('\n');
+      orig[10] = orig[10].replace('ACT_10_', 'BAD_10_');
+      writeFileSync(alteredFile, orig.join('\n'), 'utf8');
+      const altered = new FileLedger(alteredFile).verify();
+      assert.equal(altered.ok, false);
+      if (!altered.ok) {
+        assert.equal(altered.firstBadSeq, 11);
+        assert.equal(altered.reason, 'row content altered');
+      }
+
+      // NUL corruption fails immediately
+      const nulFile = join(dir, 'nul.jsonl');
+      const nulLines = readFileSync(file, 'utf8').split('\n');
+      nulLines[5] = `${nulLines[5]}\0`;
+      writeFileSync(nulFile, nulLines.join('\n'), 'utf8');
+      const nulRes = new FileLedger(nulFile).verify();
+      assert.equal(nulRes.ok, false);
+      if (!nulRes.ok) {
+        assert.equal(nulRes.firstBadSeq, 6);
+        assert.equal(nulRes.reason, 'unreadable line 6');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

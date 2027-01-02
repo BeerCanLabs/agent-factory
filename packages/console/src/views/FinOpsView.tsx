@@ -1,11 +1,22 @@
 import React, { useState, useEffect } from 'react';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
 import { DollarSign, AlertOctagon, TrendingUp, ShieldAlert, Cpu, CheckCircle, Sparkles } from 'lucide-react';
 import type { AgentRecord, StoredModel, SubscriptionSpendReport } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
+import { canManageCatalogModels } from '../auth/access-gate.js';
+import { mayOnAgent } from '../auth/privileges.js';
 import { factoryApi } from '../api/client.js';
-import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
+import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../components/models-model.js';
 import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
+import { screenTitle } from '../copy/screen-names.js';
+import { DAY_RESETS, MESSAGE_ESTIMATE_NOTE, NO_BUDGET, TOKENS_EXPLAINED, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, perMessageText, shareText, totalSpend } from '../components/spend-model.js';
+import { SpendByWork } from '../components/SpendByWork.js';
+import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 interface FinOpsViewProps {
   agents: AgentRecord[];
@@ -14,11 +25,16 @@ interface FinOpsViewProps {
 
 export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => {
   const permissions = usePermissions();
-  const [viewPeriod, setViewPeriod] = useState<'daily' | 'monthly'>('monthly');
-  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
-  const [newBudgetLimit, setNewBudgetLimit] = useState<number>(100);
-  const [editingPeriod, setEditingPeriod] = useState<'daily' | 'monthly'>('monthly');
-  const [isUpdating, setIsUpdating] = useState(false);
+  // GAP-438 (d3): prices are an admin's (models.manage) and cutting an agent off is an operator's; others never see those buttons.
+  const { whoami } = useAuth();
+  const managesPrices = canManageCatalogModels(whoami);
+  const mayQuarantine = (agentId: string) => permissions.canQuarantine || mayOnAgent(whoami, 'quarantine', agentId);
+  // TSK-522 (d6): a failed pricing, budget or Quarantine action shows here, never only in the browser console.
+  const [actionError, setActionError] = useState<unknown>(null);
+  // GAP-443 (d1): the agent whose budget the one budget editor is open for.
+  const [budgetAgent, setBudgetAgent] = useState<AgentRecord | null>(null);
+  const [budgetSaved, setBudgetSaved] = useState<string | null>(null);
+  const maySetBudget = useMaySetBudget();
 
   // Model token pricing state (Accountant §6.4, GAP-162) & Subscription Token Spend (§6.9 M5(8))
   const [models, setModels] = useState<StoredModel[]>([]);
@@ -36,7 +52,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
     if (catRes.status === 'fulfilled') {
       setModels(catRes.value.models);
     } else {
-      console.warn('Failed to load model pricing:', catRes.reason?.message);
+      setActionError(failed('load model prices', catRes.reason));
     }
     if (subSpendRes.status === 'fulfilled') {
       setSubscriptionSpend(subSpendRes.value);
@@ -58,7 +74,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
       void loadModels();
       setTimeout(() => setPricingSuccess(null), 4000);
     } catch (e: any) {
-      alert(`Pricing update failed: ${e.message}`);
+      setActionError(failed(`update the price of ${name}`, e));
     }
   };
 
@@ -70,114 +86,102 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   // Built-in actors are infrastructure and excluded from FinOps.
   const budgetedAgents = agents.filter((a) => !isBuiltinAgent(a));
 
-  // Compute spend and budget totals strictly for autonomous agents
-  const totalDailySpend = budgetedAgents.reduce((sum, a) => sum + (a.currentSpendUsd || 0), 0);
-  const totalMonthlySpend = budgetedAgents.reduce((sum, a) => sum + (a.currentSpendMonthlyUsd || a.currentSpendUsd || 0), 0);
-  const totalDailyBudget = budgetedAgents.reduce((sum, a) => sum + (a.spendLimitUsd || 0), 0);
-  const totalMonthlyBudget = budgetedAgents.reduce((sum, a) => sum + (a.spendLimitMonthlyUsd || 0), 0);
-
-  const activeSpend = viewPeriod === 'monthly' ? totalMonthlySpend : totalDailySpend;
-  const activeBudget = viewPeriod === 'monthly' ? totalMonthlyBudget : totalDailyBudget;
-  const spendPercent = activeBudget > 0 ? (activeSpend / activeBudget) * 100 : 0;
-
-  const handleUpdateBudget = async (agentId: string) => {
-    setIsUpdating(true);
-    try {
-      await factoryApi.setAgentBudget(agentId, newBudgetLimit, editingPeriod);
-      setEditingAgentId(null);
-      onRefresh();
-    } catch (err: any) {
-      console.error(`Budget update failed: ${err.message}`);
-    } finally {
-      setIsUpdating(false);
-    }
-  };
+  // GAP-440: one total for every agent, house staff included (their AI calls cost money too), with the same helper the
+  // Agents page uses, so the two pages agree to the cent. Budgets are summed only over agents that have one, and each
+  // is compared with spend in its own window.
+  const spent = totalSpend(agents);
+  const houseSpent = totalSpend(agents.filter((a) => isBuiltinAgent(a)));
+  const factoryBudgets = factoryBudgetLines(budgetedAgents);
+  // GAP-448: a column is shown only when this person has something to do in it, so a member never sees an empty Actions.
+  const showAgentActions = budgetedAgents.some((a) => mayQuarantine(a.id));
+  const showPriceActions = managesPrices || models.some((m) => isPersonalByomModel(m));
 
   const handleIsolate = async (agent: AgentRecord) => {
-    if (!confirm(`EMERGENCY ACTION: Sever all network egress for ${agent.name} immediately?`)) return;
+    if (!confirm(`Stop ${agent.name}'s spending now? This pauses ${agent.name} and blocks all its outside connections, including its AI model, until someone resumes it.`)) return;
     try {
       await factoryApi.isolateAgent(agent.id);
+      setActionError(null);
       onRefresh();
     } catch (err: any) {
-      console.error(`Isolation failed: ${err.message}`);
+      setActionError(failed(`stop ${agent.name}'s spending`, err));
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Header & Window Toggle */}
+      <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
+      {budgetSaved && (
+        <p role="status" data-budget-saved className="text-xs text-emerald-700 dark:text-emerald-400">
+          {budgetSaved}
+        </p>
+      )}
+      {budgetAgent && (
+        <BudgetEditor
+          agent={budgetAgent}
+          onClose={() => setBudgetAgent(null)}
+          onSaved={(message) => {
+            setBudgetAgent(null);
+            setBudgetSaved(message);
+            onRefresh();
+          }}
+        />
+      )}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <DollarSign className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <span>FinOps Governance & Spend Circuit Breakers</span>
+            <span>{screenTitle('finops')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Real-time token burn attribution, departmental cost caps, and emergency egress kill-switches.
+            What each agent has spent, its budget, and what happens when a budget runs out.
           </p>
-        </div>
-
-        {/* Global Window View Toggle */}
-        <div className="flex items-center space-x-1.5 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-          <button
-            onClick={() => setViewPeriod('monthly')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              viewPeriod === 'monthly'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Monthly Budget
-          </button>
-          <button
-            onClick={() => setViewPeriod('daily')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              viewPeriod === 'daily'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Daily Budget
-          </button>
         </div>
       </div>
 
       {/* Overview Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 shadow-sm transition-colors">
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-            Global {viewPeriod === 'monthly' ? '30-Day Monthly' : '24h Daily'} Spend
-          </span>
-          <div className="text-3xl font-bold text-slate-900 dark:text-white">${activeSpend.toFixed(2)}</div>
-          <div className="w-full bg-slate-100 dark:bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-200 dark:border-slate-800">
-            <div
-              className={`h-full transition-all duration-500 ${
-                spendPercent > 85 ? 'bg-red-500' : spendPercent > 60 ? 'bg-amber-500' : 'bg-emerald-500'
-              }`}
-              style={{ width: `${Math.min(100, spendPercent)}%` }}
-            />
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex justify-between">
-            <span>{spendPercent.toFixed(1)}% of limit</span>
-            <span>Limit: ${activeBudget.toFixed(2)}/{viewPeriod === 'monthly' ? 'mo' : 'day'}</span>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Spent this month</span>
+          <div className="text-3xl font-bold text-slate-900 dark:text-white" data-testid="costs-month-total">{formatSpend(spent.month)}</div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400" data-testid="costs-day-total">
+            {formatSpend(spent.day)} today. {DAY_RESETS}{houseSpent.month > 0 ? `. The factory's built-in helpers, such as the Factory Manager: ${formatSpend(houseSpent.month)} this month, with no budget.` : ''}
+          </p>
+          <div className="space-y-1.5" data-testid="costs-budget">
+            {factoryBudgets.length === 0 ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">{NO_BUDGET}</p>
+            ) : (
+              factoryBudgets.map((b) => {
+                const pct = b.limitUsd > 0 ? (b.spentUsd / b.limitUsd) * 100 : 0;
+                return (
+                  <div key={b.window} data-budget-window={b.window}>
+                    <div className="w-full bg-slate-100 dark:bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-200 dark:border-slate-800">
+                      <div className={`h-full transition-all duration-500 ${pct > 85 ? 'bg-red-500' : pct > 60 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 flex justify-between gap-2">
+                      <span>{formatSpend(b.spentUsd)} {b.spentWhen}, {shareText(b.spentUsd, b.limitUsd)}</span>
+                      <span>Budgets: {b.limitText}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 shadow-sm transition-colors">
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Pricing Rate Engine</span>
-          <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">Metered by gatekeeper-egress</div>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">How spending is counted</span>
+          <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">Every AI call is counted</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            All tokens priced synchronously at outbound proxy layer before upstream forwarding. 
-            Zero unmetered LLM egress permitted.
+            The factory prices each call to an AI model as it happens, so no call goes uncounted.
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 shadow-sm transition-colors">
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Automated Circuit Breakers</span>
-          <div className="text-lg font-bold text-slate-900 dark:text-white">Active (Multi-Window)</div>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">When a budget runs out</span>
+          <div className="text-lg font-bold text-slate-900 dark:text-white">The agent stops</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            When an agent reaches 100% of its spend ceiling, gatekeeper-egress returns 402 Payment Required 
-            and freezes execution. Built-in platform actors are exempt.
+            When an agent has spent its whole budget, the factory refuses its next AI call until the budget is raised. The factory's built-in helpers, such as the Factory Manager, have no budget, so they are never stopped this way.
           </p>
         </div>
       </div>
@@ -187,10 +191,10 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span>Agent Spend Attribution & Budget Allocation</span>
+            <span>Each agent's spend and budget</span>
           </h3>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            {viewPeriod === 'monthly' ? 'Monthly Allocation Window' : 'Daily Rolling Window'}
+            Each budget is compared with spend in its own window: a daily budget with today, a monthly one with this month. {DAY_RESETS}
           </span>
         </div>
 
@@ -199,47 +203,28 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <thead className="bg-slate-100 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Agent</th>
-                <th className="py-3 px-4">Department</th>
-                <th className="py-3 px-4">Active Model</th>
-                <th className="py-3 px-4">Current Spend</th>
-                <th className="py-3 px-4">Configured Budget</th>
-                <th className="py-3 px-4">Headroom</th>
-                <th className="py-3 px-4 text-right">FinOps Actions</th>
+                <th className="py-3 px-4">AI model</th>
+                <th className="py-3 px-4">Spent</th>
+                <th className="py-3 px-4">Budget</th>
+                <th className="py-3 px-4">Left</th>
+                {showAgentActions && <th className="py-3 px-4 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
               {budgetedAgents.map((agent) => {
-                const currentSpend = viewPeriod === 'monthly'
-                  ? (agent.currentSpendMonthlyUsd ?? agent.currentSpendUsd ?? 0)
-                  : (agent.currentSpendUsd ?? 0);
-
-                const currentLimit = viewPeriod === 'monthly'
-                  ? (agent.spendLimitMonthlyUsd || 0)
-                  : (agent.spendLimitUsd || 0);
-
-                const headroom = Math.max(0, currentLimit - currentSpend);
-                const exhausted = headroomExhausted(agent, currentLimit, currentSpend);
-                const isEditing = editingAgentId === agent.id;
-
-                const hasMonthly = Boolean(agent.spendLimitMonthlyUsd && agent.spendLimitMonthlyUsd > 0);
-                const hasDaily = Boolean(agent.spendLimitUsd && agent.spendLimitUsd > 0);
-
+                const lines = budgetLines(agent);
+                const exhaustedOf = (b: (typeof lines)[number]) => headroomExhausted(agent, b.limitUsd, b.spentUsd);
                 return (
                   <tr key={agent.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
                     <td className="py-3 px-4">
                       <div className="font-bold text-slate-900 dark:text-white">{agent.name}</div>
                       <div className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">{agent.id}</div>
                     </td>
-                    <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
-                      {agent.domain || 'Autonomous Agent Operations'}
-                    </td>
                     <td className="py-3 px-4">
                       {(() => {
                         const cat = models.find((x) => x.name === agent.model);
                         const agentSubTokens =
-                          viewPeriod === 'monthly'
-                            ? subscriptionSpend?.agents[agent.id]?.month.totalTokens
-                            : subscriptionSpend?.agents[agent.id]?.day.totalTokens;
+                          subscriptionSpend?.agents[agent.id]?.month.totalTokens;
                         return (
                           <div className="space-y-0.5">
                             <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 flex items-center gap-1.5 flex-wrap">
@@ -247,128 +232,93 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                               {cat && isSubscriptionModel(cat) && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-sans font-semibold rounded bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                                   <Sparkles className="w-2.5 h-2.5" />
-                                  {isPersonalByomModel(cat) ? 'BYOM $0' : 'Subscription'}
+                                  {isPersonalByomModel(cat) ? 'Own plan $0' : 'Subscription'}
                                 </span>
                               )}
                             </div>
-                            {cat && modelDisplayLabel(cat) !== agent.model && (
+                            {cat && (
                               <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                {modelDisplayLabel(cat)}
+                                {modelSourceLabel(cat)}
                               </div>
                             )}
                             {typeof agentSubTokens === 'number' && agentSubTokens > 0 && (
                               <div className="text-[10px] text-purple-600 dark:text-purple-400 font-mono">
-                                {agentSubTokens.toLocaleString()} sub tok ({viewPeriod === 'monthly' ? 'mo' : 'today'})
+                                {agentSubTokens.toLocaleString()} plan tokens this month
                               </div>
                             )}
                           </div>
                         );
                       })()}
                     </td>
-                    <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200">
-                      ${currentSpend.toFixed(2)}
-                      <div className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">
-                        {viewPeriod === 'monthly' ? 'month-to-date' : 'past 24h'}
-                      </div>
+                    <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200" data-spent={agent.id}>
+                      {formatSpend(agent.currentSpendMonthlyUsd ?? agent.currentSpendUsd)}
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">this month</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">{formatSpend(agent.currentSpendUsd)} today</div>
                     </td>
                     <td className="py-3 px-4">
-                      {isEditing ? (
-                        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5">
-                          <div className="flex items-center space-x-1">
-                            <span className="text-slate-400">$</span>
-                            <input
-                              type="number"
-                              min="1"
-                              value={newBudgetLimit}
-                              onChange={(e) => setNewBudgetLimit(Number(e.target.value))}
-                              className="w-16 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-0.5 text-xs text-slate-900 dark:text-white"
-                            />
-                            <select
-                              value={editingPeriod}
-                              onChange={(e) => setEditingPeriod(e.target.value as 'daily' | 'monthly')}
-                              className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-900 dark:text-white cursor-pointer"
-                            >
-                              <option value="monthly">/ month</option>
-                              <option value="daily">/ day</option>
-                            </select>
-                          </div>
-                          <div className="flex items-center space-x-1">
-                            <button
-                              onClick={() => handleUpdateBudget(agent.id)}
-                              disabled={isUpdating}
-                              className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[10px] font-semibold transition"
-                            >
-                              Save
-                            </button>
-                            <button
-                              onClick={() => setEditingAgentId(null)}
-                              className="px-1 text-slate-400 hover:text-slate-700 dark:hover:text-white text-[10px]"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-0.5">
-                          <div className="flex items-center space-x-2">
-                            {hasMonthly ? (
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                ${agent.spendLimitMonthlyUsd?.toFixed(2)}/mo
-                              </span>
-                            ) : hasDaily ? (
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                ${agent.spendLimitUsd?.toFixed(2)}/day
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 italic">No budget set</span>
-                            )}
-                            {permissions.canSetBudget && (
-                              <button
-                                onClick={() => {
-                                  setEditingAgentId(agent.id);
-                                  setEditingPeriod(hasMonthly ? 'monthly' : 'daily');
-                                  setNewBudgetLimit(agent.spendLimitMonthlyUsd || agent.spendLimitUsd || 100);
-                                }}
-                                className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
-                              >
-                                Edit
-                              </button>
-                            )}
-                          </div>
-                          {hasMonthly && hasDaily && (
-                            <div className="text-[10px] text-slate-400 dark:text-slate-500">
-                              also: ${agent.spendLimitUsd?.toFixed(2)}/day cap
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4" data-headroom={agent.id}>
-                      <span className={`font-mono font-semibold ${exhausted ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                        ${headroom.toFixed(2)}
-                      </span>
-                      <div className={`text-[10px] ${exhausted ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400 dark:text-slate-500'}`}>
-                        {exhausted ? EXHAUSTED_HEADROOM_LABEL : 'remaining'}
+                      {/* GAP-443 (d1): the budget line, and Set budget or Change opening the one budget editor. */}
+                      <div className="flex items-center space-x-2" data-budget-cell={agent.id}>
+                        <span className={lines.length ? 'font-semibold text-slate-900 dark:text-slate-100' : 'text-slate-400 italic'}>{budgetLine(agent).budget}</span>
+                        {maySetBudget(agent) && (
+                          <button
+                            type="button"
+                            data-set-budget={agent.id}
+                            onClick={() => setBudgetAgent(agent)}
+                            className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
+                          >
+                            {lines.length ? 'Change' : 'Set budget'}
+                          </button>
+                        )}
                       </div>
                     </td>
+                    <td className="py-3 px-4" data-headroom={agent.id}>
+                      {lines.length === 0 ? (
+                        <span className="text-slate-400 dark:text-slate-500">{needsFirstBudget(agent) ? noBudgetYetText(agent.name) : 'No limit'}</span>
+                      ) : (
+                        lines.map((b) => {
+                          const exhausted = exhaustedOf(b);
+                          return (
+                            <div key={b.window} data-left-window={b.window}>
+                              <span className={`font-mono font-semibold ${exhausted ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{b.leftText}</span>
+                              <div className={`text-[10px] ${exhausted ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400 dark:text-slate-500'}`}>
+                                {exhausted ? EXHAUSTED_HEADROOM_LABEL : `${formatSpend(b.spentUsd)} ${b.spentWhen} of ${b.limitText}`}
+                                {b.window === 'day' && <span className="block" data-day-resets={agent.id}>{DAY_RESETS}</span>}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </td>
+                    {showAgentActions && (
                     <td className="py-3 px-4 text-right">
+                      {mayQuarantine(agent.id) && (
                       <button
                         onClick={() => handleIsolate(agent)}
-                        disabled={!permissions.canQuarantine}
                         className="px-2.5 py-1 bg-red-100 hover:bg-red-200 dark:bg-red-950/80 dark:hover:bg-red-900 disabled:opacity-40 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-800/80 rounded font-semibold text-[10px] flex items-center space-x-1 inline-flex transition"
-                        title="Emergency Quarantine: Cut all outbound egress"
+                        title="Pause this agent and block all its outside connections, so it spends nothing more"
                       >
                         <ShieldAlert className="w-3 h-3 text-red-500 dark:text-red-400" />
-                        <span>Quarantine</span>
+                        <span>Stop this agent's spending</span>
                       </button>
+                      )}
                     </td>
+                    )}
                   </tr>
                 );
               })}
+              {budgetedAgents.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="p-4">
+                    <EmptyState title="No agents with a budget yet." body="Agents you create show their spending and budget here." />
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
       </div>
+
+      <SpendByWork />
 
       {/* Subscription Token Usage (§6.9 M5(8)) */}
       {subscriptionSpend && Object.keys(subscriptionSpend.connections).length > 0 && (
@@ -377,7 +327,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <div>
               <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center space-x-2">
                 <Sparkles className="w-4 h-4 text-purple-500" />
-                <span>Subscription Token Usage (§6.9 M5)</span>
+                <span>Usage on subscriptions</span>
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Subscription turns consume vendor plan quota and optional daily token caps; token volume is tracked separately from USD API billing.
@@ -386,9 +336,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <span className="text-xs font-mono text-purple-600 dark:text-purple-400">
               {(() => {
                 const subTotals = subscriptionSpendTotals(subscriptionSpend);
-                return viewPeriod === 'monthly'
-                  ? `${subTotals.monthTokens.toLocaleString()} tokens (${subscriptionSpend.month})`
-                  : `${subTotals.dayTokens.toLocaleString()} tokens (${subscriptionSpend.day})`;
+                return `${subTotals.monthTokens.toLocaleString()} tokens (${subscriptionSpend.month})`;
               })()}
             </span>
           </div>
@@ -446,15 +394,16 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
       )}
 
       {/* Accountant Office — Model Token Rates & Cost Allocation (§6.4, GAP-162) */}
+      <Disclosure label="Model prices" count={models.length}>
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center space-x-2">
               <Cpu className="w-4 h-4 text-emerald-500" />
-              <span>Office of the Accountant — Model Token Rates</span>
+              <span>Model prices</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Live token pricing per million tokens enforced at gatekeeper egress. Editable via REST API & MCP without factory redeployment.
+              What each AI model costs, per million tokens, and roughly what one chat message costs. {TOKENS_EXPLAINED} {MESSAGE_ESTIMATE_NOTE} The factory uses these prices to count spending; an admin can change them at any time.
             </p>
           </div>
           {pricingSuccess && (
@@ -468,11 +417,12 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 font-semibold text-[11px]">
-                <th className="py-2.5 px-3">Model Name</th>
-                <th className="py-2.5 px-3">Vendor</th>
-                <th className="py-2.5 px-3 text-right">Input ($/MTok)</th>
-                <th className="py-2.5 px-3 text-right">Output ($/MTok)</th>
-                <th className="py-2.5 px-3 text-right">Actions</th>
+                <th className="py-2.5 px-3">Model name</th>
+                <th className="py-2.5 px-3">Provider</th>
+                <th className="py-2.5 px-3 text-right">Text in, per million tokens</th>
+                <th className="py-2.5 px-3 text-right">Text out, per million tokens</th>
+                <th className="py-2.5 px-3 text-right">One chat message, roughly</th>
+                {showPriceActions && <th className="py-2.5 px-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -486,11 +436,11 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         {isSubscriptionModel(m) && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                             <Sparkles className="w-2.5 h-2.5" />
-                            {isPersonalByomModel(m) ? 'Personal BYOM' : 'Subscription'}
+                            {isPersonalByomModel(m) ? 'Your own plan' : 'Subscription'}
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">{modelDisplayLabel(m)}</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">{modelSourceLabel(m)}</div>
                     </td>
                     <td className="py-2.5 px-3">
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
@@ -523,10 +473,12 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         <span>${m.price?.outputPerMTok.toFixed(2) ?? '—'}</span>
                       )}
                     </td>
+                    <td className="py-2.5 px-3 text-right" data-per-message={m.name}>{isPersonalByomModel(m) ? 'Included in your plan' : perMessageText(m.price)}</td>
+                    {showPriceActions && (
                     <td className="py-2.5 px-3 text-right">
                       {isPersonalByomModel(m) ? (
-                        <span className="text-[10px] font-semibold text-slate-400">Fixed $0.00 (BYOM)</span>
-                      ) : isEditing ? (
+                        <span className="text-[10px] font-semibold text-slate-400">Fixed $0.00 (your own plan)</span>
+                      ) : !managesPrices ? null : isEditing ? (
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => void handleUpdatePrice(m.name)}
@@ -550,10 +502,11 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                           }}
                           className="px-2 py-0.5 text-emerald-600 hover:underline font-medium text-[11px]"
                         >
-                          Edit Pricing
+                          Edit price
                         </button>
                       )}
                     </td>
+                    )}
                   </tr>
                 );
               })}
@@ -561,6 +514,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           </table>
         </div>
       </div>
+      </Disclosure>
     </div>
   );
 };

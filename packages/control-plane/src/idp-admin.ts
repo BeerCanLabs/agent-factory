@@ -4,7 +4,7 @@ import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { IDP_KINDS, validateIdpConfig, type IdpConfigDoc, type IdpKind, type IdpProvider } from './idp-config.js';
 import { activeHumanAdmins } from './recover.js';
-import { issueSetupTestTicket, loginBaseOrigin, returnOriginOf, setupClientSecretName, setupPhase, setupStore, SETUP_TEST_TTL_MS } from './setup-flow.js';
+import { issueSetupTestTicket, loginBaseOrigin, loginCallbackOrigins, returnOriginOf, setupClientSecretName, setupPhase, setupStore, SETUP_TEST_TTL_MS } from './setup-flow.js';
 
 /**
  * #944: an admin adds or changes a sign-in provider after setup (docs/design/first-run-setup.md, "After setup").
@@ -78,6 +78,8 @@ function pendingView(state: FactoryState, doc: { idpChange?: { provider: IdpProv
   return {
     /** Where providers send people back: register `${callbackBase}/api/v1/auth/<kind>/callback` with the OAuth client. */
     callbackBase: loginBaseOrigin(state) ?? null,
+    /** Every origin a sign-in can finish on; register each `${origin}/api/v1/auth/<kind>/callback`. */
+    callbackBases: loginCallbackOrigins(state),
     pending: doc.idpChange ? { provider: doc.idpChange.provider, testerEmail: doc.idpChange.testerEmail, setAt: doc.idpChange.setAt } : null,
     lastTest: doc.idpLastTest ?? null,
   };

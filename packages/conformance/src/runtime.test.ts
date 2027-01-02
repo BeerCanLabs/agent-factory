@@ -45,6 +45,7 @@ describe('RT2 the loop has no extension points', () => {
       'FACTORY_URL', 'FACTORY_RUN_ID', 'FACTORY_RUN_TOKEN', 'FACTORY_MODEL_BASE_URL', 'FACTORY_MODEL', 'DISCORD_BASE_URL', 'BUZZ_BASE_URL',
       'FACTORY_RESULT_FILE', 'MEMORY_DIR', 'SKILLS_DIR',
       'FACTORY_NOTEBOOK_MAX_BYTES', 'FACTORY_NOTEBOOK_MAX_DAYS', 'FACTORY_NOTEBOOK_VOLUMES_DIR', 'FACTORY_VOLUME_REQUESTS_DIR',
+      'FACTORY_WORKSPACE_SOCKET', // RT10: where the workspace beside the runtime listens
     ]);
     const used = new Set<string>();
     for (const f of allSources()) {

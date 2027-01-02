@@ -12,6 +12,10 @@
     "./first-run-order": {
       "types": "./dist/first-run-order.d.ts",
       "default": "./dist/first-run-order.js"
+    },
+    "./portal-style": {
+      "types": "./dist/portal-style.d.ts",
+      "default": "./dist/portal-style.js"
     }
   },
   "bin": {
@@ -19,7 +23,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsx --test src/validate.test.ts src/roles.test.ts src/access.test.ts src/skill.test.ts src/system.test.ts src/services.test.ts src/package.test.ts src/groups.test.ts src/skill-ownership.test.ts src/skill-publishing.test.ts src/subagent.test.ts src/operations.test.ts src/topology.test.ts src/ecs-env-budget.test.ts src/buzz-a2a.test.ts src/first-run-order.test.ts",
+    "test": "tsx --test src/workspace.test.ts src/ci-jobs.test.ts src/addon.test.ts src/addon-setup.test.ts src/actions.test.ts src/validate.test.ts src/roles.test.ts src/access.test.ts src/skill.test.ts src/system.test.ts src/services.test.ts src/package.test.ts src/groups.test.ts src/skill-ownership.test.ts src/skill-publishing.test.ts src/subagent.test.ts src/operations.test.ts src/topology.test.ts src/ecs-env-budget.test.ts src/buzz-a2a.test.ts src/first-run-order.test.ts src/portal-style.test.ts",
     "validate": "tsx src/cli.ts validate"
   },
   "dependencies": {
@@ -27,8 +31,8 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.5.0"
   }
 }

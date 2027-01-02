@@ -11,8 +11,9 @@
  *
  * Records live in `<dir>/<agentId>/<skillId>.json`, one per (agent, skill), read once and served from memory.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import { SKILL_ID, skillActionHoldDefaults, type SkillAction, type SkillManifest } from '@beercanlabs/factory-contract';
 import { AGENT_ID, adoptionProvenance, type ConfigStore } from './config-store.js';
 
@@ -191,8 +192,21 @@ function check(agentId: string, skillId: string): void {
   if (!SKILL_ID.test(skillId)) throw new Error(`skill id ${JSON.stringify(skillId)} cannot name an adoption`);
 }
 
+function adoptionRecord(raw: unknown, agentId: string, skillId: string): AdoptionRecord {
+  const rec = raw as AdoptionRecord | null;
+  if (rec?.agentId !== agentId || rec.skillId !== skillId) throw new Error('record does not match its file name');
+  if (!STATES.includes(rec.state)) throw new Error(`unknown adoption state ${JSON.stringify(rec.state)}`);
+  for (const k of ['version', 'requestedBy', 'requestedAt'] as const) {
+    if (typeof rec[k] !== 'string' || !rec[k]) throw new Error(`adoption record has no ${k}`);
+  }
+  if (rec.holds !== undefined && !isPlainHoldMap(rec.holds)) throw new Error('adoption record has invalid holds map');
+  if (rec.redeploy !== undefined && typeof rec.redeploy !== 'boolean') throw new Error('adoption record has invalid redeploy flag');
+  return rec;
+}
+
 export class AdoptionStore {
   private readonly records = new Map<string, AdoptionRecord>();
+  private readonly folders = new Map<string, StateDir<AdoptionRecord>>();
 
   constructor(
     private readonly dir?: string,
@@ -201,44 +215,25 @@ export class AdoptionStore {
     if (!dir || !existsSync(dir)) return;
     for (const agentId of readdirSync(dir)) {
       if (!AGENT_ID.test(agentId)) continue;
-      let files: string[];
       try {
-        files = readdirSync(join(dir, agentId));
+        for (const rec of this.folder(agentId).load().values()) this.records.set(`${agentId}/${rec.skillId}`, rec);
       } catch {
-        continue;
-      }
-      for (const file of files) {
-        if (!file.endsWith('.json')) continue;
-        try {
-          const rec = JSON.parse(readFileSync(join(dir, agentId, file), 'utf8')) as AdoptionRecord;
-          if (rec.agentId !== agentId || `${rec.skillId}.json` !== file) throw new Error('record does not match its file name');
-          if (!STATES.includes(rec.state)) throw new Error(`unknown adoption state ${JSON.stringify(rec.state)}`);
-          for (const k of ['version', 'requestedBy', 'requestedAt'] as const) {
-            if (typeof rec[k] !== 'string' || !rec[k]) throw new Error(`adoption record has no ${k}`);
-          }
-          if (rec.holds !== undefined && !isPlainHoldMap(rec.holds)) {
-            throw new Error('adoption record has invalid holds map');
-          }
-          if (rec.redeploy !== undefined && typeof rec.redeploy !== 'boolean') {
-            throw new Error('adoption record has invalid redeploy flag');
-          }
-          this.records.set(`${agentId}/${rec.skillId}`, rec);
-        } catch (err) {
-          this.warn(`skipping unreadable adoption record ${join(dir, agentId, file)}:`, err);
-        }
+        // Not a directory.
       }
     }
+  }
+
+  /** One agent's records. It is kept, because it knows which of them are damaged (R2). */
+  private folder(agentId: string): StateDir<AdoptionRecord> {
+    let folder = this.folders.get(agentId);
+    if (!folder) this.folders.set(agentId, (folder = new StateDir(join(this.dir!, agentId), { report: (m) => this.warn(m, undefined), parse: (raw, name) => adoptionRecord(raw, agentId, name) })));
+    return folder;
   }
 
   /** Persists first, then serves: a record the volume does not hold is never reported. */
   private save(rec: AdoptionRecord): AdoptionRecord {
     if (this.dir) {
-      const folder = join(this.dir, rec.agentId);
-      mkdirSync(folder, { recursive: true });
-      const path = join(folder, `${rec.skillId}.json`);
-      const tmp = `${path}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(rec, null, 2), 'utf8');
-      renameSync(tmp, path);
+      this.folder(rec.agentId).write(rec.skillId, rec);
     }
     this.records.set(`${rec.agentId}/${rec.skillId}`, rec);
     return structuredClone(rec);
@@ -335,14 +330,15 @@ export class AdoptionStore {
 
   /** SK3, SK6: a private skill's new version is adopted for its owner by itself unless the owner's adoption was revoked. */
   blocksAutoAdopt(agentId: string, skillId: string): boolean {
-    return this.records.get(`${agentId}/${skillId}`)?.state === 'revoked';
+    // R2: a record that cannot be read may be a revocation, and cannot be replaced either.
+    return this.records.get(`${agentId}/${skillId}`)?.state === 'revoked' || (this.folders.get(agentId)?.isDamaged(skillId) ?? false);
   }
 
   /** Forgets the record: after an approval writes the configuration, or when a request is withdrawn. True when there was one. */
   clear(agentId: string, skillId: string): boolean {
     const key = `${agentId}/${skillId}`;
     if (!this.records.has(key)) return false;
-    if (this.dir) rmSync(join(this.dir, agentId, `${skillId}.json`), { force: true });
+    if (this.dir) this.folder(agentId).remove(skillId);
     this.records.delete(key);
     return true;
   }

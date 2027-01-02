@@ -2,6 +2,7 @@
 import { normalizeIngress, validateIngress } from './ingress.mjs';
 import { MIRRORED, privateImageRef } from './mirror.mjs';
 import { bootstrapTfvars } from './first-admin.mjs';
+import { awsTierTfvars, validateTierFields } from './tiers.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +46,22 @@ export function saveRecord(rec) {
   return p;
 }
 
+/** Lowercase letters, digits and dashes; 2–63 characters (schema v1). */
+export const DEPLOYMENT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
+
+export function isDeploymentId(id) {
+  return DEPLOYMENT_ID_PATTERN.test(id || '');
+}
+
+/** Turn a human installation name into a deployment_id slug. */
+export function slugifyDeploymentId(raw) {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 const SECRETISH = /(token|password|secret|private_key|api_key|client_secret)/i;
 const SAFE_SUFFIX = /(_names|_arn|_arns|_hosts|_ids)$/;
 const LOOKS_SECRET = /(-----BEGIN|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[abp]-|sk-[A-Za-z0-9]{20,})/;
@@ -56,9 +73,10 @@ export function validate(rec) {
   req(rec && typeof rec === 'object', 'record must be an object');
   if (!rec || typeof rec !== 'object') return e;
   req(rec.schema_version === SCHEMA_VERSION, `schema_version must be ${SCHEMA_VERSION}`);
-  req(/^[a-z0-9][a-z0-9-]{1,62}$/.test(rec.deployment_id || ''), 'deployment_id must be lowercase letters, digits and dashes');
+  req(isDeploymentId(rec.deployment_id), 'deployment_id must be lowercase letters, digits and dashes');
   if (rec.aws?.service_keys !== undefined) req(['existing', 'installer'].includes(rec.aws.service_keys), 'aws.service_keys must be existing or installer');
   req(['aws', 'gcp'].includes(rec.cloud), 'cloud must be aws or gcp');
+  for (const err of validateTierFields(rec)) req(false, err);
   if (rec.cloud === 'aws') {
     req(/^[0-9]{12}$/.test(rec.aws?.account_id || ''), 'aws.account_id must be 12 digits');
     req(!!rec.aws?.region, 'aws.region is required');
@@ -86,7 +104,9 @@ export function validate(rec) {
     if (rec.cloud === 'gcp') req(/^(sm|gcpsm):\/\/|^projects\/[^/]+\/secrets\//.test(v), `secrets.${k} must be a Secret Manager reference (sm://name or projects/<p>/secrets/<name>), never a value`);
     else req(/^arn:aws:secretsmanager:/.test(v), `secrets.${k} must be a Secrets Manager ARN, never a value`);
   }
-  for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
+  for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image', 'shared_runtime_digest'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
+  // The release manifest signs the shared runtime's digest beside its commit tag; the landing zone keeps the tag (RT1).
+  if (rec.images?.shared_runtime_digest) req(/^sha256:[0-9a-f]{64}$/.test(rec.images.shared_runtime_digest), 'images.shared_runtime_digest must be sha256:<64 hex>');
   for (const [k, a] of Object.entries(rec.images?.agents || {})) req(/@sha256:[0-9a-f]{64}$/.test(a?.image || ''), `images.agents.${k}.image must be pinned by digest`);
   // RT1: the shared runtime is pinned by a tag naming its commit (never a digest or :latest).
   if (rec.images?.shared_runtime_image) req(/\/factory-agent-runtime:(?!latest$)[A-Za-z0-9_.-]+$/.test(rec.images.shared_runtime_image), 'images.shared_runtime_image must be <registry>/factory-agent-runtime:<commit tag>');
@@ -125,11 +145,43 @@ export function certificateNames(rec) {
   return [n.auth_hostname, n.api_hostname, installerConsoleHost(rec)].filter(Boolean);
 }
 
+/** DNS names ACM has published on a certificate. Empty while DescribeCertificate is still catching up. */
+export function certificateDnsNames(cert) {
+  const names = [];
+  if (Array.isArray(cert?.SubjectAlternativeNames)) {
+    for (const s of cert.SubjectAlternativeNames) if (typeof s === 'string' && s) names.push(s);
+  }
+  if (!names.length && typeof cert?.DomainName === 'string' && cert.DomainName) names.push(cert.DomainName);
+  return names;
+}
+
+/** True when the certificate covers `host`, including a `*.example.com` SAN. Missing names never throw. */
+export function certificateCoversHost(cert, host) {
+  if (typeof host !== 'string' || !host) return false;
+  return certificateDnsNames(cert).some((s) => s === host || (s.startsWith('*.') && host.split('.').slice(1).join('.') === s.slice(2)));
+}
+
 /** Stand-in certificate ARN for a plan-only run before the certificate exists (gap 1). Never applied. */
 export const planOnlyCertificateArn = (rec) => `arn:aws:acm:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:certificate/plan-only-not-requested-yet`;
 
+const PLAN_ONLY_IMAGE_DIGEST = `sha256:${'0'.repeat(64)}`;
+const PLAN_ONLY_AWS_IMAGES = ['control_plane_image', 'gatekeeper_ingress_image', 'gatekeeper_egress_image', 'console_image'];
+
+/** Stand-in digest-pinned image for a plan-only Terraform plan. Never written to the deployment record. */
+export function planOnlyAwsImage(rec, key) {
+  const repo = MIRRORED[key] || key.replace(/_image$/, '').replace(/_/g, '-');
+  const host = rec.aws?.account_id
+    ? `${rec.aws.account_id}.dkr.ecr.${rec.aws.region || 'us-east-1'}.amazonaws.com`
+    : 'plan-only.invalid';
+  return `${host}/${repo}@${PLAN_ONLY_IMAGE_DIGEST}`;
+}
+
 export const SERVICE_KEY_NAMES = ['GATEKEEPER_INGRESS', 'GATEKEEPER_EGRESS'];
 export const serviceKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/FACTORY_KEY_${k}`;
+
+/** K7: the platform's own keys. The installer makes them before the apply; the landing zone gets only their ARNs. */
+export const PLATFORM_KEY_NAMES = ['FACTORY_TOKEN', 'GATEKEEPER_INGRESS_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_AS_SIGNING_KEY', 'ECHO_WEBHOOK_SECRET'];
+export const platformKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/${k}`;
 
 /**
  * Gap 2: who owns the gatekeepers' service-key secrets. Decided once and kept in the record (aws.service_keys):
@@ -162,6 +214,12 @@ export function toTfvars(rec, { planOnly = false } = {}) {
   set('egress_mode', n.egress_mode);
   set('acknowledge_no_egress', n.acknowledge_no_egress === true);
   set('egress_instance_type', n.egress_instance_type);
+  if (rec.tier) {
+    for (const [k, val] of Object.entries(awsTierTfvars(rec, { planOnly }))) set(k, val);
+    if (v.enable_cloudflare_tunnel && !v.cloudflare_tunnel_token_secret_arn && !planOnly) {
+      throw new Error('Cloudflare Free edge needs cloudflare_tunnel_token_secret_arn (Secrets Manager reference, never the token)');
+    }
+  }
   const ing = normalizeIngress(n);
   set('ingress_mode', ing.mode);
   set('ingress_cidrs', ing.mode === 'open' ? [] : ing.cidrs);
@@ -181,6 +239,9 @@ export function toTfvars(rec, { planOnly = false } = {}) {
     const missing = SERVICE_KEY_NAMES.filter((k) => !v.service_key_secret_arns[k]);
     if (missing.length) throw new Error(`service keys ${missing.join(', ')} are not created yet; run factory install`);
   }
+  // K7: ARNs only. A record from before the installer made these names none, and the landing zone looks them up by name.
+  const platformKeys = Object.fromEntries(PLATFORM_KEY_NAMES.map((k) => [k, rec.secrets?.[k] || (planOnly ? `arn:aws:secretsmanager:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:secret:${platformKeySecretName(rec, k)}-planonly` : undefined)]));
+  if (rec.cloud !== 'gcp' && Object.values(platformKeys).every(Boolean)) v.platform_key_secret_arns = platformKeys;
   set('access_team_domain', id.access_team_domain);
   set('access_aud', id.access_aud);
   set('factory_public_base_url', id.public_base_url || `https://${n.api_hostname}`);
@@ -189,6 +250,9 @@ export function toTfvars(rec, { planOnly = false } = {}) {
   // Platform images: the task definitions get the adopter's private ECR copy (same digest or tag), never the release's
   // public URI, because the factory's tasks have no route to the internet (src/mirror.mjs copies them before the apply).
   for (const k of Object.keys(MIRRORED)) set(k, rec.aws?.account_id ? privateImageRef(rec, k) : img[k]);
+  if (planOnly) {
+    for (const k of PLAN_ONLY_AWS_IMAGES) if (!v[k]) v[k] = planOnlyAwsImage(rec, k);
+  }
   for (const k of ['garrison_image', 'shared_runtime_commit', 'shared_runtime_repo']) set(k, img[k]);
   if (img.agents && typeof img.agents === 'object') v.agents = img.agents;
   for (const [name, arn] of Object.entries(rec.secrets || {})) {

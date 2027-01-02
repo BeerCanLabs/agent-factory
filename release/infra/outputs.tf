@@ -7,6 +7,10 @@ output "codebuild_project" {
   value = aws_codebuild_project.release.name
 }
 
+output "sign_project" {
+  value = aws_codebuild_project.sign.name
+}
+
 output "artifacts_bucket" {
   value = aws_s3_bucket.artifacts.bucket
 }

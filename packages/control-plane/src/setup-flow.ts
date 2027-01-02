@@ -1,6 +1,7 @@
 import http from 'node:http';
+import { clientAddress } from '@beercanlabs/factory-auth';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { MemoryDocBackend, isDamagedDocument, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, type FactoryState } from './app.js';
 import { validateIdpConfig, type IdpConfigDoc, type IdpKind, type IdpProvider } from './idp-config.js';
 import { writableProvider } from '@beercanlabs/factory-secrets-bind';
@@ -70,7 +71,13 @@ export class SetupStore {
 
   static async open(backend: VersionedDocBackend<SetupDoc> = new MemoryDocBackend()): Promise<SetupStore> {
     const s = new SetupStore(backend);
-    const snap = await backend.loadLatest();
+    // R2: damaged beyond its previous copy, it reads as finished: never as a factory nobody has claimed yet.
+    const snap = await backend.loadLatest().catch((err) => {
+      if (!isDamagedDocument(err)) throw err;
+      console.error(`[state] the setup record cannot be read (${(err as Error).message}); setup stays locked until it is repaired`);
+      s.doc = { phase: 'locked' };
+      return undefined;
+    });
     if (snap?.data && typeof snap.data === 'object' && ['unconfigured', 'claimed', 'verifying', 'locked'].includes(snap.data.phase)) {
       s.doc = structuredClone(snap.data);
       s.version = snap.version;
@@ -146,12 +153,6 @@ export function setupCookie(value: string, maxAgeSeconds: number): string {
   return `${SETUP_COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/api/v1/setup; Max-Age=${maxAgeSeconds}`;
 }
 
-/** The client address as the load balancer saw it: the rightmost X-Forwarded-For entry, else the socket. */
-export function clientAddress(req: http.IncomingMessage): string {
-  const xff = String(req.headers['x-forwarded-for'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  return xff.at(-1) ?? req.socket.remoteAddress ?? 'unknown';
-}
-
 type Limits = { factory: number[]; byAddress: Map<string, number[]> };
 const limits = new WeakMap<FactoryState, Limits>();
 
@@ -169,7 +170,7 @@ function limitsFor(state: FactoryState, now: number): Limits {
 
 function sessionBody(state: FactoryState, doc: SetupDoc, s: SetupSessionRecord, req?: http.IncomingMessage) {
   return {
-    ...(req ? { callbackBase: setupCallbackBase(state, req) } : {}),
+    ...(req ? { callbackBase: setupCallbackBase(state, req), callbackBases: setupCallbackBases(state) } : {}),
     state: setupPhase(state, doc),
     recovery: s.recovery,
     step: resumeStep(doc),
@@ -187,8 +188,32 @@ export const SETUP_KINDS: readonly IdpKind[] = ['google', 'entra', 'oidc', 'clou
 
 /** Where the IdP sends people back: `<base><kind>/callback`. The owner pastes it into the OAuth client. */
 export function setupCallbackBase(state: FactoryState, _req?: http.IncomingMessage): string | undefined {
-  const base = loginBaseOrigin(state);
-  return base ? `${base}/api/v1/auth/` : undefined;
+  return setupCallbackBases(state)[0];
+}
+
+/**
+ * Every redirect-URI prefix a sign-in can use. Sign-in finishes on the host it started on (S12, GAP-306), so the
+ * login base and every `FACTORY_LOGIN_ALLOWED_ORIGINS` host each need `<origin>/api/v1/auth/<kind>/callback`.
+ */
+export function setupCallbackBases(state: FactoryState): string[] {
+  return loginCallbackOrigins(state).map((origin) => `${origin}/api/v1/auth/`);
+}
+
+/** Origins a browser sign-in may start and finish on: the login base, then each allowed login origin, once each. */
+export function loginCallbackOrigins(state: FactoryState): string[] {
+  const out: string[] = [];
+  const add = (raw?: string) => {
+    if (!raw) return;
+    try {
+      const origin = new URL(raw).origin;
+      if (origin && !out.includes(origin)) out.push(origin);
+    } catch {
+      // skip a malformed setting
+    }
+  };
+  add(loginBaseOrigin(state));
+  for (const origin of state.loginAllowedOrigins ?? []) add(origin);
+  return out;
 }
 
 /** The login host (FACTORY_LOGIN_BASE_URL, else FACTORY_PUBLIC_BASE_URL) as an origin. Test sign-ins run there. */
@@ -452,7 +477,12 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
     state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: setupCodeConsumedAction(digest), actor: 'service:setup-code' });
     const secret = randomBytes(32).toString('base64url');
     const session: SetupSessionRecord = { sha256: sha(secret), issueId: digest.issueId, recovery, startedAt: stamp, lastSeenAt: stamp };
-    const next: SetupDoc = { ...doc, phase: recovery ? 'locked' : 'claimed', session, pending: undefined, lastTest: undefined };
+    // A reissued code replaces the session and keeps any provider and admin already saved. Recovery after lock starts with none, because the lock cleared them.
+    const next: SetupDoc = {
+      ...doc,
+      phase: recovery ? 'locked' : doc.pending ? 'verifying' : 'claimed',
+      session,
+    };
     await store.put(next, 'service:setup-code');
     state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: recovery ? 'SETUP_RECOVERY_CLAIMED' : 'SETUP_CLAIMED', actor: 'service:setup-code' });
     res.setHeader('set-cookie', setupCookie(secret, Math.floor(SETUP_ABSOLUTE_MS / 1000)));

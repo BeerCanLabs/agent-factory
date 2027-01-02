@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkStanding, ZERO_BUDGET_LIMITS } from './standing.js';
+import { checkStanding, ZERO_BUDGET_LIMITS, remainingBudget } from './standing.js';
 import { isZeroPrice, ZERO_PRICE } from './pricing.js';
 
 describe('checkStanding', () => {
@@ -44,5 +44,19 @@ describe('checkStanding', () => {
     assert.equal(isZeroPrice(undefined), false);
     assert.equal(isZeroPrice({ inputPerMTok: 0, outputPerMTok: 0.01 }), false);
     assert.equal(isZeroPrice({ inputPerMTok: 0, outputPerMTok: 0, cacheWritePerMTok: 0.5 }), false);
+  });
+});
+
+describe('E4 what is left to hold', () => {
+  const spend = { run: 1, day: 4, month: 10 };
+  it('is the tightest window, after pending spend', () => {
+    assert.deepEqual(remainingBudget({ limits: { perRun: 3, perDay: 5, perMonth: 100 }, spend }), { usd: 1, window: 'perDay' });
+    assert.deepEqual(remainingBudget({ limits: { perRun: 3, perDay: 5 }, spend, pendingUsd: 2 }), { usd: 0, window: 'perDay' });
+    assert.deepEqual(remainingBudget({ limits: { perRun: 3, perDay: 50 }, spend, pendingUsd: 2, pendingRunUsd: 0.5 }), { usd: 1.5, window: 'perRun' });
+    assert.deepEqual(remainingBudget({ limits: undefined, spend }), { usd: Infinity });
+  });
+  it('checkStanding counts another run’s pending spend in the day and month only', () => {
+    assert.deepEqual(checkStanding({ limits: { perRun: 2 }, spend, pendingUsd: 5, pendingRunUsd: 0 }), { inGoodStanding: true });
+    assert.deepEqual(checkStanding({ limits: { perDay: 5 }, spend, pendingUsd: 1, pendingRunUsd: 0 }), { inGoodStanding: false, window: 'perDay' });
   });
 });

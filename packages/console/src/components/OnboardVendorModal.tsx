@@ -3,7 +3,6 @@ import {
   Sparkles,
   KeyRound,
   CheckCircle,
-  AlertTriangle,
   ArrowRight,
   ArrowLeft,
   X,
@@ -19,6 +18,7 @@ import { factoryApi } from '../api/client.js';
 import type { StagedModel, AiProviderTemplate, CloudModel, CloudProviderInfo } from '../api/types.js';
 import {
   accessBadge,
+  cloudModelAlreadyAdmitted,
   accessCounts,
   cloudAdmitName,
   cloudAdmitRequest,
@@ -28,6 +28,9 @@ import {
   isCloudModelSelectable,
   recommendedCloudProvider,
 } from './cloud-onboarding-model.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
+import { TOKENS_EXPLAINED } from './spend-model.js';
 
 interface OnboardVendorModalProps {
   isOpen: boolean;
@@ -36,6 +39,8 @@ interface OnboardVendorModalProps {
   templates: Record<string, AiProviderTemplate>;
   /** Catalog names already taken, so cloud picks get a non-colliding name. */
   existingModelNames?: string[];
+  /** Models already in the catalog, so a cloud model the factory has is shown as added and never admitted twice (GAP-461). */
+  existingModels?: Array<{ id?: string; provider?: string; region?: string; credentialMode?: string }>;
   /** Open straight at this cloud provider's model scan (the empty state's one-click button). */
   initialCloudProvider?: CloudProviderInfo['id'];
 }
@@ -46,6 +51,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
   onSuccess,
   templates,
   existingModelNames = [],
+  existingModels = [],
   initialCloudProvider,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
@@ -60,7 +66,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
   const [selectedRawIds, setSelectedRawIds] = useState<Set<string>>(new Set());
   const [admittingPrices, setAdmittingPrices] = useState<Record<string, { input: number; output: number }>>({});
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Epic #1002 item 17: Bedrock / Vertex AI with the factory's own cloud identity (no API key).
@@ -76,14 +82,14 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       const res = await factoryApi.scanCloudModels(provider);
       setCloudScanInfo(res.provider);
       setCloudModels(res.models);
-      setSelectedRawIds(initialCloudSelection(res.models));
+      setSelectedRawIds(initialCloudSelection(res.models.filter((m) => !cloudModelAlreadyAdmitted(m, existingModels))));
       const prices: Record<string, { input: number; output: number }> = {};
       for (const m of res.models) {
         prices[m.id] = { input: m.suggestedPrice?.inputPerMTok ?? 2.0, output: m.suggestedPrice?.outputPerMTok ?? 10.0 };
       }
       setAdmittingPrices(prices);
     } catch (e: any) {
-      setError(`Cloud model scan failed: ${e.message}`);
+      setError(failed('scan the cloud models', e));
     } finally {
       setIsScanning(false);
     }
@@ -149,11 +155,11 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       try {
         const u = new URL(customUpstream.trim());
         if (u.protocol !== 'https:') {
-          setError('Upstream base URL must start with https://');
+          setError('The provider\'s web address must start with https://');
           return;
         }
       } catch {
-        setError('Upstream base URL must be a valid URL (e.g. https://api.deepseek.com)');
+        setError('The provider\'s web address must be a full address, such as https://api.deepseek.com');
         return;
       }
       try {
@@ -170,7 +176,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         });
         await factoryApi.approveSystem(customId, proposed.system.version, 'Custom AI provider admitted via Console');
       } catch (e: any) {
-        setError(`Failed to register vendor: ${e.message}`);
+        setError(failed('register the provider', e));
         return;
       }
     }
@@ -186,7 +192,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
     try {
       await factoryApi.submitPlatformCredential(heldSecret, apiKey.trim());
     } catch (e: any) {
-      setError(`Failed to save credential in Keymaster: ${e.message}`);
+      setError(failed('save the key', e));
       return;
     }
     setStep(3);
@@ -215,7 +221,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       }
       setAdmittingPrices(prices);
     } catch (e: any) {
-      setError(`Discovery scan failed: ${e.message}`);
+      setError(failed('find the provider\'s models', e));
     } finally {
       setIsScanning(false);
     }
@@ -233,7 +239,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
   const handleStep3Next = () => {
     if (selectedRawIds.size === 0) {
-      setError('Please select at least one model to admit to the factory');
+      setError('Select at least one model to add to the factory');
       return;
     }
     setError(null);
@@ -248,7 +254,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         const taken = new Set(existingModelNames);
         for (const rawId of Array.from(selectedRawIds)) {
           const m = cloudModels.find((x) => x.id === rawId);
-          if (!m) continue;
+          if (!m || cloudModelAlreadyAdmitted(m, existingModels)) continue;
           const name = cloudAdmitName(m, taken);
           taken.add(name);
           await factoryApi.admitModel(cloudAdmitRequest(m, name, admittingPrices[rawId] ?? { input: 1.0, output: 5.0 }));
@@ -256,7 +262,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         onSuccess();
         onClose();
       } catch (e: any) {
-        setError(`Model admission failed: ${e.message}`);
+        setError(failed('add the models', e));
       } finally {
         setIsSubmitting(false);
       }
@@ -296,14 +302,24 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       onSuccess();
       onClose();
     } catch (e: any) {
-      setError(`Model admission failed: ${e.message}`);
+      setError(failed('add the models', e));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
+    // GAP-444: a real modal: it says so to assistive tech, Escape closes it, and closed it renders nothing (no overlay left).
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Connect an AI provider"
+      data-testid="onboard-modal"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+      }}
+    >
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
@@ -313,10 +329,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Onboard AI Provider & Models
+                Connect an AI provider
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Collaborative onboarding across Registrar, Keymaster, Executive & Accountant
+                Pick a provider, add its key, choose models, then check prices
               </p>
             </div>
           </div>
@@ -332,32 +348,27 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         <div className="px-6 py-3 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-medium">
           <div className={`flex items-center gap-2 ${step >= 1 ? 'text-indigo-600 dark:text-indigo-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">1</span>
-            <span>Registrar</span>
+            <span>Pick a provider</span>
           </div>
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 2 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">2</span>
-            <span>{isCloud ? 'Cloud identity' : 'Keymaster'}</span>
+            <span>{isCloud ? 'Cloud sign-in' : 'Add its key'}</span>
           </div>
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 3 ? 'text-purple-600 dark:text-purple-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">3</span>
-            <span>Executive</span>
+            <span>Choose models</span>
           </div>
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 4 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">4</span>
-            <span>Accountant</span>
+            <span>Check prices</span>
           </div>
         </div>
 
         {/* Error Banner */}
-        {error && (
-          <div className="mx-6 mt-4 p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-lg flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+        {error ? <ErrorBanner error={error} className="mx-6 mt-4" /> : null}
 
         {/* Modal Body */}
         <div className="p-6 flex-1 overflow-y-auto space-y-4">
@@ -367,10 +378,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/60 dark:border-indigo-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-indigo-900 dark:text-indigo-300 flex items-center gap-2">
                   <Server className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                  Office of the Registrar (§6.8 E10)
+                  Pick a provider
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Select an AI Model Provider template or register a custom provider endpoint to establish the upstream egress contract.
+                  Choose a known AI provider, or add your own by its web address.
                 </p>
               </div>
 
@@ -415,7 +426,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {cloudProviders.length > 0 ? 'Or connect a provider with an API key' : 'Provider Vendor'}
+                  {cloudProviders.length > 0 ? 'Or connect a provider with an API key' : 'Provider'}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {Object.entries(templates).map(([key, t]) => (
@@ -449,7 +460,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Upstream Base URL</label>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Provider's web address</label>
                     <input
                       type="text"
                       value={customUpstream}
@@ -469,7 +480,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-amber-900 dark:text-amber-300 flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  Office of the Keymaster (§6.11 K1–K5)
+                  Add its key
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
                   Provide the API key for <strong className="font-semibold">{currentTemplate?.name || customName || vendorId}</strong>. It will be stored write-only as a gatekeeper-held platform credential (<code className="font-mono text-[10px]">{heldSecret}</code>) and never logged or exposed to agents.
@@ -478,7 +489,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Vendor API Key / Bearer Token
+                  Provider API key or token
                 </label>
                 <input
                   type="password"
@@ -489,7 +500,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                   autoFocus
                 />
                 <p className="text-[10px] text-slate-500">
-                  The Keymaster immediately seals this secret and uses it exclusively to authenticate discovery and model completion calls.
+                  The factory stores this key straight away and uses it only to list the provider's models and to call them.
                 </p>
               </div>
             </div>
@@ -539,8 +550,9 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                   })()}
                   <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                     {cloudModels.map((m) => {
-                      const selectable = isCloudModelSelectable(m);
-                      const badge = accessBadge(m.access);
+                      const already = cloudModelAlreadyAdmitted(m, existingModels);
+                      const selectable = !already && isCloudModelSelectable(m);
+                      const badge = already ? { label: 'Already added', tone: 'blocked' as const } : accessBadge(m.access);
                       const tone =
                         badge.tone === 'ok'
                           ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
@@ -599,10 +611,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200/60 dark:border-purple-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-purple-900 dark:text-purple-300 flex items-center gap-2">
                   <Cpu className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                  Office of the Executive (§6.9 M1–M4)
+                  Choose models
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  The Executive queried the vendor endpoint to discover available models. Select the models you want admitted to the factory catalog.
+                  These are the models the provider offers. Pick the ones your agents may use.
                 </p>
               </div>
 
@@ -679,10 +691,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-300 flex items-center gap-2">
                   <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  Office of the Accountant (§6.4 FinOps & Token Pricing)
+                  Check prices
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Review and customize token pricing per million tokens for admitted models. The Accountant enforces these rates during metered egress.
+                  Check the price per million tokens for each model you picked. {TOKENS_EXPLAINED} The factory uses these prices to track what agents spend.
                 </p>
               </div>
 
@@ -774,7 +786,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 onClick={handleStep1Next}
                 className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex items-center gap-1.5 shadow-sm"
               >
-                {isCloud ? 'Scan models (no key needed)' : 'Proceed to Keymaster'} <ArrowRight className="w-3.5 h-3.5" />
+                {isCloud ? 'Find models (no key needed)' : 'Next: add its key'} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -784,7 +796,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 onClick={handleStep2Next}
                 className="px-4 py-2 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-lg flex items-center gap-1.5 shadow-sm"
               >
-                Save & Scan with Executive <ArrowRight className="w-3.5 h-3.5" />
+                Save and find models <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -795,7 +807,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 disabled={isScanning || selectedRawIds.size === 0}
                 className="px-4 py-2 text-xs font-semibold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-lg flex items-center gap-1.5 shadow-sm"
               >
-                Set Pricing with Accountant <ArrowRight className="w-3.5 h-3.5" />
+                Next: check prices <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -808,11 +820,11 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               >
                 {isSubmitting ? (
                   <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Admitting Models...
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Adding models...
                   </>
                 ) : (
                   <>
-                    <CheckCircle className="w-3.5 h-3.5" /> Admit {selectedRawIds.size} Models
+                    <CheckCircle className="w-3.5 h-3.5" /> Add {selectedRawIds.size} models
                   </>
                 )}
               </button>

@@ -116,7 +116,7 @@ run "mode_service_and_edge_locals_use_existing_ids" {
     error_message = "edge and service tier locals must resolve to the existing VPC and subnets"
   }
   assert {
-    condition     = aws_security_group.control_plane.vpc_id == "vpc-0example" && aws_security_group.alb.vpc_id == "vpc-0example" && aws_lb.factory.subnets == toset(["subnet-0e1", "subnet-0e2"])
+    condition     = aws_security_group.control_plane.vpc_id == "vpc-0example" && aws_security_group.alb.vpc_id == "vpc-0example" && aws_lb.factory[0].subnets == toset(["subnet-0e1", "subnet-0e2"])
     error_message = "service and edge consumers must use the existing VPC and subnets"
   }
 }

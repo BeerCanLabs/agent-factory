@@ -2,7 +2,11 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 process.env.FACTORY_TOKEN = 'console-must-never-send-this'; // secret-scan:allow (test fixture)
 const {
@@ -16,7 +20,13 @@ const {
   resolveGarrisonUpstream,
   rewriteGarrisonHtml,
   rewriteGarrisonLocation,
+  staticCacheControl,
   stripGarrisonPrefix,
+  acceptsEncoding,
+  addonNameOf,
+  resolveAddonTarget,
+  stripFactoryCredentials,
+  addonSetCookies,
 } = await import('./server.js');
 
 async function listen(server: http.Server): Promise<number> {
@@ -129,6 +139,55 @@ describe('A2 console forwards the caller, adds no credential', () => {
     assert.ok(ok.status !== 401 && ok.status !== 302, String(ok.status));
     const login = await fetch(`http://127.0.0.1:${port}/login`);
     assert.equal(((await login.json()) as { path: string }).path, '/login', 'the login page comes from the control plane');
+  });
+
+  it('#1332: the HTML shell is never cached (no bfcache restore after the session ends); only hashed assets are immutable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-client-'));
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><div id="root"></div>');
+    fs.writeFileSync(path.join(dir, 'assets', 'index-DtDZbBGG.js'), 'console.log(1)');
+    fs.writeFileSync(path.join(dir, 'mascot.png'), 'png');
+    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${(cp.address() as net.AddressInfo).port}`, clientDir: dir });
+    const p = await listen(server);
+    try {
+      const auth = { 'cf-access-jwt-assertion': 'signed.jwt' };
+      for (const route of ['/ui', '/', '/index.html']) {
+        const shell = await fetch(`http://127.0.0.1:${p}${route}`, { headers: { ...auth, accept: 'text/html' } });
+        assert.equal(shell.status, 200, route);
+        assert.equal(shell.headers.get('cache-control'), 'no-store', `${route} shell is no-store`);
+      }
+      const js = await fetch(`http://127.0.0.1:${p}/assets/index-DtDZbBGG.js`, { headers: auth });
+      assert.equal(js.headers.get('cache-control'), 'private, max-age=31536000, immutable', 'content-hashed build output is immutable');
+      const png = await fetch(`http://127.0.0.1:${p}/mascot.png`, { headers: auth });
+      assert.equal(png.status, 200);
+      assert.equal(png.headers.get('cache-control'), 'private, no-cache', 'an unhashed authenticated file is private and revalidated');
+      const anon = await fetch(`http://127.0.0.1:${p}/ui`, { headers: { accept: 'text/html' }, redirect: 'manual' });
+      assert.equal(anon.status, 302, 'an expired or missing session at /ui goes to sign-in');
+      assert.equal(anon.headers.get('location'), '/login');
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('#1332: staticCacheControl: no-store HTML, private immutable only for content-hashed assets, private no-cache otherwise; never public', () => {
+    assert.equal(staticCacheControl('index.html'), 'no-store');
+    assert.equal(staticCacheControl('assets/index-DtDZbBGG.js'), 'private, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/index-CL1pZ7US.css'), 'private, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/app.js'), 'private, no-cache', 'no content hash in the name');
+    assert.equal(staticCacheControl('flow-mascot-3d.png'), 'private, no-cache', 'public/ files keep their names across builds');
+    assert.equal(staticCacheControl('console-config.json'), 'private, no-cache');
+    for (const f of ['index.html', 'assets/index-DtDZbBGG.js', 'flow-mascot-3d.png']) assert.doesNotMatch(staticCacheControl(f), /public/, `${f} is behind the auth gate`);
+  });
+
+  it('#1332: the shell carries a boot guard that recovers from a refused bundle or a bfcache restore', () => {
+    const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+    const head = html.slice(0, html.indexOf('</head>'));
+    assert.match(head, /addEventListener\('pageshow'/, 'a persisted (bfcache) page reloads');
+    assert.match(head, /addEventListener\('error'[\s\S]*SCRIPT[\s\S]*\}, true\)/, 'a failed script load is caught in the capture phase');
+    assert.match(head, /location\.replace\('\/login'\)/, 'a second failure goes to sign-in');
+    assert.match(head, /stamp\(LOGIN_KEY\) < 60000\) return giveUp\(\)/, 'sign-in is tried once a minute at most: no /login <-> /ui loop');
+    assert.match(head, /The console could not load/);
   });
 
   it('R17 / front-door Phase 0: anonymous health is minimal liveness only (no service, no version), for the ALB', async () => {
@@ -694,6 +753,285 @@ describe('installed heads and environment label (/console-config.json)', () => {
       bare.close();
       full.close();
       cp.close();
+    }
+  });
+});
+
+describe('Google consent start on the console host carries the signed-in session', () => {
+  function rawGet(port: number, path: string, headers: Record<string, string>): Promise<{ status: number; location?: string }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path, method: 'GET', headers }, (res) => {
+        res.resume();
+        const location = Array.isArray(res.headers.location) ? res.headers.location[0] : res.headers.location;
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, location }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  it('proxies the same-origin start path with factory_session and passes the provider redirect through', async () => {
+    const seen: Array<{ cookie?: string; forwardedHost?: string | string[]; url?: string }> = [];
+    const cp = http.createServer((req, res) => {
+      seen.push({ cookie: req.headers.cookie, forwardedHost: req.headers['x-forwarded-host'], url: req.url });
+      if (String(req.headers.cookie ?? '').includes('factory_session=g')) {
+        res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test', 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+      res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+    });
+    const consoleServer = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
+    const port = await listen(consoleServer);
+    try {
+      const start = await rawGet(port, '/api/v1/connections/ga-owner-check/google/start?scopes=email', {
+        cookie: 'factory_session=g',
+        host: 'console.example.test',
+        accept: 'text/html',
+      });
+      assert.equal(start.status, 302);
+      assert.match(start.location ?? '', /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth/);
+      assert.match(seen[0]?.cookie ?? '', /factory_session=g/);
+      assert.equal(seen[0]?.forwardedHost, 'console.example.test');
+      assert.match(seen[0]?.url ?? '', /^\/api\/v1\/connections\/ga-owner-check\/google\/start/);
+
+      seen.length = 0;
+      const missing = await rawGet(port, '/api/v1/connections/ga-owner-check/google/start', {
+        host: 'console.example.test',
+        accept: 'text/html',
+      });
+      assert.equal(missing.status, 401);
+      assert.equal(String(seen[0]?.cookie ?? '').includes('factory_session='), false);
+    } finally {
+      consoleServer.close();
+      cp.close();
+    }
+  });
+});
+
+describe('§6.20 AS3 add-on front door', () => {
+  const addonSeen: { url?: string; headers: http.IncomingHttpHeaders }[] = [];
+  let routesCalls = 0;
+  let routes: unknown = { routes: [{ name: 'fleet', path: '/fleet', port: 0 }] };
+  let cp: http.Server;
+  let addon: http.Server;
+  let consoleServer: http.Server;
+  let port = 0;
+
+  before(async () => {
+    addon = http.createServer((req, res) => {
+      addonSeen.push({ url: req.url, headers: req.headers });
+      res.writeHead(200, {
+        'Content-Type': 'text/plain',
+        'Service-Worker-Allowed': '/',
+        'Set-Cookie': ['fleet_session=abc; Path=/fleet; HttpOnly', 'factory_bff=stolen; Path=/', 'wide=1; Path=/'],
+      });
+      res.end(`addon ${req.url}`);
+    });
+    const addonPort = await listen(addon);
+    routes = { routes: [{ name: 'fleet', path: '/fleet', port: addonPort }, { name: 'bad', path: '/elsewhere', port: addonPort }] };
+    cp = http.createServer((req, res) => {
+      if (req.url === '/api/v1/addons/routes') {
+        routesCalls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(routes));
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not_found' }));
+    });
+    const cpPort = await listen(cp);
+    const clientDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-addon-'));
+    fs.writeFileSync(path.join(clientDir, 'index.html'), '<html>console</html>');
+    consoleServer = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${cpPort}`, clientDir, addonUpstream: 'http://127.0.0.1:{port}' });
+    port = await listen(consoleServer);
+  });
+
+  after(() => {
+    consoleServer.close();
+    cp.close();
+    addon.close();
+  });
+
+  it('proxies /fleet and /fleet/* to the add-on with the path unchanged', async () => {
+    const root = await fetch(`http://127.0.0.1:${port}/fleet`);
+    assert.equal(root.status, 200);
+    assert.equal(await root.text(), 'addon /fleet');
+    const deep = await fetch(`http://127.0.0.1:${port}/fleet/auth/callback?code=x&state=y`);
+    assert.equal(await deep.text(), 'addon /fleet/auth/callback?code=x&state=y');
+    assert.deepEqual(deep.headers.getSetCookie(), ['fleet_session=abc; Path=/fleet; HttpOnly'], 'only its own cookie, on its own path');
+  });
+
+  it('never forwards a factory credential to the add-on, and keeps the add-on cookie', async () => {
+    addonSeen.length = 0;
+    await fetch(`http://127.0.0.1:${port}/fleet/settings`, {
+      headers: {
+        authorization: 'Bearer fk_secret',
+        'cf-access-jwt-assertion': 'jwt',
+        cookie: 'factory_session=g; factory_bff=b; factory_bff_pkce=p; factory_lens_return=/ui; CF_Authorization=c; fleet_session=abc',
+      },
+    });
+    const h = addonSeen[0]!.headers;
+    assert.equal(h.authorization, undefined);
+    assert.equal(h['cf-access-jwt-assertion'], undefined);
+    assert.equal(h.cookie, 'fleet_session=abc');
+  });
+
+  it('AS3: an add-on cannot register a service worker on the factory address', async () => {
+    addonSeen.length = 0;
+    for (const p of ['/fleet/sw.js', '/fleet']) {
+      const script = await fetch(`http://127.0.0.1:${port}${p}`, { headers: { 'service-worker': 'script' } });
+      assert.equal(script.status, 403);
+      assert.equal(((await script.json()) as { error: string }).error, 'addon_service_worker_refused');
+    }
+    assert.equal(addonSeen.length, 0, 'the add-on is not asked');
+    const page = await fetch(`http://127.0.0.1:${port}/fleet/sw.js`);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('service-worker-allowed'), null);
+  });
+
+  it('serves the console for a path no add-on owns, and refuses a route that is not its own path', async () => {
+    const other = await fetch(`http://127.0.0.1:${port}/nothing-here`);
+    assert.notEqual(await other.text(), 'addon /nothing-here');
+    addonSeen.length = 0;
+    await fetch(`http://127.0.0.1:${port}/bad`);
+    assert.equal(addonSeen.length, 0);
+  });
+
+  it('AS3: names itself to an add-on that asks for it, and passes on no such claim from a browser', async () => {
+    const at = 'http://127.0.0.1:{port}';
+    const asked: string[] = [];
+    const locked = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${(cp.address() as { port: number }).port}`, addonUpstream: at, addonIdentity: async (origin) => { asked.push(origin); return 'console-token'; } });
+    const lockedPort = await listen(locked);
+    try {
+      addonSeen.length = 0;
+      const headers = { 'x-serverless-authorization': 'Bearer forged' };
+      await fetch(`http://127.0.0.1:${lockedPort}/fleet`, { method: 'POST', body: 'hello', headers });
+      await fetch(`http://127.0.0.1:${port}/fleet`, { headers });
+      assert.deepEqual(addonSeen.map((r) => r.headers['x-serverless-authorization']), ['Bearer console-token', undefined]);
+      assert.match(asked[0]!, /^http:\/\/127\.0\.0\.1:\d+$/);
+    } finally {
+      locked.close();
+    }
+  });
+
+  it('caches the route list', async () => {
+    const before = routesCalls;
+    await fetch(`http://127.0.0.1:${port}/fleet`);
+    await fetch(`http://127.0.0.1:${port}/fleet/x`);
+    assert.equal(routesCalls, before);
+  });
+
+  it('an add-on cannot set a factory cookie, a cookie for another path or a domain cookie', () => {
+    assert.deepEqual(
+      addonSetCookies('fleet', [
+        'factory_bff=x; Path=/fleet',
+        'CF_Authorization=x; Path=/fleet',
+        'a=1; Path=/',
+        'b=1; Path=/fleetx',
+        'c=1; Path=/fleet; Domain=example.com',
+        'd=1; Path=/fleet/auth; HttpOnly',
+        'e=1; HttpOnly',
+      ]),
+      ['d=1; Path=/fleet/auth; HttpOnly', 'e=1; HttpOnly; Path=/fleet'],
+    );
+  });
+
+  it('helpers: name, target and credential stripping', () => {
+    assert.equal(addonNameOf('/fleet'), 'fleet');
+    assert.equal(addonNameOf('/fleet/a/b'), 'fleet');
+    assert.equal(addonNameOf('/ui'), undefined);
+    assert.equal(addonNameOf('/Fleet'), undefined);
+    const route = { name: 'fleet', path: '/fleet', port: 8080 };
+    assert.equal(resolveAddonTarget('http://factory-addon-{name}:{port}', route, '/fleet/x', '?a=1')?.toString(), 'http://factory-addon-fleet:8080/fleet/x?a=1');
+    assert.equal(resolveAddonTarget('http://factory-addon-{name}:{port}', route, '//evil.example/x', ''), undefined);
+    const headers: http.OutgoingHttpHeaders = { authorization: 'Bearer x', cookie: 'factory_session=g' };
+    stripFactoryCredentials(headers);
+    assert.deepEqual(headers, {});
+  });
+
+  it('§6.20 AS6 (GAP-540): a caller cannot bring an agent assertion through the front door, however it is spelled', () => {
+    const headers: http.OutgoingHttpHeaders = { 'x-factory-agent-assertion': 'a', X_Factory_Agent_Assertion: 'b', 'X-Factory-Agent-Assertion': 'c', accept: 'text/html' };
+    stripFactoryCredentials(headers);
+    assert.deepEqual(headers, { accept: 'text/html' });
+  });
+});
+
+describe('§6.20 AS3 add-on front door is off without an upstream', () => {
+  it('does not look up add-on routes', async () => {
+    let calls = 0;
+    const cp = http.createServer((req, res) => {
+      if (req.url === '/api/v1/addons/routes') calls += 1;
+      res.writeHead(404);
+      res.end();
+    });
+    const cpPort = await listen(cp);
+    const clientDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-noaddon-'));
+    fs.writeFileSync(path.join(clientDir, 'index.html'), '<html>console</html>');
+    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${cpPort}`, clientDir });
+    const p = await listen(server);
+    await fetch(`http://127.0.0.1:${p}/fleet`);
+    server.close();
+    cp.close();
+    assert.equal(calls, 0);
+  });
+});
+
+describe('TSK-687: built assets are sent compressed', () => {
+  let cp: http.Server;
+  let server: http.Server;
+  let port = 0;
+  const script = `console.log(${JSON.stringify('x'.repeat(5000))});`;
+
+  before(async () => {
+    const { compressAssets } = (await import('./scripts/compress-assets.mjs' as string)) as { compressAssets(dir: string): number };
+    const clientDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-assets-'));
+    fs.mkdirSync(path.join(clientDir, 'assets'));
+    fs.writeFileSync(path.join(clientDir, 'index.html'), '<html>console</html>');
+    fs.writeFileSync(path.join(clientDir, 'assets', 'app-abcdef12.js'), script);
+    fs.writeFileSync(path.join(clientDir, 'assets', 'tiny-abcdef12.js'), '1');
+    assert.equal(compressAssets(path.join(clientDir, 'assets')), 1, 'a tiny file is left alone');
+    cp = http.createServer((_req, res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"actor":"user:a"}'));
+    server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}`, clientDir });
+    port = await listen(server);
+  });
+  after(() => {
+    server.close();
+    cp.close();
+  });
+
+  const get = (file: string, encoding?: string) =>
+    new Promise<{ status: number; headers: http.IncomingHttpHeaders; bytes: Buffer }>((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: file, headers: { cookie: 'factory_session=s', ...(encoding ? { 'accept-encoding': encoding } : {}) } }, (res) => {
+        const parts: Buffer[] = [];
+        res.on('data', (c: Buffer) => parts.push(c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, bytes: Buffer.concat(parts) }));
+      }).on('error', reject);
+    });
+
+  it('sends the smallest copy the browser takes, with the same type and caching', async () => {
+    const plain = await get('/assets/app-abcdef12.js');
+    assert.deepEqual([plain.status, plain.headers['content-encoding'], plain.bytes.toString()], [200, undefined, script]);
+    for (const [accept, encoding, open] of [['gzip, deflate, br', 'br', zlib.brotliDecompressSync], ['gzip', 'gzip', zlib.gunzipSync]] as const) {
+      const r = await get('/assets/app-abcdef12.js', accept);
+      assert.equal(r.headers['content-encoding'], encoding);
+      assert.equal(open(r.bytes).toString(), script);
+      assert.ok(r.bytes.length < script.length / 3);
+      assert.equal(r.headers['content-type'], plain.headers['content-type']);
+      assert.equal(r.headers['cache-control'], plain.headers['cache-control']);
+      assert.equal(r.headers.vary, 'Accept-Encoding');
+    }
+    assert.equal((await get('/assets/tiny-abcdef12.js', 'br')).headers['content-encoding'], undefined);
+  });
+
+  it('an asset that is gone is missing, not the page', async () => {
+    const r = await get('/assets/old-abcdef12.js');
+    assert.deepEqual([r.status, r.bytes.toString()], [404, 'Not Found']);
+    assert.match((await get('/anything-else')).bytes.toString(), /console/);
+  });
+
+  it('reads Accept-Encoding, a refusal included', () => {
+    for (const [header, want] of [['br', true], ['gzip;q=1.0, br;q=0.5', true], ['*', true], ['br;q=0, *', false], ['gzip', false], ['', false], [undefined, false]] as const) {
+      assert.equal(acceptsEncoding(header, 'br'), want, String(header));
     }
   });
 });

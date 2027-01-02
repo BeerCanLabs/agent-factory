@@ -97,8 +97,10 @@ describe('E9 held requests in the control plane', { concurrency: false }, () => 
     const created = await hold(run.runId);
     assert.equal(created.status, 201);
     assert.equal(created.body.state, 'pending');
-    const list = await call(port, '/api/v1/approvals?state=pending', 'GET', VIEWER);
+    const list = await call(port, '/api/v1/approvals?state=pending', 'GET', APPROVER);
     assert.equal(list.body.length, 1);
+    const [seen] = (await call(port, '/api/v1/approvals?state=pending', 'GET', VIEWER)).body;
+    assert.deepEqual([seen.approvalId, seen.request, seen.contentHidden], [list.body[0].approvalId, undefined, true], 'a viewer sees that something waits, not what (GAP-521)');
     const [a] = list.body;
     assert.equal(a.kind, 'held');
     assert.equal(a.agentId, 'castle');

@@ -87,6 +87,7 @@ describe('Admin-managed default skills and automatic creation/conversion seeding
       spend: new SpendTracker(),
       resolveCommit: async () => SHA,
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       idleMs: 0,
       idleTimers: new Map(),
       sharedRuntime: { repo: 'https://github.com/BeerCanLabs/agent-factory', commit: RUNTIME_SHA, image: IMAGE },

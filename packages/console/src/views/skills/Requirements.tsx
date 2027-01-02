@@ -35,7 +35,7 @@ export const Requirements: React.FC<{ requires?: SkillRequires }> = ({ requires 
         )),
       )}
       {row('Models', requires.models.map((m) => <span key={m} className={chip}>{m}</span>))}
-      <p className="text-[10px] text-slate-500">A request, never a grant: an agent's policy decides what the skill may use (SK2, E7).</p>
+      <p className="text-[10px] text-slate-500">A request, never a grant: each agent's rules decide what the skill may use.</p>
     </div>
   );
 };

@@ -55,6 +55,10 @@ class TestBackground(Base):
         self.fakes.append(fake)
         self.assertEqual(loop.main(Factory(fake.env())), 0)
         self.assertEqual(self.discord_posts(fake), ["On it, I'll post the list here.", "It is noon.", "Done: 24 and 26 are swapped."])
+        # Only the task's own model calls say they are background work (the owner may have chosen a model for it).
+        said = [(h.get("x-factory-work"), background.TASK_PREFIX in last_user(r[2]["messages"])) for r, h in zip(fake.requests, fake.headers_received) if r[1].endswith("/chat/completions")]
+        self.assertTrue(any(task for _, task in said))
+        self.assertTrue(all((work == "background") == task for work, task in said), said)
         # A task cannot start tasks, and it is not told to delegate.
         self.assertNotIn("start_background_task", seen["task_tools"])
         self.assertNotIn(background.GUIDANCE, seen["task_system"])

@@ -3,6 +3,8 @@ import { Sparkles } from 'lucide-react';
 import { factoryApi, type HelperDefinition } from '../api/client.js';
 import type { OfferedModel } from '../api/types.js';
 import { helperPickerCatalog, isSubscriptionModel, modelDisplayLabel } from './models-model.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
 
 /**
  * #332: each helper (subagent) has its own approved model list, a subset of the factory catalog. A parent may start a
@@ -15,6 +17,7 @@ export const HelperModelsPanel: React.FC = () => {
   const [drafts, setDrafts] = useState<Record<string, string[]>>({});
   const [saving, setSaving] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   const load = async () => {
     try {
@@ -25,7 +28,7 @@ export const HelperModelsPanel: React.FC = () => {
       );
       setDrafts(Object.fromEntries(hs.map((h) => [h.id, [...(h.approvedModels ?? [])]])));
     } catch (e: any) {
-      setMsg(`Could not load helpers: ${e.message}`);
+      setError(failed('load the helpers', e));
     }
   };
   useEffect(() => {
@@ -44,10 +47,12 @@ export const HelperModelsPanel: React.FC = () => {
     setSaving(id);
     try {
       await factoryApi.setSubagentModels(id, drafts[id] ?? []);
+      setError(null);
       setMsg(`Saved approved models for helper "${id}".`);
       await load();
     } catch (e: any) {
-      setMsg(`Failed to save helper "${id}": ${e.message}`);
+      setMsg(null);
+      setError(failed(`save the helper "${id}"`, e));
     } finally {
       setSaving(null);
     }
@@ -63,6 +68,7 @@ export const HelperModelsPanel: React.FC = () => {
         </p>
       </div>
       {msg && <p className="text-xs text-slate-600 dark:text-slate-300">{msg}</p>}
+      {error ? <ErrorBanner error={error} /> : null}
       {helpers.map((h) => {
         const draft = drafts[h.id] ?? [];
         const dirty = JSON.stringify(draft) !== JSON.stringify([...(h.approvedModels ?? [])].sort());

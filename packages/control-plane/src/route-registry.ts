@@ -23,6 +23,8 @@ export const ROUTE_PROTECTION_MECHANISMS = [
   'oauth-state-pkce',
   'webhook-hmac',
   'run-token',
+  // RT7: the secret one waiting container was started with, good for one run and kept only as a hash.
+  'container-secret',
   'identity-probe',
   'transitional',
   'oauth-metadata',
@@ -31,6 +33,10 @@ export const ROUTE_PROTECTION_MECHANISMS = [
   'oauth-token-pkce',
   'bootstrap-token',
   'setup-session',
+  // §6.20 (TSK-514): a read that only lists what the public site already serves (add-on names, paths and ports).
+  'public-discovery',
+  // §6.20 AS7: a person's access token issued to the add-on's own first-party sign-in client, inside an admin's approval.
+  'addon-sign-in',
 ] as const;
 
 export type RouteProtectionMechanism = (typeof ROUTE_PROTECTION_MECHANISMS)[number];
@@ -55,10 +61,20 @@ export interface RouteException {
  * their protection mechanisms.
  */
 export const ROUTE_EXCEPTIONS = {
+  'addon-setup-team': {
+    id: 'addon-setup-team',
+    protection: 'addon-sign-in',
+    rationale: 'Only a person signed in through the add-on reads, adds or removes its teams, inside the approval an admin gave with policy.set and groups.manage (§6.20 AS7)',
+  },
+  'addon-routes': {
+    id: 'addon-routes',
+    protection: 'public-discovery',
+    rationale: 'The console reads which add-on services to proxy at /<name> before anyone signs in; it lists only names, paths and ports, never settings or addresses (§6.20 AS3, TSK-514)',
+  },
   'webhook-hooks': {
     id: 'webhook-hooks',
     protection: 'webhook-hmac',
-    rationale: 'Generic agent webhook endpoint verified fail-closed via HMAC signature against the agent cartridge secret, or for a config-only agent its own GitHub App webhook secret (D18, D22, S15, GAP-258)',
+    rationale: 'Generic agent webhook endpoint verified fail-closed via HMAC signature against the agent cartridge secret, or for a config-only agent the signing secret of its configured trigger or its own GitHub App webhook secret (D18, D22, S15, GAP-258, GAP-555)',
   },
   'authz-check': {
     id: 'authz-check',
@@ -217,7 +233,12 @@ export const ROUTE_EXCEPTIONS = {
   'run-token': {
     id: 'run-token',
     protection: 'run-token',
-    rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and still accepts HS256 until those tokens expire (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
+    rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and from then on accepts only that kind (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
+  },
+  'ready-container': {
+    id: 'ready-container',
+    protection: 'container-secret',
+    rationale: 'A container that waits for work has no run token yet (§6.18 RT7). It proves itself with a random secret of its own, stored as a SHA-256 hash and good for one claim of one run',
   },
   'ui-session': {
     id: 'ui-session',
@@ -410,6 +431,66 @@ export function pathToRegex(pattern: string): RegExp {
 // Reusable Response Schemas
 const SuccessResponseSchema: JsonSchemaObject = jsonSchema.object({
   ok: jsonSchema.boolean({ description: 'Operation execution status' }),
+});
+
+// §6.20 (TSK-514): add-on services.
+const AddonRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
+  name: jsonSchema.string({ description: 'Add-on name; its path is /<name>' }),
+  path: jsonSchema.string({ description: 'Path on the factory host' }),
+  image: jsonSchema.string({ description: 'Image pinned by digest' }),
+  state: jsonSchema.string({ description: 'starting, running or failed' }),
+  revision: jsonSchema.number({ description: 'Bumped on every install or upgrade' }),
+});
+const AddonInstallBodySchema: JsonSchemaObject = jsonSchema.object({
+  image: jsonSchema.string({ description: '<repository>@sha256:<digest>' }),
+});
+// §6.20 AS7: one approval for the products an add-on sets up.
+const AddonSetupApprovalFields = {
+  teamPrefix: jsonSchema.string({ description: 'What every team id begins with; ends in a hyphen, such as fleet-' }),
+  newTeamsPerDay: jsonSchema.integer({ description: 'A circuit breaker: when the add-on would add more new teams than this within 24 hours, it can add none until an admin switches it back on. Teams an admin adds are not counted or held up. Left out: 20', minimum: 1, maximum: 500 }),
+  agents: jsonSchema.array(jsonSchema.object({
+    agent: jsonSchema.string({ description: "The agent's full id" }),
+    serveTeams: jsonSchema.boolean({ description: 'true: the add-on may add its teams to this agent. An agent that serves teams runs its jobs side by side' }),
+    workflows: jsonSchema.array(jsonSchema.string(), { description: "CI workflow files this agent may be allowed to start, on a repository's default branch only" }),
+    hookTeams: jsonSchema.boolean({ description: 'true: whoever holds this agent\'s webhook secret may start it for any team the add-on made, with a top-level teamId in a body signed by HMAC. Needs serveTeams. Left out: false' }),
+    workspace: jsonSchema.boolean({ description: "true: a team's repositories are approved for this agent's workspace, on jobs for that team. The agent's own policy has to give it a workspace. Needs serveTeams. Left out: false" }),
+  }, { required: ['agent', 'serveTeams', 'workflows'] }), { description: 'The only agents whose policy the add-on may add to' }),
+};
+const AddonSetupApprovalBodySchema: JsonSchemaObject = jsonSchema.object(AddonSetupApprovalFields, { required: ['teamPrefix', 'agents'] });
+const AddonSetupTeamSchema: JsonSchemaObject = jsonSchema.object({
+  id: jsonSchema.string({ description: 'Team id' }),
+  name: jsonSchema.string({ description: 'Team name; null when an admin deleted the team' }),
+  members: jsonSchema.array(jsonSchema.string()),
+  agents: jsonSchema.array(jsonSchema.string(), { description: 'Agents that serve the team' }),
+  repositories: jsonSchema.array(jsonSchema.string(), { description: 'Repositories, as owner/name' }),
+  ciJobs: jsonSchema.array(jsonSchema.object({ agent: jsonSchema.string(), repository: jsonSchema.string(), workflow: jsonSchema.string(), ref: jsonSchema.string() }), { description: 'The CI jobs the add-on added for it' }),
+  workspaces: jsonSchema.array(jsonSchema.object({ agent: jsonSchema.string(), repository: jsonSchema.string() }), { description: 'The repositories each agent may copy into its workspace and push branches to, on jobs for this team' }),
+  hookAgents: jsonSchema.array(jsonSchema.string(), { description: 'The agents whose signed webhook may name this team. Kept when the approval is withdrawn' }),
+  createdBy: jsonSchema.string({ description: 'Who added it' }),
+  createdAt: jsonSchema.string({ description: 'When' }),
+});
+const AddonSetupResponseSchema: JsonSchemaObject = jsonSchema.object({
+  addon: jsonSchema.string({ description: 'Add-on name' }),
+  approval: jsonSchema.object({ ...AddonSetupApprovalFields, approvedBy: jsonSchema.string({ description: 'Who approved it' }), approvedAt: jsonSchema.string({ description: 'When' }) }, { description: 'The approval in force; null when there is none' }),
+  newTeams: jsonSchema.object({
+    perDay: jsonSchema.integer({ description: 'newTeamsPerDay of the approval; null when there is none' }),
+    addedLast24Hours: jsonSchema.integer({ description: 'New teams added by people who are not admins within the last 24 hours, also those removed since; counted afresh after an admin switched it back on' }),
+    paused: jsonSchema.boolean({ description: 'true: only an admin can add a new team through the add-on, until an admin switches it back on' }),
+    pausedSince: jsonSchema.string({ description: 'Since when; null when it is not paused' }),
+  }, { description: 'The circuit breaker for new teams' }),
+  teamsUsed: jsonSchema.integer({ description: 'How many teams the add-on has' }),
+  teams: jsonSchema.array(AddonSetupTeamSchema, { description: 'An admin sees every team the add-on added; anyone else only those they may change' }),
+});
+const AddonSetupTeamBodySchema: JsonSchemaObject = jsonSchema.object({
+  name: jsonSchema.string({ description: 'Team name; needed for a new team' }),
+  members: jsonSchema.array(jsonSchema.string(), { description: 'user:<id> or group:<id>. Any other kind of member is an admin\'s to add, and may only be sent back. Replaces the list; left out, it is kept' }),
+  repositories: jsonSchema.array(jsonSchema.string(), { description: "Every repository of the product, as owner/name, at most 20. Adds the approved CI jobs for each, and takes away the add-on's own for one that is no longer listed. Left out, no CI job changes" }),
+});
+const AddonListResponseSchema: JsonSchemaObject = jsonSchema.object({
+  items: jsonSchema.array(AddonRecordResponseSchema),
+});
+const AddonRoutesResponseSchema: JsonSchemaObject = jsonSchema.object({
+  routes: jsonSchema.array(jsonSchema.object({ name: jsonSchema.string({ description: 'Add-on name' }), path: jsonSchema.string({ description: 'Path' }), port: jsonSchema.number({ description: 'Container port' }) })),
 });
 
 const PurgeAgentResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -619,6 +700,21 @@ const RuntimeResponseSchema: JsonSchemaObject = jsonSchema.object({
   }),
 });
 
+const ReadyPoolResponseSchema: JsonSchemaObject = jsonSchema.object({
+  enabled: jsonSchema.boolean({ description: 'Whether containers are kept ready for any agent on the shared runtime' }),
+  size: jsonSchema.integer({ description: 'How many are kept ready' }),
+  supported: jsonSchema.boolean({ description: 'Whether this factory can do it' }),
+  waiting: jsonSchema.integer({ description: 'Ready now' }),
+  starting: jsonSchema.integer({ description: 'Starting now' }),
+  secondsToReady: jsonSchema.number({ description: 'Usual seconds from asking for one to it being ready' }),
+  estMonthlyUsd: jsonSchema.number({ description: 'Estimated monthly cost at this size' }),
+});
+
+const ReadyPoolBodySchema: JsonSchemaObject = jsonSchema.object({
+  enabled: jsonSchema.boolean({ description: 'Turn the pool on or off' }),
+  size: jsonSchema.integer({ description: 'How many containers to keep ready, 1 to 20' }),
+});
+
 const UpdateCheckResponseSchema: JsonSchemaObject = jsonSchema.object({
   hasUpdate: jsonSchema.boolean({ description: 'Whether an update is available' }),
   latestVersion: jsonSchema.string({ description: 'Latest release version' }),
@@ -628,6 +724,16 @@ const AgentSettingsResponseSchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent identifier' }),
   managed: jsonSchema.boolean({ description: 'Whether settings are config-managed' }),
   version: jsonSchema.integer({ description: 'Configuration version' }),
+  alwaysWarm: jsonSchema.boolean({ description: 'Whether one container is kept waiting for this agent (RT7)' }),
+  warm: jsonSchema.object({
+    supported: jsonSchema.boolean({ description: 'Whether this factory can keep a container waiting' }),
+    estMonthlyUsd: jsonSchema.number({ description: 'Estimated cost of one waiting container for a month' }),
+    waiting: jsonSchema.boolean({ description: 'Whether one is waiting now' }),
+    secondsToFirstModelCall: jsonSchema.object({
+      cold: jsonSchema.number({ description: 'Median of recent runs that started their own container' }),
+      ready: jsonSchema.number({ description: 'Median of recent runs given to a waiting container' }),
+    }, { description: 'Seconds from the start request to the first model call' }),
+  }, { description: 'What always warm costs and does' }),
 });
 
 const AgentRenameResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -635,16 +741,25 @@ const AgentRenameResponseSchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'New name' }),
 });
 
+// M2 (GAP-552): the approved model chosen for each kind of work; a kind left out runs on the current model.
+const modelsByWorkSchema = (description: string): JsonSchemaObject => jsonSchema.object({
+  schedule: jsonSchema.string({ description: 'Model for runs a schedule started' }),
+  background: jsonSchema.string({ description: 'Model for background tasks' }),
+  helper: jsonSchema.string({ description: 'Model for the helpers this agent starts, when the helper may use it' }),
+}, { description });
+
 const AgentModelsResponseSchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent identifier' }),
   defaultModel: jsonSchema.string({ description: 'Default model name' }),
   approvedModels: jsonSchema.array(jsonSchema.string(), { description: 'Allowed models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; a kind not named runs on the current model'),
 });
 
 const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   revision: jsonSchema.string({ description: 'Content revision of the stored policy (also the ETag). Send it back on PUT to refuse a stale write' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; a kind not named runs on the current model'),
   budgetUsd: jsonSchema.object({
     perDay: jsonSchema.number({ description: 'Daily limit' }),
     perMonth: jsonSchema.number({ description: 'Monthly limit' }),
@@ -652,6 +767,7 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   tools: jsonSchema.object({}, { description: 'Tool permission rules' }),
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
+  teams: jsonSchema.array(jsonSchema.string(), { description: 'Teams the agent serves. Its jobs for a team use only that team\'s memory and run at the same time' }),
   handoffAgents: jsonSchema.array(jsonSchema.string(), { description: 'Agent IDs this agent may hand a conversation to' }),
   delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
@@ -659,6 +775,8 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',
   }),
+  actionGrants: jsonSchema.object({}, { description: 'The approved actions, by system. Read only here: leave it out or send back what GET returned; change it with PUT /api/v1/agents/:id/action-grants (E11). Allowing a new route approves the actions declared there' }),
+  addons: jsonSchema.object({}, { description: 'What the agent may do at each add-on service: { <name>: { actions: [{ method, path, hold }] } } (§6.20 AS6). Each action must be declared by the agent or a skill it has adopted' }),
 });
 
 const FleetStateRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -724,6 +842,13 @@ const DecisionHoldRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
 });
 
 // Reusable Request Body Schemas
+// GAP-555: a webhook that starts an agent created from a configuration. It names the signing secret, never holds it.
+const webhookTriggersSchema: JsonSchemaObject = jsonSchema.array(jsonSchema.object({
+  type: jsonSchema.string({ description: 'Always webhook', enum: ['webhook'] }),
+  secretRef: jsonSchema.string({ description: 'A name for the signing secret (capitals, digits, _), never its value. Supply the value on the agent\'s credentials page' }),
+  path: jsonSchema.string({ description: 'Optional note, as in a cartridge manifest; deliveries go to /api/v1/hooks/<agent id>' }),
+}, { required: ['type', 'secretRef'] }), { description: 'At most one webhook that may start this agent. Adding or changing it needs policy.set. An empty list or null removes it' });
+
 const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Agent slug ID (1 to 128 letters, digits, dot, dash or underscore)' }),
   name: jsonSchema.string({ description: 'Human-readable agent name (defaults to id)' }),
@@ -743,9 +868,32 @@ const AgentCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   }), { description: 'Initial adopted skills' }),
   includeDefaultSkills: jsonSchema.boolean({ description: 'Whether to adopt platform default skills' }),
   excludeDefaultSkills: jsonSchema.array(jsonSchema.string(), { description: 'Default skill IDs to exclude' }),
+  triggers: webhookTriggersSchema,
 }, { required: ['id'] });
 
+/** RT9: beside `input`, never inside it. */
+const TEAM_ID_FIELD = jsonSchema.string({ description: 'The team this is for. The agent must serve it and the caller must be allowed to act for it; left out, the factory uses the caller\'s team when exactly one fits. A team an add-on added (addedBy) is never used unless it is named' });
+
+const TeamBodyFields = {
+  name: jsonSchema.string({ description: 'Team name (1-100 characters)' }),
+  members: jsonSchema.array(jsonSchema.string(), { description: 'Who may act for the team: user:<id>, service:<id>, agent:<id> or group:<id>. A service or agent must be listed by name' }),
+  channels: jsonSchema.array(jsonSchema.string(), { description: 'Chat channels that belong to the team: discord:<channel id> or buzz:<room id>' }),
+};
+const TeamCreateBodySchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id (1-63 lowercase letters, digits, hyphens). It names the team\'s memory and is never used again' }), ...TeamBodyFields }, { required: ['id', 'name'] });
+const TeamUpdateBodySchema: JsonSchemaObject = jsonSchema.object(TeamBodyFields);
+const TeamRecordSchema: JsonSchemaObject = jsonSchema.object({ id: jsonSchema.string({ description: 'Team id' }), ...TeamBodyFields, agents: jsonSchema.array(jsonSchema.string(), { description: 'Agents that serve the team' }), addedBy: jsonSchema.string({ description: 'addon:<name> when an add-on added the team (§6.20 AS7). A job is for it only when it is named' }) });
+const TeamResponseSchema: JsonSchemaObject = jsonSchema.object({ team: TeamRecordSchema });
+const TeamsResponseSchema: JsonSchemaObject = jsonSchema.object({ teams: jsonSchema.array(TeamRecordSchema, { description: 'Teams, by id' }),
+  capacity: jsonSchema.object({
+    running: jsonSchema.number({ description: 'Jobs running now, of every agent' }),
+    waiting: jsonSchema.number({ description: 'Jobs waiting for an earlier one' }),
+    accountLimit: jsonSchema.number({ description: 'How many tasks the cloud account may run at once, when set' }),
+    warnings: jsonSchema.array(jsonSchema.object({ kind: jsonSchema.string(), at: jsonSchema.string(), provider: jsonSchema.string(), message: jsonSchema.string() }), { description: 'Warnings of the last day that a limit of the cloud account or a model provider is close' }),
+  }),
+});
+
 const ScheduleCreateBodySchema: JsonSchemaObject = jsonSchema.object({
+  teamId: TEAM_ID_FIELD,
   id: jsonSchema.string({ description: 'Optional schedule identifier (sched-<uuid>)' }),
   cron: jsonSchema.string({ description: 'Standard 5-field cron expression' }),
   prompt: jsonSchema.string({ description: 'Task prompt executed at scheduled times' }),
@@ -761,6 +909,7 @@ const ScheduleCreateBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['cron', 'prompt'] });
 
 const ScheduleUpdateBodySchema: JsonSchemaObject = jsonSchema.object({
+  teamId: TEAM_ID_FIELD,
   cron: jsonSchema.string({ description: 'Standard 5-field cron expression' }),
   prompt: jsonSchema.string({ description: 'Task prompt executed at scheduled times' }),
   name: jsonSchema.string({ description: 'Human-readable schedule name' }),
@@ -995,6 +1144,7 @@ const ConversationTurnBodySchema: JsonSchemaObject = jsonSchema.object({
   input: jsonSchema.object({}, { description: 'Input payload or structured turn content' }),
   message: jsonSchema.string({ description: 'Text message from user to agent' }),
   prompt: jsonSchema.string({ description: 'Prompt or instructions for agent' }),
+  teamId: TEAM_ID_FIELD,
   waitSeconds: jsonSchema.number({ description: 'Optional seconds to wait/poll for reply (0..25)', minimum: 0, maximum: 25 }),
   speaker: jsonSchema.string({ description: "Enrolled person speaking: a user:<id> or an enrolled alias (e.g. 'dale')" }),
   asUser: jsonSchema.string({ description: 'Alias of speaker (same as speaker)' }),
@@ -1071,10 +1221,12 @@ const ConversationRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
   conversation: jsonSchema.string({ description: 'Conversation ID when querying turns' }),
   limit: jsonSchema.integer({ description: 'Max items to return (1-20)', minimum: 1, maximum: 20 }),
   subject: jsonSchema.string({ description: 'Principal actor filter' }),
+  teamId: TEAM_ID_FIELD,
 }, { required: ['op'] });
 
 const RunStartBodySchema: JsonSchemaObject = jsonSchema.object({
   input: jsonSchema.object({}, { description: 'Initial input payload for container run' }),
+  teamId: TEAM_ID_FIELD,
   model: jsonSchema.string({ description: 'AI model override for this run' }),
   callbackUrl: jsonSchema.string({ description: 'Webhook callback URL on run completion' }),
   requestedBy: jsonSchema.object({
@@ -1085,6 +1237,7 @@ const RunStartBodySchema: JsonSchemaObject = jsonSchema.object({
 
 const RunWakeBodySchema: JsonSchemaObject = jsonSchema.object({
   input: jsonSchema.object({}, { description: 'Input payload to deliver on agent wake' }),
+  teamId: TEAM_ID_FIELD,
   model: jsonSchema.string({ description: 'AI model override' }),
 });
 
@@ -1095,11 +1248,13 @@ const AgentSettingsBodySchema: JsonSchemaObject = jsonSchema.object({
   memory: jsonSchema.object({}, { description: 'Memory configuration block' }),
   roles: jsonSchema.array(jsonSchema.object({}, { description: 'Role definitions' })),
   timezone: jsonSchema.string({ description: 'IANA timezone name for the agent clock' }),
+  alwaysWarm: jsonSchema.boolean({ description: 'Keep one container waiting so the agent answers sooner (RT7). Off by default; GET shows its estimated monthly cost' }),
   facts: jsonSchema.array(jsonSchema.object({
     subject: jsonSchema.string({ description: 'Who or what the fact is about (one line, at most 200 characters)' }),
     fact: jsonSchema.string({ description: 'The fact itself (at most 2000 characters)' }),
     source: jsonSchema.string({ description: 'Where it came from, e.g. "Dale, 22 Nov 2026"' }),
   }, { required: ['subject', 'fact'] }), { description: 'Standing facts the owner sets (#552): kept in configuration, shown in every turn\'s prompt, never a secret. null or [] removes them.' }),
+  triggers: webhookTriggersSchema,
 });
 
 const AgentRenameBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1117,6 +1272,87 @@ const GitHubAppConversionResponseSchema: JsonSchemaObject = jsonSchema.object({
   installUrl: jsonSchema.string({ description: 'Where to install the app on an org or account' }),
 });
 
+// GAP-572: github-repo-setup.ts.
+const GitHubRepoSetupStartBodySchema: JsonSchemaObject = jsonSchema.object({
+  repo: jsonSchema.string({ description: 'The repo, as organization/name' }),
+  create: jsonSchema.object({
+    visibility: jsonSchema.string({ enum: ['private', 'internal', 'public'] }),
+    description: jsonSchema.string({ description: 'At most 350 characters' }),
+    template: { ...jsonSchema.string({ description: 'A template repo as owner/name, or null. Not with internal' }), type: ['string', 'null'] } as JsonSchemaObject,
+    topics: jsonSchema.array(jsonSchema.string(), { description: '1 to 20 topics. A repo that is there already and has them all counts as made by an earlier try' }),
+    files: jsonSchema.array(jsonSchema.object({
+      path: jsonSchema.string({ description: 'sdlc.yaml, or .github/workflows/<name>.yml with letters, digits, _ and - in the name' }),
+      content: jsonSchema.string({ description: 'Text, at most 64 KiB' }),
+    }, { required: ['path', 'content'] }), { description: '1 to 10 files for the default branch of the repo that is created, committed before its rules. A file there with other content is never overwritten' }),
+    filesBy: jsonSchema.string({ description: 'With files: the agent, one of apps, whose GitHub App commits them' }),
+    ruleset: jsonSchema.object({
+      name: jsonSchema.string({ description: '1 to 100 letters, digits, spaces and . _ -' }),
+      adminBypass: jsonSchema.boolean({ description: 'Repo admins may go around the rules. Default false' }),
+      rules: jsonSchema.array(jsonSchema.object({
+        type: jsonSchema.string({ enum: ['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures', 'pull_request', 'required_status_checks'] }),
+        parameters: jsonSchema.object({}, { description: 'GitHub\'s own fields, for pull_request and required_status_checks only. An unknown field is refused' }),
+      }, { required: ['type'] }), { description: 'Each kind at most once' }),
+    }, { required: ['name', 'rules'], description: 'Rules for the default branch of the repo that is created. At most 2000 characters' }),
+  }, { required: ['visibility', 'topics'], description: 'The repo to create. Left out when the repo is there already' }),
+  apps: jsonSchema.array(jsonSchema.string(), { description: 'The agents whose GitHub Apps are added: only agents the system github-sign-in lists for the add-on' }),
+  redirectUri: jsonSchema.string({ description: 'The page of the add-on GitHub sends the person back to: /<add-on>/ui/setup/github-repo/callback' }),
+}, { required: ['repo', 'apps', 'redirectUri'] });
+
+const GitHubRepoSetupStartResponseSchema: JsonSchemaObject = jsonSchema.object({
+  authorizeUrl: jsonSchema.string({ description: 'GitHub\'s page where the person signs in' }),
+  state: jsonSchema.string({ description: 'The signed state: works once, for ten minutes, for the person who started' }),
+});
+
+const GitHubRepoSetupFinishResponseSchema: JsonSchemaObject = jsonSchema.object({
+  repo: jsonSchema.string(),
+  login: jsonSchema.string({ description: 'The person\'s GitHub account' }),
+  createdNow: jsonSchema.boolean({ description: 'This call created the repo' }),
+  madeEarlier: jsonSchema.boolean({ description: 'An earlier try created it' }),
+  admin: jsonSchema.boolean({ description: 'GitHub said the person is an admin of the repo' }),
+  apps: jsonSchema.array(jsonSchema.object({ agentId: jsonSchema.string(), result: jsonSchema.string({ enum: ['added', 'already', 'not-installed', 'refused'] }) })),
+  files: jsonSchema.string({ enum: ['added', 'already', 'refused'], description: 'Left out when none were asked for, or it was not reached. With refused the rules are not added' }),
+  ruleset: jsonSchema.string({ enum: ['added', 'already', 'refused'], description: 'Left out when none was asked for, or it was not reached' }),
+  code: jsonSchema.string({ description: 'Why it stopped. Left out when it is done' }),
+  ssoUrl: jsonSchema.string({ description: 'With sso_required: GitHub\'s page for the organization\'s single sign-on' }),
+});
+
+// GAP-579: github-registration-app.ts.
+const GitHubRegistrationAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
+  org: jsonSchema.string({ description: 'The GitHub organization that owns the app' }),
+  redirectUri: jsonSchema.string({ description: 'The page of the add-on GitHub sends the admin back to with the code: under /<add-on>/ui/' }),
+  name: jsonSchema.string({ description: 'GitHub App display name, 1 to 34 characters' }),
+  replace: jsonSchema.boolean({ description: 'Create a new app although one is stored' }),
+}, { required: ['org', 'redirectUri'] });
+
+const GitHubRegistrationAppStartResponseSchema: JsonSchemaObject = jsonSchema.object({
+  action: jsonSchema.string({ description: 'GitHub\'s address the browser posts the manifest to' }),
+  manifest: jsonSchema.object({}, { description: 'The form field manifest, as JSON' }),
+  state: jsonSchema.string({ description: 'The signed state: works once, for ten minutes, for the admin who started' }),
+});
+
+const GitHubRegistrationAppSchema: JsonSchemaObject = jsonSchema.object({
+  configured: jsonSchema.boolean(),
+  slug: jsonSchema.string(),
+  org: jsonSchema.string(),
+  installUrl: jsonSchema.string({ description: 'Where an organization owner installs it, on all repositories' }),
+  missingPermissions: jsonSchema.array(jsonSchema.string(), { description: 'Only after a conversion: what GitHub left out and an owner adds in the app\'s settings' }),
+}, { required: ['configured'] });
+
+const GitHubRepoSetupReadyResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ready: jsonSchema.boolean(),
+  missing: jsonSchema.array(jsonSchema.string({ enum: ['registration_app', 'org'] })),
+}, { required: ['ready'] });
+
+const GitHubRepoSetupAppsResponseSchema: JsonSchemaObject = jsonSchema.object({
+  repo: jsonSchema.string(),
+  apps: jsonSchema.array(jsonSchema.object({
+    agentId: jsonSchema.string(),
+    app: { ...jsonSchema.string({ description: 'The GitHub App\'s slug, or null' }), type: ['string', 'null'] } as JsonSchemaObject,
+    installUrl: jsonSchema.string({ description: 'Where the app is installed or repos are added, by its name on GitHub now' }),
+    installed: { ...jsonSchema.boolean({ description: 'Whether the app is on this repo. Null: not known (GitHub or the key store did not answer, or the repo moved)' }), type: ['boolean', 'null'] } as JsonSchemaObject,
+  }, { required: ['agentId', 'app', 'installed'] })),
+}, { required: ['repo', 'apps'] });
+
 const AgentPolicyQuerySchema: JsonSchemaObject = jsonSchema.object({
   include: jsonSchema.string({ description: 'Set to "revision" to get the policy revision in the body (it is always in the ETag header)', enum: ['revision'] }),
 });
@@ -1125,6 +1361,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   revision: jsonSchema.string({ description: 'Optional precondition: the revision GET returned. When it no longer matches the stored policy the write is refused with 409 policy_revision_conflict. Same as an If-Match header' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed egress network routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed AI models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work; each must be in models'),
   budgetUsd: jsonSchema.object({
     perDay: jsonSchema.number({ description: 'Daily budget limit in USD', minimum: 0 }),
     perMonth: jsonSchema.number({ description: 'Monthly budget limit in USD', minimum: 0 }),
@@ -1132,6 +1369,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   tools: jsonSchema.object({}, { description: 'Tool permission rules' }),
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
+  teams: jsonSchema.array(jsonSchema.string(), { description: 'Teams the agent serves. Its jobs for a team use only that team\'s memory and run at the same time' }),
   handoffAgents: jsonSchema.array(jsonSchema.string(), { description: 'Agent IDs this agent may hand a conversation to' }),
   delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
@@ -1139,6 +1377,8 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',
   }),
+  actionGrants: jsonSchema.object({}, { description: 'The approved actions, by system. Read only here: leave it out or send back what GET returned; change it with PUT /api/v1/agents/:id/action-grants (E11). Allowing a new route approves the actions declared there' }),
+  addons: jsonSchema.object({}, { description: 'What the agent may do at each add-on service: { <name>: { actions: [{ method, path, hold }] } } (§6.20 AS6). Each action must be declared by the agent or a skill it has adopted' }),
 });
 
 const GlobalPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1158,6 +1398,7 @@ const AgentModelsBodySchema: JsonSchemaObject = jsonSchema.object({
   defaultModel: jsonSchema.string({ description: 'Primary model name' }),
   allowedModels: jsonSchema.array(jsonSchema.string(), { description: 'List of allowed model names' }),
   failoverModels: jsonSchema.array(jsonSchema.string(), { description: 'Ordered failover fallback models' }),
+  modelsByWork: modelsByWorkSchema('Approved model for each kind of work. Kinds left out keep their choice; null clears one'),
 });
 
 const AgentOwnersBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1165,9 +1406,9 @@ const AgentOwnersBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['owners'] });
 
 const AgentUpdateInstallBodySchema: JsonSchemaObject = jsonSchema.object({
-  mode: jsonSchema.string({ description: 'Update installation mode', enum: ['drain', 'restart_now'] }),
-  commit: jsonSchema.string({ description: 'Target git commit SHA' }),
-  version: jsonSchema.string({ description: 'Target release version' }),
+  mode: jsonSchema.string({ description: 'Accepted for older clients and has no effect: a run in progress finishes on its version, the next one starts on the new one', enum: ['drain', 'restart_now'] }),
+  commit: jsonSchema.string({ description: 'The offered release\'s full commit SHA; anything else is refused' }),
+  version: jsonSchema.string({ description: 'The offered release\'s version; anything else is refused' }),
 });
 
 const AgentConvertBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1218,6 +1459,8 @@ const ModelAdmitBodySchema: JsonSchemaObject = jsonSchema.object({
   price: jsonSchema.object({
     inputPerMillion: jsonSchema.number({ description: 'Cost per million input tokens in USD' }),
     outputPerMillion: jsonSchema.number({ description: 'Cost per million output tokens in USD' }),
+    cacheReadPerMillion: jsonSchema.number({ description: 'Cost per million tokens read from the provider\'s prompt cache in USD (optional)' }),
+    cacheWritePerMillion: jsonSchema.number({ description: 'Cost per million tokens written to the provider\'s prompt cache in USD (optional)' }),
   }, { description: 'Token pricing configuration' }),
 });
 
@@ -1225,12 +1468,42 @@ const ModelPricingBodySchema: JsonSchemaObject = jsonSchema.object({
   price: jsonSchema.object({
     inputPerMillion: jsonSchema.number({ description: 'Cost per million input tokens in USD' }),
     outputPerMillion: jsonSchema.number({ description: 'Cost per million output tokens in USD' }),
+    cacheReadPerMillion: jsonSchema.number({ description: 'Cost per million tokens read from the provider\'s prompt cache in USD (optional)' }),
+    cacheWritePerMillion: jsonSchema.number({ description: 'Cost per million tokens written to the provider\'s prompt cache in USD (optional)' }),
   }, { description: 'Updated token pricing', required: ['inputPerMillion', 'outputPerMillion'] }),
 }, { required: ['price'] });
 
 const ModelDefaultBodySchema: JsonSchemaObject = jsonSchema.object({
   model: jsonSchema.string({ description: 'Model identifier' }),
   name: jsonSchema.string({ description: 'Alias for model identifier (accepted if model omitted)' }),
+});
+
+const ModelRestrictedBodySchema: JsonSchemaObject = jsonSchema.object({
+  restricted: jsonSchema.boolean({ description: 'true: only agents an admin approved may use the model (M6); false: every agent may again' }),
+});
+
+const ProviderRemoveBodySchema: JsonSchemaObject = jsonSchema.object({
+  replacements: jsonSchema.object({}, { description: 'Agent id to the catalog model that agent should use instead' }),
+  newDefault: jsonSchema.string({ description: 'Required when the provider supplies the factory default model' }),
+});
+
+const ProviderEditBodySchema: JsonSchemaObject = jsonSchema.object({
+  add: jsonSchema.array(jsonSchema.object({
+    name: jsonSchema.string({ description: 'Catalog name to add' }),
+    id: jsonSchema.string({ description: 'Provider model id' }),
+    price: jsonSchema.object({
+      inputPerMTok: jsonSchema.number({ description: 'Input price per million tokens' }),
+      outputPerMTok: jsonSchema.number({ description: 'Output price per million tokens' }),
+    }),
+  }), { description: 'Models the provider offers that should be added' }),
+  remove: jsonSchema.array(jsonSchema.string({ description: 'Catalog model name to take out' }), { description: 'Models to take out of this provider' }),
+  replacements: jsonSchema.object({}, { description: 'Agent id to replacement model when taking a model out' }),
+  newDefault: jsonSchema.string({ description: 'Required when a removed model is the factory default' }),
+});
+
+const ModelAccessRequestBodySchema: JsonSchemaObject = jsonSchema.object({
+  model: jsonSchema.string({ description: 'The restricted catalog model the agent should use' }),
+  useCase: jsonSchema.string({ description: 'What the agent will use it for, shown to the admin who decides (M6)' }),
 });
 
 const ModelProbeBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1265,6 +1538,16 @@ const AgentBuilderAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
   alreadyAdmitted: jsonSchema.boolean({ description: 'True when the Agent Builder was admitted before this call' }),
   state: jsonSchema.string({ description: 'Agent state after admission' }),
   delegatedOps: jsonSchema.array(jsonSchema.string(), { description: 'The operation sets it may call for the person it talks to (agents.build)' }),
+  budgetUsd: jsonSchema.object({}, { description: 'Always empty: house staff carry no budget' }),
+  budgetApplies: jsonSchema.boolean({ description: 'Always false' }),
+});
+
+const FinleyAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
+  agentId: jsonSchema.string({ description: 'The admitted agent id (finley)' }),
+  admitted: jsonSchema.boolean({ description: 'Always true on success' }),
+  alreadyAdmitted: jsonSchema.boolean({ description: 'True when Chuck Finley was admitted before this call' }),
+  state: jsonSchema.string({ description: 'Agent state after admission' }),
+  delegatedOps: jsonSchema.array(jsonSchema.string(), { description: 'The operation sets it may call for the person it talks to (factory.setup)' }),
   budgetUsd: jsonSchema.object({}, { description: 'Always empty: house staff carry no budget' }),
   budgetApplies: jsonSchema.boolean({ description: 'Always false' }),
 });
@@ -1355,7 +1638,47 @@ const GitHubAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
   ci: jsonSchema.boolean({
     description: 'Grant checks and statuses (read) without subscribing to events.',
   }),
+  // GAP-431: the same allowlist as EXPLICIT_APP_PERMISSIONS in github-app-setup.ts (github-app-start-schema.test.ts checks it).
+  permissions: {
+    ...jsonSchema.object(
+      Object.fromEntries(
+        ['actions', 'administration', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages', 'pull_requests', 'repository_projects', 'statuses', 'workflows', 'organization_projects']
+          .map((key) => [key, jsonSchema.string({ description: `GitHub App ${key} permission`, enum: ['read', 'write'] })]),
+      ),
+      {
+        additionalProperties: false,
+        description: 'The app\'s exact permissions: GitHub App permission name to read or write, at most 20. Replaces the permissions derived from the agent\'s skills; metadata (read) is always added. administration lets the app create, delete and change the settings of repos it is installed on, and create org repos; it is granted only when listed here. Events and the webhook are still decided by the agent\'s skills and the flags above.',
+      },
+    ),
+    maxProperties: 20,
+  },
 });
+
+// GAP-432: every field handleGitHubAppLink reads. github-app-link.e2e.test.ts fails when the handler reads a field
+// this schema does not declare.
+const GitHubAppLinkBodySchema: JsonSchemaObject = jsonSchema.object({
+  appId: {
+    ...jsonSchema.string({ description: 'The existing GitHub App id (digits). A JSON number is also accepted.', pattern: '^[0-9]{1,20}$' }),
+    type: ['string', 'integer'],
+  } as JsonSchemaObject,
+  privateKey: jsonSchema.string({ description: 'The app\'s RSA private key in PEM form, as GitHub downloads it. Write-only: never returned, logged or ledgered.' }),
+  slug: jsonSchema.string({ description: 'The app slug, if known. GitHub\'s answer is used; a different slug is refused.', pattern: '^[a-z0-9][a-z0-9-]{0,99}$' }),
+  owner: {
+    ...jsonSchema.string({
+      description: 'GitHub org or user login whose own app this is. The agent\'s other apps stay. Without it, this is the agent\'s original app.',
+      pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$',
+    }),
+    minLength: 1,
+    maxLength: 39,
+  },
+  ownerType: jsonSchema.string({ description: 'Whether owner is an organization or a personal account. Checked against GitHub.', enum: ['org', 'user'] }),
+  orgs: {
+    ...jsonSchema.array(jsonSchema.string({ pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$' }), { description: 'Orgs to add to the original app\'s chosen list, as the installations route does. Not with owner.' }),
+    minItems: 1,
+    maxItems: 50,
+  } as JsonSchemaObject,
+  replace: jsonSchema.boolean({ description: 'Replace an app already stored for this agent (and owner). Without it, an existing app is refused.' }),
+}, { required: ['appId', 'privateKey'] });
 
 const GitHubAppInstallationsBodySchema: JsonSchemaObject = jsonSchema.object({
   orgs: jsonSchema.array(jsonSchema.string(), { description: 'GitHub organization names' }),
@@ -1576,6 +1899,9 @@ const SystemProposalBodySchema: JsonSchemaObject = jsonSchema.object({
   }),
 }, { required: ['id'] });
 
+const ConnectorAddBodySchema: JsonSchemaObject = jsonSchema.object({
+  buzzUpstream: jsonSchema.string({ description: 'Optional Buzz relay https URL used when adding the Buzz connector.' }),
+});
 const SystemFromTemplateBodySchema: JsonSchemaObject = jsonSchema.object({
   template: jsonSchema.string({ description: 'Template id from the system template library' }),
   value: jsonSchema.string({ description: "The template's one credential. Write-only: stored under the reserved runtime prefix, never returned or ledgered" }),
@@ -1643,6 +1969,7 @@ const SubagentSpawnBodySchema: JsonSchemaObject = jsonSchema.object({
 });
 
 const RunWakeTargetBodySchema: JsonSchemaObject = jsonSchema.object({
+  project_id: jsonSchema.string({ description: "RT9: the project the caller's turn is in. Used only when the job is for a team, the new run is for the same one and input names no project; without it the project the run started with is used" }),
   input: jsonSchema.object({}, { description: 'Input payload' }),
 });
 
@@ -1681,6 +2008,8 @@ const RunPrivacyRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
 const LedgerEventBodySchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent associated with ledger event' }),
   type: jsonSchema.string({ description: 'Event category type' }),
+  eventId: jsonSchema.string({ description: 'Optional id the writer gives this event (letters, digits, . _ : -; at most 128). Sent again by the same writer it is acknowledged with duplicate: true and not stored twice' }),
+  occurredAt: jsonSchema.string({ description: 'Optional ISO 8601 time the event happened; the row keeps its own arrival time' }),
 }, { required: ['agentId', 'type'] });
 
 const EgressApprovalBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1695,8 +2024,12 @@ const EgressHoldBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['agentId', 'skillId', 'action'] });
 
 const SecretCheckoutBodySchema: JsonSchemaObject = jsonSchema.object({
-  credential: jsonSchema.string({ description: 'Name of credential to checkout' }),
-}, { required: ['credential'] });
+  runId: jsonSchema.string({ description: 'The live run the secret is for' }),
+  approvalId: jsonSchema.string({ description: 'The approval given for route "keymaster" and tool "checkout:<gatedSecret>"' }),
+  gatedSecret: jsonSchema.string({ description: 'Declared name of the gated secret' }),
+  turnId: jsonSchema.string({ description: 'Turn the secret is used in' }),
+  proofHash: jsonSchema.string({ description: 'argsSha256 of the approved request' }),
+}, { required: ['runId', 'approvalId', 'gatedSecret', 'turnId', 'proofHash'] });
 
 const McpRpcBodySchema: JsonSchemaObject = jsonSchema.object({
   method: jsonSchema.string({ description: 'JSON-RPC MCP method name' }),
@@ -1706,6 +2039,12 @@ const McpRpcBodySchema: JsonSchemaObject = jsonSchema.object({
 const ConnectionTokenBodySchema: JsonSchemaObject = jsonSchema.object({
   connection: jsonSchema.string({ description: 'Connection ID' }),
 }, { required: ['connection'] });
+
+const AddonAssertionBodySchema: JsonSchemaObject = jsonSchema.object({
+  runId: jsonSchema.string({ description: 'The live run making the call' }),
+  agentId: jsonSchema.string({ description: 'The agent that run belongs to' }),
+  addon: jsonSchema.string({ description: 'Add-on name' }),
+}, { required: ['runId', 'agentId', 'addon'] });
 
 const SubscriptionTokenBodySchema: JsonSchemaObject = jsonSchema.object({
   connection: jsonSchema.string({ description: 'Subscription connection ID' }),
@@ -1754,6 +2093,46 @@ const AuthzCheckQuerySchema: JsonSchemaObject = jsonSchema.object({
 const RepliesQuerySchema: JsonSchemaObject = jsonSchema.object({
   after: jsonSchema.integer({ description: 'Return console replies after sequence number' }),
 });
+
+const ConversationReplyItemSchema: JsonSchemaObject = jsonSchema.object({
+  seq: jsonSchema.integer({ description: 'Monotonic console sequence number' }),
+  turnId: jsonSchema.string({ description: 'Turn this reply answers, when the reply is to a console turn' }),
+  runId: jsonSchema.string({ description: 'Run that authored the reply' }),
+  content: jsonSchema.string({ description: 'Reply text' }),
+  footnote: jsonSchema.string({ description: 'AP3 footnote when the run used no tools or no model' }),
+  at: jsonSchema.string({ description: 'ISO timestamp of the reply' }),
+  conversationId: jsonSchema.string({ description: 'Live conversation id when the turn was speak-as' }),
+  agentId: jsonSchema.string({ description: 'Agent that authored the reply' }),
+  frontDoorAgentId: jsonSchema.string({ description: 'Front-door agent the person addressed, when a hand-off routed the turn' }),
+  kind: jsonSchema.string({ description: 'dm when the item is an unprompted console DM' }),
+  unprompted: jsonSchema.boolean({ description: 'True for an unprompted console DM' }),
+  unread: jsonSchema.boolean({ description: 'False once the reader has collected the DM' }),
+});
+
+const ActiveHandoffSchema: JsonSchemaObject = jsonSchema.object({
+  holder: jsonSchema.string({ description: 'Agent currently holding the conversation' }),
+  frontDoor: jsonSchema.string({ description: 'Front-door agent the person opened' }),
+  handedAt: jsonSchema.string({ description: 'ISO timestamp of the hand-off' }),
+  summary: jsonSchema.string({ description: 'Hand-off summary given to the holder' }),
+}, { required: ['holder', 'frontDoor', 'handedAt'] });
+
+const RepliesResponseSchema: JsonSchemaObject = jsonSchema.object({
+  replies: jsonSchema.array(ConversationReplyItemSchema, { description: 'Replies and DMs for this reader, after `after`' }),
+  handoff: {
+    type: ['object', 'null'],
+    description: 'Active hand-off for this reader on this front-door agent, or null',
+    properties: ActiveHandoffSchema.properties,
+    required: ActiveHandoffSchema.required,
+  },
+  conversationId: jsonSchema.string({ description: 'Echo of the conversationId query when one was given' }),
+  cause: jsonSchema.string({ description: 'Why no reply can arrive for an unanswered turn' }),
+}, { required: ['replies', 'handoff'] });
+
+const OperatorHandbackResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ok: jsonSchema.boolean({ description: 'Operation execution status' }),
+  returnedTo: jsonSchema.string({ description: 'Front-door agent future turns return to' }),
+  cleared: jsonSchema.boolean({ description: 'True when a live hold was cleared' }),
+}, { required: ['ok', 'returnedTo', 'cleared'] });
 
 const GrantsQuerySchema: JsonSchemaObject = jsonSchema.object({
   subject: jsonSchema.string({ description: 'Filter by subject principal or group' }),
@@ -1830,6 +2209,7 @@ const SetupSessionResponseSchema: JsonSchemaObject = jsonSchema.object({
   idleExpiresAt: jsonSchema.string({ description: 'When the session ends without use' }),
   expiresAt: jsonSchema.string({ description: 'When the session ends regardless' }),
   callbackBase: jsonSchema.string({ description: 'Redirect URI prefix: append <provider>/callback' }),
+  callbackBases: jsonSchema.array(jsonSchema.string({ description: 'Redirect URI prefix for one login host: append <provider>/callback' })),
   pending: { type: ['object', 'null'], description: 'The provider and admin email being set up, or null. No secret.' },
   lastTest: { type: ['object', 'null'], description: 'The last failed test sign-in, or null' },
 }, { required: ['state', 'recovery', 'idleExpiresAt', 'expiresAt', 'pending', 'lastTest'] });
@@ -1847,6 +2227,7 @@ const SetupTestResponseSchema: JsonSchemaObject = jsonSchema.object({
 
 const IdpTestStateSchema: JsonSchemaObject = jsonSchema.object({
   callbackBase: jsonSchema.string({ description: 'Login host origin; the OAuth redirect URI is <callbackBase>/api/v1/auth/<kind>/callback' }),
+  callbackBases: jsonSchema.array(jsonSchema.string({ description: 'One login origin; register <origin>/api/v1/auth/<kind>/callback' })),
   pending: jsonSchema.object({}, { additionalProperties: true, description: 'The provider waiting for a test sign-in, and who must sign in (null when none)' }),
   lastTest: jsonSchema.object({}, { additionalProperties: true, description: 'The outcome of the last provider test (null when none)' }),
 }, { required: ['pending', 'lastTest'] });
@@ -2419,7 +2800,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/api/v1/readiness",
     summary: "Readiness rows in fix order",
-    description: "Lists the unmet readiness rows in the order to fix them (sign-in provider, first admin, default model, model route, Factory Manager, default budget, ledger store) and the rows not delivered yet with the issue each waits for. Reads stored state only; makes no model call.",
+    description: "Lists the unmet readiness rows in the order to fix them (sign-in provider, first admin, default model, model route, Factory Manager, ledger store) and the rows not delivered yet with the issue each waits for. Reads stored state only; makes no model call.",
     staff: "bouncer",
     mcpExposure: "tool",
     toolset: "access",
@@ -3047,6 +3428,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "get_spend_by_work",
+    method: "GET",
+    pattern: "/api/v1/spend/work",
+    summary: "Model spend by what started the work",
+    staff: "accountant",
+    mcpExposure: "tool",
+    toolset: "spend",
+    mcpToolName: "get_spend_by_work",
+    privilege: "spend.read",
+    querySchema: SpendReportQuerySchema,
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "get_compute_spend",
     method: "GET",
     pattern: "/api/v1/spend/compute",
@@ -3200,7 +3594,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     toolset: "agents",
     mcpToolName: "create_agent",
     inCoreToolset: true,
-    privilege: "agents.create",
+    privilege: ["agents.create","policy.set"],
     requestBodySchema: AgentCreateBodySchema,
     responseSchema: AgentRecordResponseSchema,
     statusCodes: [201],
@@ -3214,7 +3608,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "tool-confirm",
     toolset: "agents",
     mcpToolName: "import_agent_bundle",
-    privilege: "agents.create",
+    privilege: ["agents.create","policy.set"],
     requestBodySchema: AgentImportBodySchema,
     responseSchema: AgentRecordResponseSchema,
     statusCodes: [200, 201],
@@ -3246,6 +3640,34 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200, 202],
   },
   {
+    operationId: "get_ready_pool",
+    method: "GET",
+    pattern: "/api/v1/ready-pool",
+    summary: "Read the pool of ready containers",
+    description: "SK4: containers of the shared runtime kept ready for any agent that runs on it: the setting, how many wait, the estimated monthly cost and how long starts take.",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "get_ready_pool",
+    privilege: "agents.read",
+    responseSchema: ReadyPoolResponseSchema,
+  },
+  {
+    operationId: "set_ready_pool",
+    method: "PUT",
+    pattern: "/api/v1/ready-pool",
+    summary: "Set the pool of ready containers",
+    description: "SK4: on or off, and how many. Off by default. Each one costs money while it waits.",
+    staff: "property-manager",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "set_ready_pool",
+    privilege: "runtime.set",
+    requestBodySchema: ReadyPoolBodySchema,
+    responseSchema: ReadyPoolResponseSchema,
+    statusCodes: [200, 501],
+  },
+  {
     operationId: "start_agent_run",
     method: "POST",
     pattern: "/api/v1/agents/:id/runs",
@@ -3264,6 +3686,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/agents/:id/wake",
     summary: "Wake agent with optional requester attestation",
+    description: "An optional Idempotency-Key header makes a retry safe: the same key, agent and caller gets the run the first request started. 409 idempotency_key_reused when the request is different.",
     staff: "property-manager",
     mcpExposure: "tool",
     toolset: "agents",
@@ -3352,6 +3775,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/agents/:id/updates/install",
     summary: "Install agent update",
+    description: "Deploys the release the factory offered. The agent's record names it once that deploy has succeeded.",
     staff: "registrar",
     mcpExposure: "tool-confirm",
     toolset: "agents",
@@ -3359,7 +3783,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "agents.update.install",
     requestBodySchema: AgentUpdateInstallBodySchema,
     responseSchema: SuccessResponseSchema,
-    statusCodes: [200],
+    statusCodes: [202],
   },
   {
     operationId: "convert_agent_to_config",
@@ -3396,7 +3820,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "tool-confirm",
     toolset: "agents",
     mcpToolName: "update_agent_settings",
-    privilege: "agents.settings.set",
+    privilege: ["agents.settings.set","policy.set"],
     requestBodySchema: AgentSettingsBodySchema,
     responseSchema: AgentSettingsResponseSchema,
     statusCodes: [200],
@@ -3513,6 +3937,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "PUT",
     pattern: "/api/v1/agents/:id/policy",
     summary: "Update agent egress policy",
+    description: "Replaces the whole policy. Send the revision that GET with include=revision returned. Without it, a policy that leaves out teams or CI jobs an add-on set up is refused with 409 addon_entries_dropped, which names them (§6.20 AS7).",
     staff: "gatekeeper",
     mcpExposure: "tool-confirm",
     toolset: "agents",
@@ -3522,6 +3947,54 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: AgentPolicyBodySchema,
     querySchema: AgentPolicyQuerySchema,
     responseSchema: AgentPolicyResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_action_grants",
+    method: "GET",
+    pattern: "/api/v1/agents/:id/action-grants",
+    summary: "Read which actions an agent may take at each system",
+    description: "Every action the agent and its skills declare, by system: whether the policy allows the system, whether a policy owner approved the action, and whether it waits for a person each time (E11, E9).",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "policy.read",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "set_action_grants",
+    method: "PUT",
+    pattern: "/api/v1/agents/:id/action-grants",
+    summary: "Approve an agent's actions at one system",
+    description: "Replaces the approved actions at one system. An action left out is refused from then on; hold: true makes one wait for a person each time. Only a declared action can be approved, and a hold its author declared cannot be taken off (E8, E9, E11).",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "policy.set",
+    requestBodySchema: jsonSchema.object({
+      system: jsonSchema.string({ description: "The system's id. The policy must already allow it" }),
+      actions: jsonSchema.array(jsonSchema.object({
+        method: jsonSchema.string({ description: "HTTP method" }),
+        path: jsonSchema.string({ description: "Path pattern, as declared" }),
+        hold: jsonSchema.boolean({ description: "true: a person approves each request first" }),
+      }, { required: ["method", "path"] }), { description: "Every action to approve at this system" }),
+    }, { required: ["system", "actions"] }),
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_undeclared_actions",
+    method: "GET",
+    pattern: "/api/v1/egress/undeclared-actions",
+    summary: "What agents tried that nobody declared",
+    description: "The actions agents tried at connected systems that no skill or cartridge of theirs declares (E11), from the ledger: agent, system, method and the shape of the path, how often, when last, and whether each was refused or only recorded. Paths hold no id, name or query.",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "policy.set",
+    querySchema: jsonSchema.object({
+      agent: jsonSchema.string({ description: "Only this agent" }),
+      days: jsonSchema.integer({ description: "How many days back, 1 to 7 (default 7)", minimum: 1, maximum: 7 }),
+    }),
+    responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },
   {
@@ -3726,7 +4199,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "poll_conversation_replies",
     privilege: "agents.converse",
     querySchema: RepliesQuerySchema,
-    responseSchema: SuccessResponseSchema,
+    responseSchema: RepliesResponseSchema,
+  },
+  {
+    operationId: "handback_conversation",
+    method: "POST",
+    pattern: "/api/v1/agents/:id/handback",
+    summary: "Return the caller's handed-off conversation to this front-door agent",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents-converse",
+    mcpToolName: "handback_conversation",
+    privilege: "agents.converse",
+    noRequestBody: true,
+    responseSchema: OperatorHandbackResponseSchema,
+    statusCodes: [200, 404],
   },
   {
     operationId: "append_agent_memory_turns",
@@ -3870,6 +4357,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "run_cancel_subagent_run",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/subagents/runs/:subagentRunId/cancel",
+    summary: "Cancel a subagent run this run started (run token)",
+    description: "Stops a helper run the calling run may read. Repeating it, or cancelling one that has ended, changes nothing.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    noRequestBody: true,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 401, 403],
+  },
+  {
     operationId: "list_pending_actions",
     method: "GET",
     pattern: "/api/v1/agents/:id/pending-actions",
@@ -3961,10 +4461,95 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "ready_container_claim",
+    method: "POST",
+    pattern: "/api/v1/ready-containers/:id/claim",
+    summary: "A waiting container asks for its run (its own secret)",
+    description: "RT7: held open until there is a run (200 with the run's environment) or for 25 seconds (204: ask again). `confirm: true` says the run was taken, before it begins; the secret opens nothing after that. 401: this container is not wanted and ends. 410: the run started elsewhere.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "ready-container",
+    requestBodySchema: jsonSchema.object({ confirm: jsonSchema.boolean({ description: 'The run was taken' }) }),
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 204, 401, 410],
+  },
+  {
+    operationId: "run_get_memory_access",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/memory-access",
+    summary: "Get storage access limited to the run's own memory (run token)",
+    description: "RT9: a short-lived credential for the agent's memory folder, or for the folder of the run's team and no other. Used by the container's start-up program.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "run_get_skill_package",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/skills/:skillId/package",
+    summary: "Get one approved skill package of the run's agent (run token)",
+    description: "SK4: only a skill in the agent's configuration, at its approved version. The container checks its SHA-256 before it uses it.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 409],
+  },
+  {
+    operationId: "run_list_memory_objects",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/memory-objects",
+    summary: "List the run's own memory (run token)",
+    description: "RT9: only where memory is a folder. The run decides which folder, never the request.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "run_get_memory_object",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/memory-objects/:key",
+    summary: "Read one object of the run's own memory (run token)",
+    description: "RT9: x-object-version names the version read.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 403, 404],
+  },
+  {
+    operationId: "run_put_memory_object",
+    method: "PUT",
+    pattern: "/api/v1/runs/:id/memory-objects/:key",
+    summary: "Write one object of the run's own memory (run token)",
+    description: "RT9, AM6: the body is the object. If-Match or If-None-Match: * makes the write conditional; 412 when another run saved first.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: GenericObjectBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 403, 412],
+  },
+  {
+    operationId: "run_delete_memory_object",
+    method: "DELETE",
+    pattern: "/api/v1/runs/:id/memory-objects/:key",
+    summary: "Delete one object of the run's own memory (run token)",
+    description: "RT9: in this run's folder only.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [204, 403],
+  },
+  {
     operationId: "run_post_result",
     method: "POST",
     pattern: "/api/v1/runs/:id/result",
     summary: "Post run terminal result (run token)",
+    description: "An optional Idempotency-Key header makes a retry safe: sent again with the same key, the first answer stands.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4011,6 +4596,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/runs/:id/reply",
     summary: "Post conversational turn reply (run token)",
+    description: "An optional Idempotency-Key header makes a retry safe: sent again with the same key, the first answer stands.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4313,7 +4899,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/api/v1/first-run/steps",
     summary: "Which first-run steps are done",
-    description: "Read-only. Returns each first-run step as done or not (models, manager-model, agent-builder, channels, link-ids, hand-off) and the next step to do. Booleans and step names only.",
+    description: "Read-only. Returns each first-run step as done or not (models, manager-model, agent-builder, channels, link-ids, hand-off) and the next required step to do. Channel steps are optional and never become next. Booleans and step names only.",
     staff: "executive",
     mcpExposure: "tool",
     toolset: "agents",
@@ -4367,6 +4953,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "admit_finley",
+    method: "POST",
+    pattern: "/api/v1/finley/admit",
+    summary: "Admit Chuck Finley (no budget applies)",
+    description: "One admin action: admits Chuck Finley as house staff. No budget. Does not wait for a model probe. Idempotent; ledgered. Also ensures his weekly model-rate schedule exists. Grants factory.setup so that, after house staff is set up, he can guide budgets, budget approvers, and roles with the person's privileges.",
+    staff: "registrar",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "admit_finley",
+    privilege: "registry.register",
+    noRequestBody: true,
+    responseSchema: FinleyAdmitResponseSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "admit_catalog_model",
     method: "POST",
     pattern: "/api/v1/models/admit",
@@ -4409,6 +5010,122 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: ModelDefaultBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "list_model_access",
+    method: "GET",
+    pattern: "/api/v1/model-access",
+    summary: "Every agent's approval to use a restricted model (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "models.manage",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "set_model_restricted",
+    method: "PUT",
+    pattern: "/api/v1/models/:model/restricted",
+    summary: "Keep a model for approved agents, or open it again (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "models.manage",
+    requestBodySchema: ModelRestrictedBodySchema,
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_agent_model_access",
+    method: "GET",
+    pattern: "/api/v1/agents/:id/model-access",
+    summary: "An agent's restricted-model approvals, requests and warnings (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.models.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "request_agent_model_access",
+    method: "POST",
+    pattern: "/api/v1/agents/:id/model-access",
+    summary: "Ask an admin to let an agent use a restricted model (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.models.set",
+    requestBodySchema: ModelAccessRequestBodySchema,
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "revoke_agent_model_access",
+    method: "DELETE",
+    pattern: "/api/v1/agents/:id/model-access/:model",
+    summary: "Take an agent's restricted-model approval away (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "models.manage",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "list_model_providers",
+    method: "GET",
+    pattern: "/api/v1/models/providers",
+    summary: "Connected AI model providers",
+    description: "Each connected provider, how many models it brought in, and whether it supplies the default.",
+    staff: "executive",
+    mcpExposure: "tool",
+    toolset: "models",
+    mcpToolName: "list_model_providers",
+    privilege: "models.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_model_provider",
+    method: "GET",
+    pattern: "/api/v1/models/providers/:provider",
+    summary: "One connected provider, its models, offered models and affected agents",
+    staff: "executive",
+    mcpExposure: "tool",
+    toolset: "models",
+    mcpToolName: "get_model_provider",
+    privilege: "models.manage",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "edit_model_provider_models",
+    method: "POST",
+    pattern: "/api/v1/models/providers/:provider/models",
+    summary: "Add offered models or take models out of a provider",
+    staff: "executive",
+    mcpExposure: "tool-confirm",
+    toolset: "models",
+    mcpToolName: "edit_model_provider_models",
+    privilege: "models.manage",
+    requestBodySchema: ProviderEditBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "remove_model_provider",
+    method: "DELETE",
+    pattern: "/api/v1/models/providers/:provider",
+    summary: "Remove a connected AI provider",
+    description: "Retires the provider's models, moves affected agents to chosen replacements, cleans up its stored credential, and records who removed it. Refuses if an agent would be left without a working model.",
+    staff: "executive",
+    mcpExposure: "tool-confirm",
+    toolset: "models",
+    mcpToolName: "remove_model_provider",
+    privilege: "models.manage",
+    requestBodySchema: ProviderRemoveBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "preview_model_retire",
+    method: "GET",
+    pattern: "/api/v1/models/:model/retire-preview",
+    summary: "Agents that use a model, and replacement choices",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "models.manage",
+    responseSchema: SuccessResponseSchema,
   },
   {
     operationId: "remove_catalog_model",
@@ -4668,7 +5385,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/mcp/run",
     summary: "Container Run Token Model Context Protocol JSON-RPC endpoint",
-    description: "POST /mcp/run accepts the run's live token. With FACTORY_RUN_TOKEN_ALG unset the token is HS256. With FACTORY_RUN_TOKEN_ALG=ES256 the control plane also accepts an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, including a rotated-out key still published, and still accepts HS256 until those tokens expire (#601). Wrong audience, expiry, or an unknown kid is 401. Leave the flag off until #764 verifies the same tokens at egress.",
+    description: "POST /mcp/run accepts the run's live token. With FACTORY_RUN_TOKEN_ALG unset the token is HS256. With FACTORY_RUN_TOKEN_ALG=ES256 the control plane accepts only an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, including a rotated-out key still published (#601); a run that holds an HS256 token ends. Wrong audience, expiry, or an unknown kid is 401. Leave the flag off until #764 verifies the same tokens at egress.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4793,7 +5510,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "human-decision",
     toolset: "submissions",
     mcpToolName: "admit_submission",
-    privilege: "content.admit",
+    privilege: ["content.admit","policy.set"],
     noRequestBody: true,
     responseSchema: SubmissionRecordResponseSchema,
     statusCodes: [200, 201],
@@ -5151,6 +5868,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "egress_get_addon_assertion",
+    method: "POST",
+    pattern: "/api/v1/gatekeeper-egress/addons/assertion",
+    summary: "Egress fetch a signed assertion for one add-on call",
+    description: "Signs who is calling an add-on, for 60 seconds (AS6)",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "egress.addons.assertion",
+    requestBodySchema: AddonAssertionBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "egress_get_subscription_token",
     method: "POST",
     pattern: "/api/v1/gatekeeper-egress/subscriptions/token",
@@ -5184,18 +5914,6 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     privilege: "egress.subscription-windows.write",
     requestBodySchema: GenericObjectBodySchema,
-    responseSchema: SuccessResponseSchema,
-    statusCodes: [200],
-  },
-  {
-    operationId: "checkout_platform_secret",
-    method: "POST",
-    pattern: "/api/v1/keymaster/checkout",
-    summary: "Checkout platform secret",
-    staff: "keymaster",
-    mcpExposure: "internal",
-    exception: "run-token",
-    requestBodySchema: SecretCheckoutBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },
@@ -5240,11 +5958,12 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/keymaster/platform/credentials/:name",
     summary: "Set platform credential",
+    description: "Set platform credential. A secret that signs a webhook which may name teams (AS7) needs policy.set as well.",
     staff: "keymaster",
     mcpExposure: "handoff",
     toolset: "credentials",
     mcpToolName: "set_platform_credential",
-    privilege: "credentials.platform.set",
+    privilege: ["credentials.platform.set","policy.set"],
     requestBodySchema: CredentialValueBodySchema,
     responseSchema: CredentialSetResponseSchema,
     statusCodes: [200, 201],
@@ -5254,10 +5973,10 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "PUT",
     pattern: "/api/v1/keymaster/platform/credentials/:name",
     summary: "Update platform credential alias",
-    description: "Update platform credential",
+    description: "Update platform credential. A secret that signs a webhook which may name teams (AS7) needs policy.set as well.",
     staff: "keymaster",
     mcpExposure: "internal",
-    privilege: "credentials.platform.set",
+    privilege: ["credentials.platform.set","policy.set"],
     requestBodySchema: CredentialValueBodySchema,
     responseSchema: CredentialSetResponseSchema,
     statusCodes: [200, 201],
@@ -5279,11 +5998,12 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/keymaster/agents/:id/credentials/:name",
     summary: "Set agent credential",
+    description: "Set agent credential. A secret that signs a webhook which may name teams (AS7) needs policy.set as well.",
     staff: "keymaster",
     mcpExposure: "handoff",
     toolset: "credentials",
     mcpToolName: "set_agent_credential",
-    privilege: "credentials.agent.set",
+    privilege: ["credentials.agent.set","policy.set"],
     requestBodySchema: CredentialValueBodySchema,
     responseSchema: CredentialSetResponseSchema,
     statusCodes: [200, 201],
@@ -5293,10 +6013,10 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "PUT",
     pattern: "/api/v1/keymaster/agents/:id/credentials/:name",
     summary: "Update agent credential alias",
-    description: "Update agent credential",
+    description: "Update agent credential. A secret that signs a webhook which may name teams (AS7) needs policy.set as well.",
     staff: "keymaster",
     mcpExposure: "internal",
-    privilege: "credentials.agent.set",
+    privilege: ["credentials.agent.set","policy.set"],
     requestBodySchema: CredentialValueBodySchema,
     responseSchema: CredentialSetResponseSchema,
     statusCodes: [200, 201],
@@ -5370,11 +6090,12 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/keymaster/agents/:id/discord-app/token",
     summary: "Set Discord bot token",
+    description: "Set Discord bot token. A secret that signs a webhook which may name teams (AS7) needs policy.set as well.",
     staff: "keymaster",
     mcpExposure: "handoff",
     toolset: "credentials",
     mcpToolName: "set_discord_app_token",
-    privilege: "credentials.agent.set",
+    privilege: ["credentials.agent.set","policy.set"],
     requestBodySchema: DiscordTokenBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200, 201],
@@ -5404,6 +6125,108 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "credentials.agent.set",
     requestBodySchema: GitHubAppConversionBodySchema,
     responseSchema: GitHubAppConversionResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "link_github_app",
+    method: "POST",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/link",
+    summary: "Link an agent to a GitHub App that already exists",
+    description: "Body { appId, privateKey, slug?, owner?, ownerType?, orgs?, replace? }. GitHub confirms the key (GET /app) before anything is stored; the app is stored as the manifest conversion stores it, with no webhook secret. Answers { appId, slug, installUrl } only; the key is never returned. Not an MCP tool: a private key is never an MCP argument (K5.7).",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.agent.set",
+    requestBodySchema: GitHubAppLinkBodySchema,
+    responseSchema: GitHubAppConversionResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_github_registration_app",
+    method: "GET",
+    pattern: "/api/v1/keymaster/github-registration-app",
+    summary: "Whether the factory has the registration app people set up product repos through",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.provider.read",
+    responseSchema: GitHubRegistrationAppSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "start_github_registration_app",
+    method: "POST",
+    pattern: "/api/v1/keymaster/github-registration-app/start",
+    summary: "Start creating the registration app from a prefilled GitHub manifest",
+    description: "The app belongs to no agent, has no webhook and may have only repository administration (write), contents and metadata (read) and the organization's installation repositories (write). 409 registration_app_exists without replace.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.provider.set",
+    requestBodySchema: GitHubRegistrationAppStartBodySchema,
+    responseSchema: GitHubRegistrationAppStartResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "convert_github_registration_app",
+    method: "POST",
+    pattern: "/api/v1/keymaster/github-registration-app/conversions",
+    summary: "Finish it with the code GitHub returned",
+    description: "By the admin who started. Stores the client id and client secret only; the app's private key is thrown away. An app of another owner, or with more permissions, is refused and not stored.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.provider.set",
+    requestBodySchema: GitHubAppConversionBodySchema,
+    responseSchema: GitHubRegistrationAppSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_github_repo_setup_readiness",
+    method: "GET",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/repo-setup",
+    summary: "Whether a person can sign in at GitHub through the registration app to set up a repo",
+    description: "Query org. Only for a person signed in through the add-on that the approved system github-sign-in names.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    querySchema: jsonSchema.object({ org: jsonSchema.string({ description: 'GitHub organization' }) }, { required: ['org'] }),
+    responseSchema: GitHubRepoSetupReadyResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_github_repo_setup_apps",
+    method: "GET",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/repo-setup/apps",
+    summary: "Which of the add-on agents' GitHub Apps are on one repo",
+    description: "Query repo. Same caller as the start route. Read with each app's own key; answers for this repo only, may be a few seconds old, and writes nothing. 429 when one person asks too often.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    querySchema: jsonSchema.object({ repo: jsonSchema.string({ description: 'The repo, as organization/name' }) }, { required: ['repo'] }),
+    responseSchema: GitHubRepoSetupAppsResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "start_github_repo_setup",
+    method: "POST",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/repo-setup/start",
+    summary: "Send a person to GitHub to create a repo as themselves, or to add the agents' GitHub Apps to one",
+    description: "Answers GitHub's authorize address (PKCE S256, no scope) and the signed one-time state. Same caller as the readiness route.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    requestBodySchema: GitHubRepoSetupStartBodySchema,
+    responseSchema: GitHubRepoSetupStartResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "finish_github_repo_setup",
+    method: "POST",
+    pattern: "/api/v1/keymaster/github-app/repo-setup/finish",
+    summary: "Finish it with the code GitHub gave the person",
+    description: "One repo for each call, by the person who started. The person's GitHub token serves this call only, is revoked at its end and never stored. Once the code was sent to GitHub the answer is 200, and a refusal adds its code: never a success. With any other status nothing was done; 409 busy, while another call works on the same repo, leaves the state usable.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.wake",
+    requestBodySchema: GitHubAppConversionBodySchema,
+    responseSchema: GitHubRepoSetupFinishResponseSchema,
     statusCodes: [200],
   },
   {
@@ -5784,7 +6607,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "tool-confirm",
     toolset: "agents",
     mcpToolName: "import_factory_config",
-    privilege: "config.import",
+    privilege: ["config.import","policy.set"],
     querySchema: jsonSchema.object({
       dryRun: jsonSchema.string({ description: "true (default) reports only; false applies", enum: ["true", "false"] }),
     }),
@@ -6587,6 +7410,215 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "list_teams",
+    method: "GET",
+    pattern: "/api/v1/teams",
+    summary: "List teams",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "list_teams",
+    privilege: "groups.manage",
+    responseSchema: TeamsResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "create_team",
+    method: "POST",
+    pattern: "/api/v1/teams",
+    summary: "Create a team",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "create_team",
+    privilege: "groups.manage",
+    requestBodySchema: TeamCreateBodySchema,
+    responseSchema: TeamResponseSchema,
+    statusCodes: [201],
+  },
+  {
+    operationId: "get_team",
+    method: "GET",
+    pattern: "/api/v1/teams/:id",
+    summary: "Get a team",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "get_team",
+    privilege: "groups.manage",
+    responseSchema: TeamResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "update_team",
+    method: "PUT",
+    pattern: "/api/v1/teams/:id",
+    summary: "Change a team",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "update_team",
+    privilege: "groups.manage",
+    requestBodySchema: TeamUpdateBodySchema,
+    responseSchema: TeamResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "delete_team",
+    method: "DELETE",
+    pattern: "/api/v1/teams/:id",
+    summary: "Delete a team",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "delete_team",
+    privilege: "groups.manage",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_addon_routes",
+    method: "GET",
+    pattern: "/api/v1/addons/routes",
+    summary: "List add-on paths for the front door",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "addon-routes",
+    responseSchema: AddonRoutesResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_addons",
+    method: "GET",
+    pattern: "/api/v1/addons",
+    summary: "List add-on services",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.read",
+    responseSchema: AddonListResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_addon",
+    method: "GET",
+    pattern: "/api/v1/addons/:name",
+    summary: "Read an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.read",
+    responseSchema: AddonRecordResponseSchema,
+    statusCodes: [200, 404],
+  },
+  {
+    operationId: "install_addon",
+    method: "PUT",
+    pattern: "/api/v1/addons/:name",
+    summary: "Install or upgrade an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.manage",
+    requestBodySchema: AddonInstallBodySchema,
+    responseSchema: AddonRecordResponseSchema,
+    statusCodes: [200, 201, 400, 501, 502],
+  },
+  {
+    operationId: "remove_addon",
+    method: "DELETE",
+    pattern: "/api/v1/addons/:name",
+    summary: "Remove an add-on service",
+    description: "Teams the add-on set up stay. The answer lists them in teamsLeft with a warning: an add-on installed again cannot take them over or use their ids again (§6.20 AS7).",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.manage",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 502],
+  },
+  {
+    operationId: "get_addon_setup",
+    method: "GET",
+    pattern: "/api/v1/addons/:name/setup-approval",
+    summary: "Read what an add-on may set up, and what it added",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.read",
+    responseSchema: AddonSetupResponseSchema,
+    statusCodes: [200, 401, 403, 404],
+  },
+  {
+    operationId: "approve_addon_setup",
+    method: "PUT",
+    pattern: "/api/v1/addons/:name/setup-approval",
+    summary: "Approve once what an add-on may set up",
+    description: "People signed in through the add-on may then add teams and CI jobs inside these limits without an admin (§6.20 AS7). Replaces an earlier approval; what was added stays.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: ["policy.set","groups.manage","addons.manage"],
+    requestBodySchema: AddonSetupApprovalBodySchema,
+    responseSchema: AddonSetupResponseSchema,
+    statusCodes: [200, 400, 403, 404, 409, 422],
+  },
+  {
+    operationId: "withdraw_addon_setup",
+    method: "DELETE",
+    pattern: "/api/v1/addons/:name/setup-approval",
+    summary: "Withdraw an add-on's setup approval",
+    description: "The add-on can add nothing more. The teams and CI jobs it added keep working. It may still remove them, and take members and repositories off a team.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: ["policy.set","groups.manage","addons.manage"],
+    responseSchema: AddonSetupResponseSchema,
+    statusCodes: [200, 403, 404],
+  },
+  {
+    operationId: "resume_addon_setup",
+    method: "POST",
+    pattern: "/api/v1/addons/:name/setup-approval/resume",
+    summary: "Let a paused add-on add new teams again",
+    description: "When an add-on would add more new teams within 24 hours than the approval's newTeamsPerDay, it can add none until an admin sends this (§6.20 AS7). Counting then starts afresh. Changes nothing when it is not paused.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: ["policy.set","groups.manage","addons.manage"],
+    responseSchema: AddonSetupResponseSchema,
+    statusCodes: [200, 403, 404],
+  },
+  {
+    operationId: "list_addon_teams",
+    method: "GET",
+    pattern: "/api/v1/addons/:name/teams",
+    summary: "Read what an add-on may set up, and the teams you may change",
+    description: "For a person signed in through the add-on (§6.20 AS7): the approval in force, and the teams they added, belong to or manage as an admin. An empty approval means an admin still has to give one.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "addon-setup-team",
+    responseSchema: AddonSetupResponseSchema,
+    statusCodes: [200, 401, 403],
+  },
+  {
+    operationId: "set_addon_team",
+    method: "PUT",
+    pattern: "/api/v1/addons/:name/teams/:teamId",
+    summary: "Add or change a team an add-on sets up",
+    description: "In one step: the team and its members, its place in the approved agents' policies, and the approved CI jobs on the default branch of its repositories (§6.20 AS7). Takes only an access token a person got by signing in to this add-on, with the scope admin. Sending it again is safe. A job is for this team only when its teamId or a chat channel an admin gave the team names it. After a withdrawal, only members and repositories can be taken off.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "addon-setup-team",
+    requestBodySchema: AddonSetupTeamBodySchema,
+    responseSchema: jsonSchema.object({ team: AddonSetupTeamSchema }),
+    statusCodes: [200, 201, 400, 401, 403, 404, 409, 422, 502],
+  },
+  {
+    operationId: "remove_addon_team",
+    method: "DELETE",
+    pattern: "/api/v1/addons/:name/teams/:teamId",
+    summary: "Remove a team an add-on added",
+    description: "Removes the team and only the entries the add-on added for it. The team's memory is kept and its id is not used again. Works after the approval was withdrawn.",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "addon-setup-team",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 401, 403, 404, 409],
+  },
+  {
     operationId: "register_subagent",
     method: "POST",
     pattern: "/api/v1/registry/subagents",
@@ -6649,6 +7681,38 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "list_systems",
     privilege: "systems.read",
     responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "list_connectors",
+    method: "GET",
+    pattern: "/api/v1/connectors",
+    summary: "List optional connector packages. Listing does not enable them.",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_connector",
+    method: "GET",
+    pattern: "/api/v1/connectors/:id",
+    summary: "Show one optional connector package",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "add_connector",
+    method: "POST",
+    pattern: "/api/v1/connectors/:id/add",
+    summary: "Add a connector package: approve its systems and register its bundled skill when one is present and not already registered. Does not grant agent routes, store credentials, or adopt the skill onto an agent.",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.decide",
+    requestBodySchema: ConnectorAddBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [201],
   },
   {
     operationId: "list_system_templates",

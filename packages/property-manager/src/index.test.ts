@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { RunTokens } from '@beercanlabs/factory-auth';
@@ -8,6 +11,7 @@ import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import {
   bumpSecretGeneration,
   createRun,
+  FileRunStore,
   finishRun,
   MemoryRunStore,
   dockerDeployProvider,
@@ -631,6 +635,18 @@ describe('GAP-288 reconcileRuns asks for task status together, a few at a time',
   });
 });
 
+describe('L4 the end of a run deploys nothing', () => {
+  it('L4 a version staged earlier is not recorded as deployed when the run ends', async () => {
+    const agent = { id: 'a', name: 'A', role: 'x', state: 'WORKING', provider: 'local', artifact: '', requires: [], triggers: [], dir: '/tmp', commit: 'old', deployedCommit: 'old', stagedCommit: 'new', pendingDrain: true } as unknown as AgentRecord;
+    const runs = new MemoryRunStore();
+    const state = { runs, agents: new Map([['a', agent]]), idleTimers: new Map(), idleMs: 0, ledger: new MemoryLedger(), runtime: { running: () => false, stop: async () => 0 }, registry: { update: () => undefined }, policies: { has: () => false } } as unknown as PropertyManagerState;
+    const run = runs.create({ agentId: 'a', state: 'WORKING', actor: 'x', trigger: 'conversation' });
+    await finishRun(state, run.runId, 'DONE', { actor: 'x' });
+    assert.equal(agent.deployedCommit, 'old');
+    assert.equal(agent.commit, 'old');
+  });
+});
+
 describe('activation check beside a busy agent (#759)', () => {
   function setup(concurrentRuns: boolean) {
     const agent: AgentRecord = {
@@ -646,6 +662,7 @@ describe('activation check beside a busy agent (#759)', () => {
       dir: '/tmp',
     };
     const started: string[] = [];
+    const envs = new Map<string, Record<string, string>>();
     const stopped: Array<string | undefined> = [];
     const state: PropertyManagerState = {
       agents: new Map([['busy', agent]]),
@@ -655,6 +672,7 @@ describe('activation check beside a busy agent (#759)', () => {
         ...(concurrentRuns ? { concurrentRuns: true } : {}),
         async start(_agent, _secrets, ctx) {
           started.push(ctx.runId);
+          envs.set(ctx.runId, ctx.runEnv);
           return { handle: `h-${ctx.runId}` };
         },
         async stop(_agent, handle) {
@@ -672,8 +690,26 @@ describe('activation check beside a busy agent (#759)', () => {
       idleTimers: new Map(),
       secretValues: new Set(),
     };
-    return { state, started, stopped };
+    return { state, started, stopped, envs };
   }
+
+  it('AM3 an activation check starts with no access to the mind store; the agent\'s own run keeps it', async () => {
+    const { state, envs } = setup(true);
+    const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    assert.equal(envs.get((smoke.body as { runId: string }).runId)?.FACTORY_MEMORY, 'false');
+    assert.equal(envs.get((own.body as { runId: string }).runId)?.FACTORY_MEMORY, undefined);
+  });
+
+  it('§6.20 AS6 (GAP-540) a run is given the address of each add-on its agent is granted; an activation check is given none', async () => {
+    const { state, envs } = setup(true);
+    state.gatekeeperEgressUrl = 'http://gw:8081';
+    state.policies = { get: () => ({ routes: [], models: [], addons: { fleet: { actions: [] } } }), has: () => true };
+    const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    assert.equal(envs.get((own.body as { runId: string }).runId)?.FACTORY_ADDON_FLEET_URL, 'http://gw:8081/addons/fleet');
+    assert.equal(envs.get((smoke.body as { runId: string }).runId)?.FACTORY_ADDON_FLEET_URL, undefined);
+  });
 
   it('starts the activation check at once, ahead of the agent\'s queue, when every task is its own compute', async () => {
     const { state, started } = setup(true);
@@ -720,3 +756,130 @@ describe('activation check beside a busy agent (#759)', () => {
     assert.equal(state.runs.get(ownId)?.state, 'WORKING');
   });
 });
+
+describe('FileRunStore.open() reads many run documents at once (GAP-469)', () => {
+  it('serves what each document says now, and takes no run from a leftover .runs-cache.json', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pm-runs-cache-'));
+    try {
+      const done = {
+        runId: 'run-done',
+        agentId: 'donna',
+        state: 'DONE' as const,
+        actor: 'token:t',
+        trigger: 'wake',
+        createdAt: '2026-12-27T00:00:00.000Z',
+        updatedAt: '2026-12-27T00:00:05.000Z',
+      };
+      const working = {
+        runId: 'run-work',
+        agentId: 'higgins',
+        state: 'WORKING' as const,
+        actor: 'token:t',
+        trigger: 'wake',
+        createdAt: '2026-12-27T00:01:00.000Z',
+        updatedAt: '2026-12-27T00:01:01.000Z',
+      };
+      writeFileSync(join(dir, 'run-done.json'), JSON.stringify(done));
+      writeFileSync(join(dir, 'run-work.json'), JSON.stringify(working));
+
+      // Left by an earlier release: a finished run can still change, so its copy here may be out of date.
+      writeFileSync(join(dir, '.runs-cache.json'), JSON.stringify({ runs: { 'run-done.json': done } }));
+      const first = await FileRunStore.open(dir);
+      assert.equal(first.get('run-work')?.state, 'WORKING');
+      first.update('run-done', { result: 'late' });
+
+      for (const again of [await FileRunStore.open(dir), new FileRunStore(dir)]) {
+        assert.equal(again.get('run-done')?.result, 'late');
+        assert.equal(again.list().length, 2);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('lists and fetches runs concurrently via GCS JSON API', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pm-runs-gcs-'));
+    try {
+      const objects = new Map<string, string>();
+      for (let i = 0; i < 40; i++) {
+        const id = `r-${i}`;
+        objects.set(
+          `runs/${id}.json`,
+          JSON.stringify({
+            runId: id,
+            agentId: 'donna',
+            state: i === 0 ? 'WORKING' : 'DONE',
+            actor: 'token:t',
+            trigger: 'wake',
+            createdAt: `2026-12-27T00:00:${String(i).padStart(2, '0')}.000Z`,
+            updatedAt: `2026-12-27T00:00:${String(i).padStart(2, '0')}.000Z`,
+          }),
+        );
+      }
+      objects.set('runs/.runs-cache.json', '{}');
+      objects.set('runs/nested/ignore.json', '{}');
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const fetchMock: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/storage/v1/b/state-bkt/o') {
+          const allNames = [...objects.keys()].sort();
+          const pt = url.searchParams.get('pageToken');
+          const items = (pt ? allNames.slice(20) : allNames.slice(0, 20)).map((name) => ({ name }));
+          return new Response(JSON.stringify({ items, ...(pt ? {} : { nextPageToken: 'p2' }) }), { status: 200 });
+        }
+        const m = url.pathname.match(/^\/storage\/v1\/b\/state-bkt\/o\/(.+)$/);
+        if (m) {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            await new Promise((r) => setTimeout(r, 10));
+            const key = decodeURIComponent(m[1]);
+            const body = objects.get(key);
+            if (body === undefined) return new Response('', { status: 404 });
+            return new Response(body, { status: 200 });
+          } finally {
+            inFlight--;
+          }
+        }
+        return new Response('', { status: 404 });
+      };
+
+      const store = await FileRunStore.open(dir, {
+        gcsUri: 'gcs://state-bkt/runs',
+        concurrency: 16,
+        fetch: fetchMock,
+        getAccessToken: async () => 'tok',
+      });
+      assert.equal(store.list().length, 40);
+      assert.equal(store.get('r-0')?.state, 'WORKING');
+      assert.equal(store.get('r-39')?.state, 'DONE');
+      assert.ok(maxInFlight > 1, `expected concurrent GCS run reads, got maxInFlight=${maxInFlight}`);
+
+      // Cloud Storage refuses: the mounted directory answers.
+      writeFileSync(join(dir, 'r-9.json'), objects.get('runs/r-9.json')!);
+      const refused = await FileRunStore.open(dir, { gcsUri: 'gcs://state-bkt/runs', fetch: async () => new Response('', { status: 403 }), getAccessToken: async () => 'tok' });
+      assert.deepEqual(refused.list().map((r) => r.runId), ['r-9']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a run that changes while old runs are being archived keeps its change', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pm-runs-archive-'));
+    try {
+      const ids = Array.from({ length: 200 }, (_, i) => `${i.toString(16).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`);
+      for (const runId of ids) writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ runId, agentId: 'donna', state: 'DONE', actor: 't', trigger: 'wake', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }));
+      const store = await FileRunStore.open(dir);
+      const moving = store.archive(new Date('2026-12-20T00:00:00.000Z'));
+      for (const runId of ids) store.update(runId, { result: 'late' });
+      await moving;
+      const again = await FileRunStore.open(dir);
+      for (const runId of ids) assert.equal(again.get(runId)?.result, 'late');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+

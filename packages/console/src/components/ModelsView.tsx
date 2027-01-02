@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle,
   ChevronDown,
   ChevronRight,
@@ -12,11 +11,25 @@ import {
   Sparkles,
   Info,
 } from 'lucide-react';
-import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState } from '../api/types.js';
+import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, AgentModelAccess } from '../api/types.js';
+import {
+  USE_CASE_PLACEHOLDER,
+  approvedForLine,
+  canChooseModel,
+  needsApprovalLine,
+  replacedNoticeText,
+  requestSentLine,
+  restrictedBadge,
+  restrictedStatus,
+  useCaseProblem,
+} from '../views/model-access-model.js';
 import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { effectivePrincipalOf } from '../auth/access-gate.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { cannotReason } from '../auth/privileges.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
 import {
   providerGroupOf,
   groupModelsByProvider,
@@ -28,37 +41,45 @@ import {
   selectCurrentModel,
   selectPrimaryModel,
   selectSecondaryModel,
+  selectWorkModel,
+  WORK_MODEL_CHOICES,
   toggleApprovedModel,
   toSetAgentModelsPayload,
   isBudgetExemptAgent,
-  budgetFormFromPolicy,
-  applyBudgetFormToPolicy,
   initialDraftFromState,
   isDraftDirty,
-  isBudgetDirty,
   isOwnerOf,
   type ModelSelectionDraft,
-  type BudgetFormData,
 } from './models-model.js';
+import { budgetLine } from './spend-model.js';
 
 interface ModelsViewProps {
   agent: AgentRecord;
   onRefresh?: () => void;
+  /** GAP-443: opens the one budget editor; absent when this person may not set budgets. */
+  onSetBudget?: () => void;
 }
 
-export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
+export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetBudget }) => {
   const { user, whoami } = useAuth();
   const permissions = usePermissions();
   const effectivePrincipal = effectivePrincipalOf(whoami);
 
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   // Data states
   const [owners, setOwners] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<OfferedModel[]>([]);
   const [modelsState, setModelsState] = useState<AgentModelsState | null>(null);
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
+  // M6: models kept for approved agents, this agent's approvals and requests, and the owners' warnings.
+  const [access, setAccess] = useState<AgentModelAccess | null>(null);
+  const [askingFor, setAskingFor] = useState<string | null>(null);
+  const [useCase, setUseCase] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<unknown>(null);
+  const [askedLine, setAskedLine] = useState<string | null>(null);
 
   // Model Selection Draft
   const [initialDraft, setInitialDraft] = useState<ModelSelectionDraft>({
@@ -75,27 +96,13 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
   });
   const [modelAccessExpanded, setModelAccessExpanded] = useState(false);
   const [savingModels, setSavingModels] = useState(false);
-  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelsError, setModelsError] = useState<unknown>(null);
   const [modelsSavedAt, setModelsSavedAt] = useState<string | null>(null);
 
-  // Budget Form
+  // GAP-443: the budget is shown here and set with the one budget editor.
   const isExempt = isBudgetExemptAgent(agent);
-  const [initialBudgetForm, setInitialBudgetForm] = useState<BudgetFormData>({
-    monthlyUsd: '',
-    hasDailyLimit: false,
-    dailyUsd: '',
-  });
-  const [budgetForm, setBudgetForm] = useState<BudgetFormData>({
-    monthlyUsd: '',
-    hasDailyLimit: false,
-    dailyUsd: '',
-  });
-  const [savingBudget, setSavingBudget] = useState(false);
-  const [budgetError, setBudgetError] = useState<string | null>(null);
-  const [budgetSavedAt, setBudgetSavedAt] = useState<string | null>(null);
 
   // Permissions
-  const canEditBudget = Boolean(permissions.canSetBudget);
   const isPersonal = (agent.kind ?? 'personal') === 'personal';
   const ownerCanEdit =
     isPersonal && agent.activeOwnerPrincipalId !== undefined
@@ -111,14 +118,15 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     setLoading(true);
     setLoadError(null);
     setModelsError(null);
-    setBudgetError(null);
 
-    const [modelsRes, catalogRes, ownersRes, policyRes] = await Promise.allSettled([
+    const [modelsRes, catalogRes, ownersRes, policyRes, accessRes] = await Promise.allSettled([
       factoryApi.getAgentModels(agent.id),
       factoryApi.modelCatalog(),
       factoryApi.getOwners(agent.id),
       factoryApi.getPolicy(agent.id),
+      factoryApi.getAgentModelAccess(agent.id),
     ]);
+    setAccess(accessRes.status === 'fulfilled' ? accessRes.value : null);
 
     let loadedModelsState: AgentModelsState | null = null;
     if (modelsRes.status === 'fulfilled') {
@@ -128,7 +136,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
       setInitialDraft(initDraft);
       setDraft(initDraft);
     } else {
-      setLoadError(`Failed to load agent models: ${modelsRes.reason?.message ?? String(modelsRes.reason)}`);
+      setLoadError(failed('load the agent models', modelsRes.reason));
     }
 
     if (catalogRes.status === 'fulfilled') {
@@ -148,10 +156,6 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     } else {
       setPolicy(null);
     }
-
-    const initBudget = budgetFormFromPolicy(loadedPolicy, agent);
-    setInitialBudgetForm(initBudget);
-    setBudgetForm(initBudget);
 
     setLoading(false);
   };
@@ -179,7 +183,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
       setModelsSavedAt(new Date().toLocaleTimeString());
       onRefresh?.();
     } catch (e: any) {
-      setModelsError(e?.message ?? String(e));
+      setModelsError(failed('save the models', e));
     } finally {
       setSavingModels(false);
     }
@@ -190,47 +194,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     setModelsError(null);
   };
 
-  // Budget Handlers
-  const handleSaveBudget = async () => {
-    if (!canEditBudget || isExempt) return;
-    setSavingBudget(true);
-    setBudgetError(null);
-    try {
-      let basePolicy = policy;
-      try {
-        basePolicy = await factoryApi.getPolicy(agent.id);
-      } catch {
-        basePolicy = policy ?? { routes: [] };
-      }
-
-      const applied = applyBudgetFormToPolicy(basePolicy ?? { routes: [] }, budgetForm);
-      if (!applied.ok) {
-        setBudgetError(applied.error);
-        setSavingBudget(false);
-        return;
-      }
-
-      await factoryApi.saveAgentBudgetPolicy(agent.id, applied.policy, 'budget updated in console');
-      setPolicy(applied.policy);
-      const nextForm = budgetFormFromPolicy(applied.policy, agent);
-      setInitialBudgetForm(nextForm);
-      setBudgetForm(nextForm);
-      setBudgetSavedAt(new Date().toLocaleTimeString());
-      onRefresh?.();
-    } catch (e: any) {
-      setBudgetError(e?.message ?? String(e));
-    } finally {
-      setSavingBudget(false);
-    }
-  };
-
-  const handleDiscardBudget = () => {
-    setBudgetForm({ ...initialBudgetForm });
-    setBudgetError(null);
-  };
-
   const modelsDirty = isDraftDirty(initialDraft, draft);
-  const budgetDirty = isBudgetDirty(initialBudgetForm, budgetForm);
 
   // Merge enriched model entries from modelsState.models into catalog lookup
   const mergedCatalog = React.useMemo(() => {
@@ -268,14 +232,35 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     );
   }
 
+  const agentName = agent.name || agent.id;
+  const askForAccess = async (model: string) => {
+    if (useCaseProblem(useCase)) return;
+    setAsking(true);
+    setAskError(null);
+    try {
+      await factoryApi.requestModelAccess(agent.id, model, useCase.trim());
+      setAskedLine(requestSentLine(model));
+      setAskingFor(null);
+      setUseCase('');
+      setAccess(await factoryApi.getAgentModelAccess(agent.id));
+    } catch (err) {
+      setAskError(failed(`ask for access to ${model}`, err));
+    } finally {
+      setAsking(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {loadError && (
-        <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 p-3 rounded-lg border border-red-200 dark:border-red-900">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{loadError}</span>
+      {loadError ? <ErrorBanner error={loadError} /> : null}
+      {(access?.notices ?? []).map((n) => (
+        <div key={`${n.model}-${n.at}`} role="alert" className="flex items-start gap-2 p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200 text-xs">
+          <Info className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{replacedNoticeText(n, agentName)}</span>
         </div>
-      )}
+      ))}
+      {askedLine ? <p className="text-xs text-emerald-700 dark:text-emerald-300">{askedLine}</p> : null}
+      {askError ? <ErrorBanner error={askError} /> : null}
 
       {/* ========================================================================= */}
       {/* 1. TOP: Budget Card                                                        */}
@@ -297,107 +282,17 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
           <p className={hintStyle}>
             Built-in system agents are critical infrastructure and are exempt from spend limits. Budgets cannot be assigned.
           </p>
-        ) : canEditBudget ? (
-          <div className="space-y-4">
-            <p className={hintStyle}>
-              Set monthly LLM egress spend limit and optional daily limit for this agent in USD. Unchecking daily limit removes it cleanly.
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Monthly budget ($)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={budgetForm.monthlyUsd}
-                  onChange={(e) => setBudgetForm({ ...budgetForm, monthlyUsd: e.target.value })}
-                  placeholder="no monthly limit"
-                  disabled={savingBudget}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={budgetForm.hasDailyLimit}
-                    onChange={(e) => setBudgetForm({ ...budgetForm, hasDailyLimit: e.target.checked })}
-                    disabled={savingBudget}
-                    className="rounded text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>Set a daily limit</span>
-                </label>
-
-                {budgetForm.hasDailyLimit && (
-                  <div className="space-y-1">
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={budgetForm.dailyUsd}
-                      onChange={(e) => setBudgetForm({ ...budgetForm, dailyUsd: e.target.value })}
-                      placeholder="daily limit in USD"
-                      disabled={savingBudget}
-                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {budgetError && (
-              <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{budgetError}</span>
-              </div>
-            )}
-            {budgetSavedAt && !budgetError && (
-              <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
-                <CheckCircle className="w-4 h-4 shrink-0" />
-                <span>Budget saved at {budgetSavedAt}.</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end space-x-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={handleDiscardBudget}
-                disabled={savingBudget || !budgetDirty}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 flex items-center space-x-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Discard changes</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveBudget}
-                disabled={savingBudget || !budgetDirty}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 flex items-center space-x-1.5"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{savingBudget ? 'Saving…' : 'Save budget'}</span>
-              </button>
-            </div>
-          </div>
         ) : (
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-4 text-xs">
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-lg border border-slate-100 dark:border-slate-800">
-                <div className="text-slate-400 uppercase text-[10px] font-semibold">Monthly Limit</div>
-                <div className="font-bold text-slate-800 dark:text-slate-200 text-sm mt-0.5">
-                  {budgetForm.monthlyUsd ? `$${budgetForm.monthlyUsd}/mo` : 'Not set'}
-                </div>
-              </div>
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-lg border border-slate-100 dark:border-slate-800">
-                <div className="text-slate-400 uppercase text-[10px] font-semibold">Daily Limit</div>
-                <div className="font-bold text-slate-800 dark:text-slate-200 text-sm mt-0.5">
-                  {budgetForm.hasDailyLimit && budgetForm.dailyUsd ? `$${budgetForm.dailyUsd}/day` : 'Not set'}
-                </div>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-400">Only a Factory Admin can modify spend limits.</p>
+          <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300" data-models-budget={agent.id}>
+            <span className="font-semibold">{budgetLine(agent).budget}</span>
+            <span className="text-slate-500 dark:text-slate-400">{budgetLine(agent).spent}</span>
+            {onSetBudget ? (
+              <button type="button" onClick={onSetBudget} className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline">
+                {budgetLine(agent).budget.startsWith('Budget ') ? 'Change' : 'Set budget'}
+              </button>
+            ) : (
+              <span className="text-[11px] text-slate-400">Only an admin can change it.</span>
+            )}
           </div>
         )}
       </div>
@@ -422,10 +317,10 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
           <Info className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p>
-              <strong className="text-slate-800 dark:text-slate-100">Current Model</strong> is served first and updates automatically upon persistent failover.
+              <strong className="text-slate-800 dark:text-slate-100">Current Model</strong> is the one the agent uses now. If it keeps failing, the agent moves to the next one and stays there.
             </p>
             <p>
-              <strong className="text-slate-800 dark:text-slate-100">Primary Model</strong> is the 1st failback target; <strong className="text-slate-800 dark:text-slate-100">Secondary Model</strong> is an optional 2nd failback target.
+              <strong className="text-slate-800 dark:text-slate-100">Primary Model</strong> is the first one it moves to; <strong className="text-slate-800 dark:text-slate-100">Secondary Model</strong> is an optional second one.
             </p>
           </div>
         </div>
@@ -469,7 +364,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
             <div className="space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                 <span>Primary Model</span>
-                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">1st failback</span>
+                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">Tried first if the current one fails</span>
               </label>
               <select
                 value={draft.primaryModel ?? ''}
@@ -497,7 +392,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
             <div className="space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                 <span>Secondary Model</span>
-                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">2nd failback</span>
+                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">Tried second (optional)</span>
               </label>
               <select
                 value={draft.secondaryModel ?? ''}
@@ -505,7 +400,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
                 disabled={!canEditModels || savingModels}
                 className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
               >
-                <option value="">None (no secondary failback)</option>
+                <option value="">None (no second model to try)</option>
                 {approvedGroups.map((g) => (
                   <optgroup key={g.provider} label={g.provider}>
                     {g.models.map((m) => {
@@ -530,17 +425,49 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
           </div>
         )}
 
-        {modelsError && (
-          <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{modelsError}</span>
+        {draft.approvedModels.length > 0 && (
+          <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              You can choose another approved model for these kinds of work. If it does not answer, the current model is tried next.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {WORK_MODEL_CHOICES.map(({ kind, label, hint }) => (
+                <label key={kind} className="block space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">{label}</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">{hint}</span>
+                  <select
+                    data-work-model={kind}
+                    value={draft.modelsByWork?.[kind] ?? ''}
+                    onChange={(e) => setDraft(selectWorkModel(draft, kind, e.target.value))}
+                    disabled={!canEditModels || savingModels}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value="">Same as the current model</option>
+                    {approvedGroups.map((g) => (
+                      <optgroup key={g.provider} label={g.provider}>
+                        {g.models.map((m) => (
+                          <option key={m.name} value={m.name}>{m.name}</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
           </div>
         )}
+
+        {modelsError ? <ErrorBanner error={modelsError} /> : null}
         {modelsSavedAt && !modelsError && (
           <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
             <CheckCircle className="w-4 h-4 shrink-0" />
             <span>Models saved at {modelsSavedAt}. Change is in the ledger.</span>
           </div>
+        )}
+
+        {!canEditModels && (
+          // GAP-438 (d5): the greyed-out model choices say why.
+          <p data-disabled-reason="models" className="text-[11px] text-slate-500 dark:text-slate-400">{cannotReason('models', agent)}</p>
         )}
 
         {canEditModels && (
@@ -609,7 +536,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
         {modelAccessExpanded && (
           <div className="p-5 border-t border-slate-100 dark:border-slate-800 space-y-5">
             {catalogGroups.length === 0 ? (
-              <p className={hintStyle}>No models offered in this factory.</p>
+              <p className={hintStyle}>Add a model in Models and Providers, then approve it here.</p>
             ) : (
               catalogGroups.map((group) => (
                 <div key={group.provider} className="space-y-2">
@@ -618,6 +545,9 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
                   </h5>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     {group.models.map((m) => {
+                      const status = restrictedStatus(m, access);
+                      const badge = restrictedBadge(status);
+                      const grant = access?.access.find((g) => g.model === m.name);
                       const isApproved = draft.approvedModels.includes(m.name);
                       const isCurrent = m.name === draft.currentModel;
                       const isPrimary = m.name === draft.primaryModel;
@@ -637,7 +567,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
                               type="checkbox"
                               checked={isApproved}
                               onChange={(e) => setDraft(toggleApprovedModel(draft, m.name, e.target.checked))}
-                              disabled={!canEditModels || savingModels}
+                              disabled={!canEditModels || savingModels || (!isApproved && !canChooseModel(status))}
                               className="rounded text-emerald-600 focus:ring-emerald-500 shrink-0"
                             />
                             <div className="min-w-0">
@@ -646,13 +576,58 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
                                 {isSubscriptionModel(m) && (
                                   <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-semibold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                                     <Sparkles className="w-2.5 h-2.5" />
-                                    {isPersonalByomModel(m) ? 'Personal BYOM ($0)' : 'Subscription'}
+                                    {isPersonalByomModel(m) ? 'Your own plan ($0)' : 'Subscription'}
                                   </span>
                                 )}
                               </div>
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                                 {modelDisplayLabel(m)}
                               </div>
+                              {badge ? (
+                                <div className="text-[10px] font-sans font-semibold text-amber-700 dark:text-amber-300">{badge}</div>
+                              ) : null}
+                              {grant ? <div className="text-[10px] text-slate-500 dark:text-slate-400">{approvedForLine(grant)}</div> : null}
+                              {status === 'needs-approval' && canEditModels ? (
+                                askingFor === m.name ? (
+                                  <div className="mt-1 space-y-1" onClick={(e) => e.preventDefault()}>
+                                    <p className="text-[10px] text-slate-500 dark:text-slate-400">{needsApprovalLine(m.name)}</p>
+                                    <textarea
+                                      aria-label={`What ${agentName} will use ${m.name} for`}
+                                      value={useCase}
+                                      onChange={(e) => setUseCase(e.target.value)}
+                                      placeholder={USE_CASE_PLACEHOLDER}
+                                      className="w-full text-xs p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                      rows={2}
+                                    />
+                                    <div className="flex gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={asking || Boolean(useCaseProblem(useCase))}
+                                        title={useCaseProblem(useCase) ?? undefined}
+                                        onClick={() => void askForAccess(m.name)}
+                                        className="text-[10px] font-semibold px-2 py-1 rounded bg-emerald-600 text-white disabled:opacity-50"
+                                      >
+                                        Send request
+                                      </button>
+                                      <button type="button" onClick={() => setAskingFor(null)} className="text-[10px] px-2 py-1 rounded border border-slate-300 dark:border-slate-700">
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      setAskingFor(m.name);
+                                      setUseCase('');
+                                    }}
+                                    className="mt-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 underline"
+                                  >
+                                    Ask for access
+                                  </button>
+                                )
+                              ) : null}
                             </div>
                           </div>
 

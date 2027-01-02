@@ -61,13 +61,14 @@ describe('§6.5 which events go on an enterprise bus', () => {
   const ledgerEvent = (type: string, action?: string): FactoryEvent =>
     ({ kind: 'ledger', agentId: 'a', event: { type, action } as never }) as FactoryEvent;
 
-  it('run outcomes and blocks, budget alerts, crashes and approval requests only', () => {
+  it('run outcomes and blocks, budget alerts, crashes, approval requests and an add-on that was stopped only', () => {
     assert.equal(isBusWorthy(runEvent(run('SUCCEEDED'))), true);
     assert.equal(isBusWorthy(runEvent(run('FAILED'))), true);
     for (const s of ['QUEUED', 'STARTING', 'WORKING']) assert.equal(isBusWorthy(runEvent(run(s))), false, s);
     assert.equal(isBusWorthy(ledgerEvent('budget.alert')), true);
     assert.equal(isBusWorthy(ledgerEvent('crash')), true);
     assert.equal(isBusWorthy(ledgerEvent('action', 'APPROVAL_REQUESTED')), true);
+    assert.equal(isBusWorthy(ledgerEvent('action', 'ADDON_SETUP_PAUSED')), true);
     assert.equal(isBusWorthy(ledgerEvent('action', 'SPEND_READ')), false);
     assert.equal(isBusWorthy({ kind: 'progress', agentId: 'a', progress: { seq: 1, ...progress('r', 'c') } }), false);
   });
@@ -104,7 +105,7 @@ describe('§6.5 bus sinks: batch, ship, retry', () => {
     assert.deepEqual(sent, []);
   });
 
-  it('a failed send is logged and the batch is retried, ahead of newer events, on the next flush', async () => {
+  it('a failed send is logged and its events are offered again, apart from newer ones, on the next flush', async () => {
     const batches: string[][] = [];
     let fail = true;
     const sink: BusSink = {
@@ -130,7 +131,99 @@ describe('§6.5 bus sinks: batch, ship, retry', () => {
       bus.stop();
     }
     assert.deepEqual(lines, ['[events] flaky: bus down']);
-    assert.deepEqual(batches, [['FAILED', 'SUCCEEDED']]);
+    assert.deepEqual(batches, [['SUCCEEDED'], ['FAILED']]);
+  });
+
+  /** A bus over a sink, with a clock and quiet logs. */
+  function rig(take: (e: FactoryEvent) => boolean, opts: { maxAttempts?: number } = {}) {
+    const hub = new EventHub();
+    const got: string[] = [];
+    let at = 0;
+    let dropped = 0;
+    let calls = 0;
+    const id = (e: FactoryEvent) => (e.kind === 'run' ? e.run.runId : '');
+    const sink: BusSink = {
+      name: 'mem',
+      send: async (events) => {
+        calls += 1;
+        got.push(...events.filter(take).map(id));
+        return events.filter((e) => !take(e));
+      },
+    };
+    const bus = attachBus(hub, sink, { flushMs: 3_600_000, now: () => at, onDropped: (n) => (dropped += n), ...opts });
+    return {
+      bus, got, calls: () => calls, dropped: () => dropped, sink,
+      send: (...ids: string[]) => ids.forEach((i) => hub.publish(runEvent(run('FAILED', { runId: i })))),
+      later: async (ms: number) => ((at += ms), await bus.flush()),
+    };
+  }
+  const quiet = async (fn: () => Promise<void>) => {
+    const err = console.error;
+    const lines: string[] = [];
+    console.error = (m: string) => void lines.push(m);
+    try {
+      await fn();
+    } finally {
+      console.error = err;
+    }
+    return lines;
+  };
+
+  it('an event the bus never takes delays no other, sends none twice, and is dropped, logged and counted', async () => {
+    const r = rig((e) => e.kind !== 'run' || e.run.runId !== 'bad', { maxAttempts: 4 });
+    const lines = await quiet(async () => {
+      r.send('a', 'bad', 'b');
+      await r.later(0);
+      assert.deepEqual(r.got, ['a', 'b']);
+      r.send('c');
+      await r.later(0);
+      assert.deepEqual(r.got, ['a', 'b', 'c']);
+      for (let i = 0; i < 20; i++) await r.later(60_000);
+      r.send('d');
+      await r.later(0);
+    });
+    assert.deepEqual(r.got, ['a', 'b', 'c', 'd']);
+    assert.equal(r.dropped(), 1);
+    assert.deepEqual(lines, ['[events] mem: dropped 1 event(s) after 4 attempts: run FAILED']);
+    assert.equal(r.calls(), 3 + 3, 'four offers of it, one of them with a and b');
+    r.bus.stop();
+  });
+
+  it('one flush at a time, and a bus that is away is not hammered', async () => {
+    const hub = new EventHub();
+    let open = 0;
+    let most = 0;
+    let calls = 0;
+    const bus = attachBus(hub, { name: 'away', send: async () => { calls += 1; most = Math.max(most, ++open); await new Promise((r) => setTimeout(r, 5)); open -= 1; throw new Error('no route'); } }, { flushMs: 3_600_000 });
+    await quiet(async () => {
+      for (let i = 0; i < 50; i++) hub.publish(runEvent(run('FAILED', { runId: `r${i}` })));
+      await Promise.all([bus.flush(), bus.flush(), bus.flush()]);
+      assert.equal(calls, 1);
+      await bus.flush();
+      assert.equal(calls, 4, 'three tries on their own, then it waits for the next flush');
+      assert.equal(most, 1);
+    });
+    bus.stop();
+  });
+
+  it('close() offers what is waiting before it stops, whatever its next try was due', async () => {
+    let up = false;
+    const r = rig(() => up);
+    await quiet(async () => {
+      r.send('a');
+      await r.later(0);
+      await r.later(0);
+      up = true;
+      r.send('b');
+      await r.bus.close();
+    });
+    assert.deepEqual(r.got.sort(), ['a', 'b']);
+    assert.equal(r.dropped(), 0);
+  });
+
+  it('a very long run error is cut in the event', () => {
+    const e = runEvent(run('FAILED', { error: 'x'.repeat(300_000) }));
+    assert.ok(JSON.stringify(e).length < 3000);
   });
 
   it('EventBridge gets source agent-factory, detail-type factory.<kind>, at most 10 entries per call, and a rejected entry throws', async () => {
@@ -152,6 +245,20 @@ describe('§6.5 bus sinks: batch, ship, retry', () => {
     assert.deepEqual(first, { EventBusName: 'bus-1', Source: 'agent-factory', DetailType: 'factory.run', Detail: JSON.stringify(events[0]) });
     failed = 2;
     await assert.rejects(() => sink.send(events.slice(0, 1)), /EventBridge rejected 2 event\(s\)/);
+    // Told which: only that one, and the groups after it are still sent.
+    const err = console.error;
+    console.error = () => {};
+    try {
+      let n = 0;
+      const told = eventBridgeSink('bus-1', async (args) => {
+        const size = JSON.parse(args[args.indexOf('--entries') + 1]).length as number;
+        return JSON.stringify(n++ === 0 ? { FailedEntryCount: 1, Entries: Array.from({ length: size }, (_, i) => (i === 3 ? { ErrorCode: 'MalformedDetail' } : { EventId: 'x' })) } : { FailedEntryCount: 0 });
+      });
+      assert.deepEqual(await told.send(events), [events[3]]);
+      assert.equal(n, 3);
+    } finally {
+      console.error = err;
+    }
   });
 
   it('Pub/Sub sink publishes base64-encoded events with source and detailType attributes', async () => {

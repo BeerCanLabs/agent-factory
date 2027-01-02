@@ -74,6 +74,7 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
       spend: new SpendTracker(),
       resolveCommit: async () => SHA,
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       idleMs: 0,
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
@@ -317,6 +318,7 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     const manifests = [
       { id: 'gmail', version: '1.0.0', name: 'Gmail', description: 'Mail', language: 'python', entry: 'gmail_skill', dataClass: 'protected', dataCategory: 'mail', requires: { routes: ['google-gmail'], connections: [{ provider: 'google', scopes: [] }] }, smoke: { action: 'search-email-threads', input: {} } },
       { id: 'tavily-search', version: '1.0.0', name: 'Tavily', description: 'Search', language: 'python', entry: 'tavily_search', dataClass: 'public', requires: { routes: ['tavily'] }, smoke: { action: 'web-search', input: {} } },
+      { id: 'finder', version: '1.0.0', name: 'Finder', description: 'Reads', language: 'python', entry: 'finder', dataClass: 'public', requires: { routes: ['tavily'] }, actions: [{ id: 'find', route: 'tavily', method: 'GET', path: '/find', hold: false }], parallelTools: ['find'], smoke: { action: 'find', input: {} } },
       { id: 'legacy-unmarked', version: '1.0.0', name: 'Legacy', description: 'No dataClass', language: 'python', entry: 'legacy', requires: { routes: [] }, smoke: { action: 'ping', input: {} } },
     ];
     for (const m of manifests) {
@@ -334,6 +336,13 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     const byId = Object.fromEntries((got.body.skills as any[]).map((s) => [s.id, s]));
     assert.deepEqual(byId['gmail'], { id: 'gmail', version: '1.0.0', dataClass: 'protected', dataCategory: 'mail', connection: 'google' });
     assert.deepEqual(byId['tavily-search'], { id: 'tavily-search', version: '1.0.0', dataClass: 'public' });
+    assert.deepEqual(byId['finder'], { id: 'finder', version: '1.0.0', holds: { find: false }, dataClass: 'public', parallelTools: ['find'], actionMethods: ['GET'] }, 'RT8: the list reaches the run');
+    const seen = await call('GET', '/api/v1/skills/finder');
+    assert.deepEqual([seen.body.versions[0].parallelTools ?? seen.body.versions[0].manifest.parallelTools, (await call('GET', '/api/v1/skills/finder/versions/1.0.0')).body.manifest.parallelTools], [['find'], ['find']], 'RT8: the approver sees the list');
+    const writer = { ...manifests[2], id: 'writer', actions: [{ id: 'find', route: 'tavily', method: 'POST', path: '/find', hold: false }] };
+    const refused = await call('POST', '/api/v1/registry/skills', { repo: 'https://github.com/BeerCanLabs/skill-writer', path: '.', commit: SHA, manifest: writer });
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.match(JSON.stringify(refused.body), /only for a skill whose every action is a read/);
     assert.deepEqual(byId['legacy-unmarked'], { id: 'legacy-unmarked', version: '1.0.0', dataClass: 'protected' }, 'AC2: omitted dataClass defaults to protected on personal-assistant');
   });
 

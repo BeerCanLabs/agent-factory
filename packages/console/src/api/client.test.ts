@@ -375,6 +375,26 @@ it('E2-S4 group mappings use the mapping routes', async () => {
   assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { mappings: [{ group: 'g1', role: 'admin' }] });
 });
 
+it('GAP-403 connector list and add reuse the existing connector routes and send no secret', async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    if (String(url).endsWith('/connectors')) {
+      return new Response(JSON.stringify({ connectors: [{ id: 'gmail' }, { id: 'tavily-search' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ connector: 'gmail', added: ['google'], skipped: [], grantsAgentRoutes: false }), { status: 201, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const listed = await factoryApi.listConnectors();
+  assert.deepEqual(listed.map((c) => c.id), ['gmail', 'tavily-search']);
+  const added = await factoryApi.addConnector('gmail');
+  assert.equal(added.grantsAgentRoutes, false);
+  assert.equal(calls[0].url, '/api/v1/connectors');
+  assert.equal(calls[1].url, '/api/v1/connectors/gmail/add');
+  assert.equal(calls[1].init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[1].init?.body)), {});
+  assert.doesNotMatch(String(calls[1].init?.body), /secret|token|key|password|credential/i);
+});
+
 it('#1196: retire and restore post to the principal routes; the list asks for retired people on request', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -391,4 +411,60 @@ it('#1196: retire and restore post to the principal routes; the list asks for re
     ['/api/v1/principals?includeRetired=true', undefined],
     ['/api/v1/principals', undefined],
   ]);
+});
+
+it('#1329 / #1330 replies keep optional handoff fields and handback posts to the open agent', async () => {
+  const calls: Array<{ url: string; method?: string }> = [];
+  const previousFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method });
+      if (String(url).includes('/handback')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(
+        JSON.stringify({
+          replies: [{ seq: 1, runId: 'r1', content: 'Hi', at: '2026-12-21T16:50:10.605Z', agentId: 'finley', turnId: 't1' }],
+          handoff: { holder: 'finley', frontDoor: 'factory-manager' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+    const feed = await factoryApi.replies('factory-manager', 0);
+    assert.equal(feed.replies[0].agentId, 'finley');
+    assert.equal(feed.handoff?.holder, 'finley');
+    await factoryApi.handback('factory-manager');
+    assert.deepEqual(calls, [
+      { url: '/api/v1/agents/factory-manager/replies?after=0', method: undefined },
+      { url: '/api/v1/agents/factory-manager/handback', method: 'POST' },
+    ]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+it('AS7 a policy change is sent with the revision it was read with; one that crossed another is made again on what is there now', async () => {
+  let stored: Record<string, unknown> = { routes: ['models'], teams: ['east'] };
+  let revision = 1;
+  const sent: Array<Record<string, unknown>> = [];
+  const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if ((init?.method ?? 'GET') === 'GET') {
+      assert.equal(String(url), '/api/v1/agents/ada/policy?include=revision');
+      const read = answer(200, { ...stored, revision: `p1:${revision}` });
+      if (revision === 1) [stored, revision] = [{ ...stored, teams: ['east', 'fleet-shop'] }, 2]; // an add-on adds its team meanwhile
+      return read;
+    }
+    const { revision: based, ...body } = JSON.parse(String(init?.body));
+    sent.push({ based });
+    if (based !== `p1:${revision}`) return answer(409, { error: 'policy_revision_conflict' });
+    stored = body;
+    return answer(200, { ...stored, revision: 'p1:3' });
+  }) as typeof fetch;
+  const saved = await factoryApi.changePolicy('ada', (p) => ({ ...p, routes: [...p.routes, 'github'] }));
+  assert.deepEqual(saved, { routes: ['models', 'github'], teams: ['east', 'fleet-shop'] });
+  assert.deepEqual(sent, [{ based: 'p1:1' }, { based: 'p1:2' }]);
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => ((init?.method ?? 'GET') === 'GET' ? answer(200, { routes: [], revision: 'x' }) : (sent.push({ based: 'x' }), answer(409, { error: 'policy_revision_conflict' })))) as typeof fetch;
+  await assert.rejects(factoryApi.changePolicy('ada', (p) => p), /policy_revision_conflict/);
+  assert.equal(sent.length, 4, 'tried again once, not for ever');
 });

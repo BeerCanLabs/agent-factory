@@ -162,6 +162,8 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
       control,
       providers,
       controlTunnel: { serviceToken: 'svc-key-example', hosts: ['login.example.com', '127.0.0.1'], port: upPort },
+      privateHosts: ['tunnel.example.com'],
+      resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
       contextTtlMs: 0,
     });
     port = await listen(gatekeeperEgress);
@@ -289,9 +291,9 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
   });
 
   it('tunnels HTTPS CONNECT to allowed hosts with run token', async () => {
-    ctx.policy = policy({ hosts: ['127.0.0.1'] });
+    ctx.policy = policy({ hosts: [`tunnel.example.com:${upPort}`] });
     const s = net.connect(port, '127.0.0.1', () => {
-      s.write(`CONNECT 127.0.0.1:${upPort} HTTP/1.1\r\nProxy-Authorization: Bearer ${token}\r\n\r\n`);
+      s.write(`CONNECT tunnel.example.com:${upPort} HTTP/1.1\r\nProxy-Authorization: Bearer ${token}\r\n\r\n`);
     });
     const data = await new Promise<string>((resolve) => {
       s.once('data', (buf) => resolve(buf.toString()));
@@ -330,8 +332,8 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
   it('control-plane tunnel: a run token gets no control-plane allowance; the agent policy still decides', async () => {
     ctx.policy = policy({ routes: [], hosts: ['other.example.com'] });
     assert.equal(await connectStatus(`127.0.0.1:${upPort}`, `Bearer ${token}`), 'HTTP/1.1 403 Forbidden');
-    ctx.policy = policy({ hosts: ['127.0.0.1'] });
-    assert.equal(await connectStatus(`127.0.0.1:${upPort}`, `Bearer ${token}`), 'HTTP/1.1 200 Connection Established');
+    ctx.policy = policy({ hosts: [`tunnel.example.com:${upPort}`] });
+    assert.equal(await connectStatus(`tunnel.example.com:${upPort}`, `Bearer ${token}`), 'HTTP/1.1 200 Connection Established');
   });
 
   it('control-plane tunnel: off by default, with no listed hosts the service key opens nothing', async () => {
@@ -346,7 +348,7 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
     });
     const offPort = await listen(off);
     try {
-      const s = net.connect(offPort, '127.0.0.1', () => s.write(`CONNECT 127.0.0.1:${upPort} HTTP/1.1\r\nProxy-Authorization: Bearer svc-key-example\r\n\r\n`));
+      const s = net.connect(offPort, '127.0.0.1', () => s.write(`CONNECT tunnel.example.com:${upPort} HTTP/1.1\r\nProxy-Authorization: Bearer svc-key-example\r\n\r\n`));
       const data = await new Promise<string>((resolve) => {
         s.once('data', (buf) => resolve(buf.toString()));
         s.once('close', () => resolve(''));
@@ -359,10 +361,10 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
   });
 
   it('accepts the run token as Basic proxy credentials (boto3, urllib)', async () => {
-    ctx.policy = policy({ hosts: ['127.0.0.1'] });
+    ctx.policy = policy({ hosts: [`tunnel.example.com:${upPort}`] });
     const basic = Buffer.from(`run:${token}`).toString('base64');
     const s = net.connect(port, '127.0.0.1', () => {
-      s.write(`CONNECT 127.0.0.1:${upPort} HTTP/1.1\r\nProxy-Authorization: Basic ${basic}\r\n\r\n`);
+      s.write(`CONNECT tunnel.example.com:${upPort} HTTP/1.1\r\nProxy-Authorization: Basic ${basic}\r\n\r\n`);
     });
     const data = await new Promise<string>((resolve) => {
       s.once('data', (buf) => resolve(buf.toString()));
@@ -448,6 +450,19 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
     assert.equal((await call(port, '/anthropic/v1/messages', { token, body: messages() })).status, 403);
     ctx.agentState = 'PAUSED';
     assert.equal((await call(port, '/anthropic/v1/messages', { token, body: messages() })).status, 503);
+    assert.equal(seen.length, 0);
+  });
+
+  it('E3 a halted run refused on a proxied host or tunnel leaves a row', async () => {
+    ctx.policy = policy({ hosts: [`tunnel.example.com:${upPort}`] });
+    ctx.agentState = 'ISOLATED';
+    assert.equal((await call(port, `http://tunnel.example.com:${upPort}/x`, { token, method: 'GET' })).status, 403);
+    const s = net.connect(port, '127.0.0.1', () => s.write(`CONNECT tunnel.example.com:${upPort} HTTP/1.1\r\nProxy-Authorization: Bearer ${token}\r\n\r\n`));
+    const data = await new Promise<string>((resolve) => s.once('data', (buf) => resolve(buf.toString())));
+    s.destroy();
+    assert.ok(data.startsWith('HTTP/1.1 403'));
+    await settle();
+    assert.deepEqual(ledger.map((e) => [e.action, e.host]), [['EGRESS_DENIED_ISOLATED', 'tunnel.example.com'], ['EGRESS_DENIED_ISOLATED', 'tunnel.example.com']]);
     assert.equal(seen.length, 0);
   });
 

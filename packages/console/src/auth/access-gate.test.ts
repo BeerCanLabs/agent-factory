@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { canManagePeople, hasAnyAccess, holds, validActAs } from './access-gate.js';
-import { createIdentityLoader, resolveActiveRole, type ConsoleRole } from './CloudflareAuth.js';
+import { consoleRoleOf, createIdentityLoader, type ConsoleRole } from './CloudflareAuth.js';
 import type { AuthUser } from '../api/types.js';
 
 describe('S9 console gating from whoami (#374)', () => {
@@ -33,14 +33,13 @@ describe('S9 console gating from whoami (#374)', () => {
   });
 });
 
-describe('CloudflareAuth identity loader & role preservation (#566)', () => {
+describe('CloudflareAuth identity loader & factory role (#566)', () => {
   it('clears state on 401/403/404 and preserves state on 5xx or network blips', async () => {
-    const state: { cleared: number; settled: number; currentUser: AuthUser | null; currentRole: ConsoleRole; hasLoaded: boolean } = {
+    const state: { cleared: number; settled: number; currentUser: AuthUser | null; currentRole: ConsoleRole } = {
       cleared: 0,
       settled: 0,
       currentUser: null,
       currentRole: 'viewer',
-      hasLoaded: false,
     };
 
     const statusQueue: Array<number | Error> = [
@@ -72,12 +71,10 @@ describe('CloudflareAuth identity loader & role preservation (#566)', () => {
       {
         onIdentity: (user, _who, roles) => {
           state.currentUser = user;
-          state.currentRole = resolveActiveRole(roles, state.currentRole, state.hasLoaded);
-          state.hasLoaded = true;
+          state.currentRole = consoleRoleOf(roles);
         },
         onCleared: () => {
           state.cleared += 1;
-          state.hasLoaded = false;
           state.currentUser = null;
           state.currentRole = 'viewer';
         },
@@ -182,12 +179,11 @@ describe('CloudflareAuth identity loader & role preservation (#566)', () => {
     assert.equal(state.currentUser, null);
   });
 
-  it('preserves user-selected activeRole across background refreshes when still allowed, and narrows if revoked', () => {
-    assert.equal(resolveActiveRole(['admin'], 'viewer', false), 'admin');
-    assert.equal(resolveActiveRole(['admin'], 'viewer', true), 'viewer');
-    assert.equal(resolveActiveRole(['admin'], 'operator', true), 'operator');
-    assert.equal(resolveActiveRole(['operator'], 'admin', true), 'operator');
-    assert.equal(resolveActiveRole(['operator'], 'viewer', true), 'viewer');
-    assert.equal(resolveActiveRole([], 'admin', true), 'viewer');
+  it('uses the roles the factory granted, including after a refresh that used to keep a leftover viewer selection', () => {
+    assert.equal(consoleRoleOf(['admin']), 'admin');
+    assert.equal(consoleRoleOf(['operator']), 'operator');
+    assert.equal(consoleRoleOf(['viewer']), 'viewer');
+    assert.equal(consoleRoleOf(['operator', 'admin']), 'admin');
+    assert.equal(consoleRoleOf([]), 'viewer');
   });
 });

@@ -49,6 +49,9 @@ export type AgentCategory = 'user' | 'builtin';
 export interface AgentRecord {
   id: string;
   name: string;
+  /** RT9: the teams it works for, and its jobs by team. */
+  teams?: string[];
+  jobs?: Array<{ teamId: string | null; running: number; waiting: number }>;
   role?: string;
   kind?: 'personal' | 'team';
   accountableLead?: string;
@@ -80,9 +83,15 @@ export interface AgentRecord {
   budget?: AgentBudgetStanding;
   /** Computed Overworld placement; absent from an older factory. */
   placement?: AgentPlacement;
+  /** #1332: on a PAUSED or ISOLATED agent, who stopped it (from the ledger); absent from an older factory. */
+  /** `recovery`: the factory stopped it because this month's spend could not be rebuilt after a ledger recovery. */
+  pausedBy?: 'watchdog' | 'operator' | 'recovery';
+  pausedAt?: string;
   warmDownSeconds?: number;
   lastRunId?: string;
   lastStateChange?: string;
+  /** Set by the factory when the agent is retired (POST /registry/agents/:id/retire). */
+  retiredAt?: string;
   retireCountdownEnd?: string;
   domain?: string;
   manifest?: Record<string, any>;
@@ -101,8 +110,6 @@ export interface AgentRecord {
   publishedAt?: string;
   lastCheckedAt?: string;
   stagedVersion?: string;
-  stagedCommit?: string;
-  pendingDrain?: boolean;
 }
 
 export interface RunRecord {
@@ -154,7 +161,9 @@ export interface DecisionHold {
 export type ChangeRequestCopy =
   | { type: 'role-assignment'; provider: string; identity: string; roles: string[] }
   | { type: 'privacy-unprotect'; source: string }
-  | { type: 'privacy-share'; role: string; categories: string[] };
+  | { type: 'privacy-share'; role: string; categories: string[] }
+  /** M6: an owner asks an admin to let the agent use a model kept for approved agents. */
+  | { type: 'model-access'; model: string; useCase: string; requestedBy: string };
 
 export interface ApprovalItem {
   approvalId: string;
@@ -172,6 +181,8 @@ export interface ApprovalItem {
   capUsd?: number;
   cap_usd?: number | null;
   request?: HeldRequestCopy;
+  /** The factory left the message out: only those who may decide it, the agent's owners and the person who asked see it. */
+  contentHidden?: boolean;
   change?: ChangeRequestCopy;
   decidedBy?: string;
   decidedAt?: string;
@@ -209,7 +220,7 @@ export interface TriageIncident {
   timestamp: string;
   agentId: string;
   severity: 'CRITICAL' | 'ERROR' | 'WARNING';
-  category: 'OOM' | 'SECRET_MISSING' | 'TIMEOUT' | 'LLM_ERROR' | 'CRASH_LOOP';
+  category: 'OOM' | 'SECRET_MISSING' | 'TIMEOUT' | 'LLM_ERROR' | 'CRASH_LOOP' | 'CAPACITY';
   message: string;
   stackTrace?: string;
 }
@@ -277,10 +288,36 @@ export interface OutstandingCredentials {
 }
 
 /** An agent's policy: what the company grants it (E7). Set only by an admin, in the factory. */
+/** RT9: a team, as an admin keeps it. */
+export interface Team {
+  id: string;
+  name: string;
+  members: string[];
+  channels: string[];
+  agents: string[];
+}
+export interface TeamCapacity {
+  running: number;
+  waiting: number;
+  accountLimit?: number;
+  warnings: Array<{ kind: string; at: string; provider?: string; message: string }>;
+}
+
+/** AS7: what an admin let an add-on set up, and whether it may add teams now. */
+export interface AddonSetup {
+  addon: string;
+  approval: { teamPrefix: string; agents: Array<{ agent: string }>; approvedBy: string; approvedAt: string } | null;
+  newTeams: { perDay: number | null; addedLast24Hours: number; paused: boolean; pausedSince: string | null };
+  teamsUsed: number;
+}
+
 export interface AgentPolicy {
   routes: string[];
+  teams?: string[];
   models?: string[];
   hosts?: string[];
+  /** RT10: the repositories the agent may copy and push branches to in a workspace of its own. May be empty. */
+  workspace?: { repositories: string[]; packageSites?: string[] };
   tools?: Record<string, unknown>;
   budgetUsd?: { perRun?: number; perDay?: number; perMonth?: number };
   tokensPerMinute?: number;
@@ -289,7 +326,46 @@ export interface AgentPolicy {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
+  /** E11: the approved actions by service. Sent back as read; changed only with setActionGrants. */
+  actionGrants?: Record<string, unknown>;
 }
+
+/** E11: one kind of action an agent tried at a connected service that nobody approved. */
+export interface UndeclaredAction {
+  agentId: string;
+  system: string;
+  method?: string;
+  /** The shape of the path, with ids left out. */
+  path?: string;
+  count: number;
+  lastSeen: string;
+  outcome: 'refused' | 'recorded';
+  /** The agent lists it, but no policy owner has approved it. */
+  needsApproval?: boolean;
+}
+
+/** E11: one action an agent lists at a connected service. */
+export interface ApprovableAction {
+  id: string;
+  skillId?: string;
+  method: string;
+  path: string;
+  approved: boolean;
+  /** A person approves each request first (E9): the author said so, or an admin did. */
+  hold: boolean;
+  declaredHold: boolean;
+}
+
+export interface AgentActionGrants {
+  agentId: string;
+  applies: boolean;
+  systems: Array<{ system: string; allowed: boolean; credential?: string; approvedBy?: string; approvedAt?: string; actions: ApprovableAction[] }>;
+}
+
+/** The approved model chosen for a kind of work; a kind left out runs on the current model (GAP-552). */
+export type ModelWorkKind = 'schedule' | 'background' | 'helper';
+export type ModelsByWork = Partial<Record<ModelWorkKind, string>>;
 
 /** A model this factory offers (M3, M5). */
 export interface OfferedModel {
@@ -297,7 +373,7 @@ export interface OfferedModel {
   provider: string;
   id?: string;
   vendorId?: string;
-  price?: { inputPerMTok: number; outputPerMTok: number };
+  price?: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number; cacheWritePerMTok?: number };
   credentialMode?: 'api-key' | 'subscription';
   subscription?: boolean;
   scope?: 'factory' | 'personal';
@@ -307,6 +383,48 @@ export interface OfferedModel {
   templateId?: string;
   dailyTokenCap?: number;
   displayLabel?: string;
+  /** M6: only for agents an admin approved. */
+  restricted?: boolean;
+  capabilities?: { known: boolean; capabilities: string[] };
+}
+
+/** M6: one agent's approval to use a restricted model. */
+export interface ModelAccessGrant {
+  agentId: string;
+  model: string;
+  useCase: string;
+  requestedBy: string;
+  approvedBy: string;
+  approvedAt: string;
+  approvalId?: string;
+}
+
+/** M6: the warning an owner reads after the factory moved their agent off a model. */
+export interface ModelReplacedNotice {
+  agentId: string;
+  model: string;
+  replacedBy?: string;
+  reason: 'restricted' | 'access-revoked';
+  at: string;
+  by: string;
+}
+
+/** `GET /api/v1/agents/:id/model-access` (M6). */
+export interface AgentModelAccess {
+  agentId: string;
+  restrictedModels: string[];
+  access: ModelAccessGrant[];
+  pending: Array<{ approvalId: string; model: string; useCase: string; requestedAt: string; expiresAt?: string }>;
+  notices: ModelReplacedNotice[];
+}
+
+/** `GET /api/v1/spend/work` (GAP-551): a month's AI spend by what started the work. */
+export interface WorkSpendReport {
+  period: { month: string; start: string; end: string };
+  totalUsd: number;
+  calls: number;
+  byWork: Record<string, { usd: number; share: number | null; calls: number }>;
+  notConversation: { usd: number; share: number | null };
 }
 
 /** Effective and configured model selection state for an agent (M2). */
@@ -318,6 +436,7 @@ export interface AgentModelsState {
   currentModel: string | null;
   primaryModel: string | null;
   secondaryModel?: string;
+  modelsByWork?: ModelsByWork;
   defaultModel: string | null;
 }
 
@@ -327,6 +446,7 @@ export interface SetAgentModelsInput {
   currentModel?: string | null;
   primaryModel?: string | null;
   secondaryModel?: string | null;
+  modelsByWork?: Partial<Record<ModelWorkKind, string | null>>;
 }
 
 /** What a skill declares it needs (SK2): a request, never a grant. */
@@ -342,8 +462,7 @@ export type SkillVisibility = 'public' | 'private';
 
 /**
  * One thing a skill does at a system (SK2, E11). `hold: true` is human-in-the-loop: a person approves the exact request
- * first (E9). `hold: false` is autonomous. A declared hold is shown here but enforced only once grants carry actions
- * (GAP-070).
+ * first (E9). `hold: false` is autonomous. The gatekeeper-egress enforces it action by action.
  */
 export interface SkillAction {
   id: string;
@@ -365,6 +484,8 @@ export interface SkillManifest {
   owner?: string;
   requires: SkillRequires;
   actions?: SkillAction[];
+  /** RT8: read-only tools that may run at the same time. */
+  parallelTools?: string[];
 }
 
 export type SkillStatus = 'pending' | 'approved' | 'rejected';
@@ -528,6 +649,27 @@ export interface SystemSummary {
   versions: SystemDefinition[];
 }
 
+/** Optional connector package from GET /api/v1/connectors. Listing does not enable it. */
+export interface ConnectorPackageView {
+  id: string;
+  name: string;
+  description: string;
+  status: string;
+  ingress: string | null;
+  skill: { id: string; present: boolean } | null;
+  systems: string[];
+  setup: string[];
+}
+
+/** POST /api/v1/connectors/:id/add. Adding never grants agent routes or stores credentials. */
+export interface ConnectorAddResult {
+  connector: string;
+  added: string[];
+  skipped: string[];
+  skill: { id: string; dir: string | null } | null;
+  grantsAgentRoutes: boolean;
+}
+
 export const IDENTITY_PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli', 'github', 'buzz'] as const;
 export type IdentityProvider = (typeof IDENTITY_PROVIDERS)[number];
 
@@ -647,6 +789,9 @@ export interface StoredModel {
   templateId?: string;
   dailyTokenCap?: number;
   displayLabel?: string;
+  /** M6: only for agents an admin approved. */
+  restricted?: boolean;
+  capabilities?: { known: boolean; capabilities: string[] };
   admittedAt: string;
   admittedBy?: string;
   updatedAt?: string;
@@ -682,6 +827,27 @@ export interface ModelsCatalogResponse {
   staged: StagedModel[];
   default: string;
   templates: Record<string, AiProviderTemplate>;
+}
+
+export interface ConnectedProvider {
+  id: string;
+  name: string;
+  kind: 'api-key' | 'subscription' | 'cloud';
+  vendorId?: string;
+  connection?: string;
+  modelCount: number;
+  models: string[];
+  suppliesDefault: boolean;
+}
+
+export interface ProviderPreview {
+  provider: ConnectedProvider;
+  models: StoredModel[];
+  offered: Array<StagedModel & { capabilities?: { known: boolean; capabilities: string[] } }>;
+  affectedAgents: Array<{ agentId: string; models: string[]; replacements?: string[]; helper?: boolean }>;
+  suppliesDefault: boolean;
+  replacements: StoredModel[];
+  default: string | null;
 }
 
 export interface ScanModelsResponse {
@@ -911,6 +1077,24 @@ export interface ConsoleReplyItem {
   unprompted?: boolean;
   unread?: boolean;
   conversationId?: string;
+  /** #1330: the agent that actually spoke, when a hand-off routed the turn. */
+  agentId?: string;
+  frontDoorAgentId?: string;
+}
+
+/** #1330: the signed-in person's active conversation hand-off, when the replies API reports one. */
+export interface ConsoleHandoff {
+  holder: string;
+  frontDoor: string;
+  handedAt?: string;
+  summary?: string;
+}
+
+export interface ConsoleRepliesResponse {
+  replies: ConsoleReplyItem[];
+  conversationId?: string;
+  cause?: ConsoleReplyCause;
+  handoff?: ConsoleHandoff | null;
 }
 
 /** E5-S3 / E5-S8: the last recorded probe of a model. Never holds a prompt, an output or a secret. */

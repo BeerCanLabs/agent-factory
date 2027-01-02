@@ -17,8 +17,8 @@ import {
   Plug,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { usePermissions } from '../auth/usePermissions.js';
-import { decideSummary } from '../auth/decide-model.js';
+import { decideSummary, type AgentNames } from '../auth/decide-model.js';
+import { showsFactoryInternals } from '../auth/privileges.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
 import {
@@ -45,6 +45,8 @@ interface HeaderProps {
   heads?: readonly FactoryHeadItem[];
   /** Overrides the environment badge from `/console-config.json`. Null hides it. */
   environmentLabel?: string | null;
+  /** GAP-438: agent id to name, so the role line names the person's agents ("Owner of Ada"). */
+  agentNames?: AgentNames;
 }
 
 /** Reads what this deployment installed (heads, environment badge) once per page load. */
@@ -63,6 +65,16 @@ function useConsoleConfig(): ConsoleConfig {
     };
   }, []);
   return config;
+}
+
+/** "an API key", "Google": how the chip says the person signed in. */
+function plainProvider(label: string): string {
+  const lower = label.toLowerCase();
+  if (lower === 'api key') return 'a sign-in key';
+  if (lower === 'static token') return 'a factory token';
+  if (lower === 'factory access token') return 'a factory access token';
+  if (lower === 'oidc token') return 'a sign-in token';
+  return label;
 }
 
 function headIcon(id: FactoryHeadId): React.ReactNode {
@@ -89,12 +101,15 @@ export const Header: React.FC<HeaderProps> = ({
   activeHead,
   heads: headsOverride,
   environmentLabel: labelOverride,
+  agentNames,
 }) => {
-  const { user, whoami } = useAuth();
-  const { realRole } = usePermissions();
+  const { user, whoami, hasRole } = useAuth();
+  // GAP-445 (d6): the activity-log check is for people who run the factory (it reads the whole log's checkpoints).
+  const checksActivityLog = showsFactoryInternals(whoami, hasRole('operator'));
+  const roleText = decideSummary(whoami, agentNames);
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
-  const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>('verified');
+  const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>(null);
   const currentHead = activeHead ?? resolveActiveHead(typeof window !== 'undefined' ? window.location.pathname : '/');
   const config = useConsoleConfig();
   const heads = headsOverride ?? installedHeads(config);
@@ -149,7 +164,7 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Your agents, their costs and their approvals</p>
         </div>
       </div>
 
@@ -182,35 +197,41 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Global Status Telemetry */}
       <div className="hidden md:flex items-center space-x-6 text-xs">
         {/* WORM Status */}
-        <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800">
+        {checksActivityLog && (
+        <div data-activity-log-check className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800">
           <Database className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-          <span className="text-slate-600 dark:text-slate-400 font-medium">Ledger WORM:</span>
+          <span className="text-slate-600 dark:text-slate-400 font-medium">Activity log</span>
           {wormStatus === 'verified' ? (
             <span className="flex items-center text-emerald-600 dark:text-emerald-400 font-semibold space-x-1">
               <CheckCircle className="w-3.5 h-3.5" />
-              <span>Cryptographically Sealed</span>
+              <span>checked, unchanged</span>
+            </span>
+          ) : wormStatus === 'unverified' ? (
+            <span data-ledger-badge="unverified" className="flex items-center text-amber-600 dark:text-amber-400 font-semibold space-x-1">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>check failed</span>
             </span>
           ) : (
-            <span className="flex items-center text-amber-600 dark:text-amber-400 font-semibold space-x-1">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Pending Verify</span>
-            </span>
+            // GAP-425: nothing is claimed about the ledger until a check has run.
+            <span data-ledger-badge="not-checked" className="text-slate-500 dark:text-slate-400 font-semibold">not checked for changes</span>
           )}
           <button
             onClick={handleVerifyWorm}
             disabled={verifyingWorm}
             className="ml-2 text-[10px] bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 transition"
           >
-            {verifyingWorm ? 'Verifying...' : 'Verify'}
+            {verifyingWorm ? 'Checking...' : 'Check for changes'}
           </button>
         </div>
+        )}
 
         {/* Update Notifications Bell */}
         {onOpenUpdates && (
           <button
             onClick={onOpenUpdates}
             className="relative p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 transition"
-            title="Cartridge Updates"
+            title="Agent updates"
+            aria-label="Agent updates"
           >
             <Bell className="w-4 h-4" />
             {updateCount !== undefined && updateCount > 0 && (
@@ -226,7 +247,8 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={onRefresh}
           disabled={isRefreshing}
           className="p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 transition"
-          title="Refresh All Fleet Data"
+          title="Refresh"
+          aria-label="Refresh"
         >
           <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-emerald-500' : ''}`} />
         </button>
@@ -235,7 +257,8 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           onClick={toggleTheme}
           className="p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 transition flex items-center justify-center"
-          title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`}
+          title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
         >
           {theme === 'dark' ? (
             <Sun className="w-4 h-4 text-amber-400 hover:text-amber-300" />
@@ -245,14 +268,13 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
       </div>
 
-      {/* Identity chip (whoami signedInWith) and role switcher */}
+      {/* Identity chip (whoami signedInWith) and the read-only role line */}
       <div className="flex items-center space-x-3">
-        {/* X1203: read-only line: what this person can decide, and where the role came from. No role drop-down. */}
-        {decideSummary(whoami) && (
+        {/* X1203, GAP-438: one read-only line: who this person is here and what they may do. No role drop-down. */}
+        {roleText && (
         <div data-testid="decide-summary" className="flex items-center bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-500 mr-1.5" />
-          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{decideSummary(whoami)}</span>
-          <span className="ml-2 text-slate-500 dark:text-slate-400" data-testid="real-role">Real role: <span className="font-semibold text-slate-800 dark:text-slate-200">{realRole ?? 'none'}</span></span>
+          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{roleText}</span>
         </div>
         )}
 
@@ -260,11 +282,11 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
           <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           <UserCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-          <span className="font-semibold text-slate-800 dark:text-slate-200 hidden sm:inline">{user.name || user.email}</span>
-          <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 hidden lg:inline">{user.actor ?? user.email}</span>
-          <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider hidden lg:inline">
-            ({user.provider})
-          </span>
+          <span className="font-semibold text-slate-800 dark:text-slate-200 hidden sm:inline" data-testid="signed-in-name">{user.name || user.email}</span>
+          {/* GAP-438 (#1378): how they signed in, in words; never the raw principal id or key type in capitals. */}
+          {user.provider && user.provider !== 'none' && (
+            <span className="text-[10px] text-slate-500 dark:text-slate-400 hidden lg:inline" data-testid="signed-in-with">signed in with {plainProvider(user.provider)}</span>
+          )}
         </div>
         {onOpenTour && (
           <button

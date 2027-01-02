@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Loader2, Plus, ShieldAlert, X } from 'lucide-react';
 import type { AgentRecord, AgentRolesInfo } from '../../api/types.js';
 import { factoryApi } from '../../api/client.js';
+import { failed, friendlyText } from '../../components/friendly-error.js';
+import { ErrorBanner } from '../../components/ErrorBanner.js';
 import { accessSentence, describeAccess, summarizeRoles, unassignedAgents, withRole, withoutAgent, type AgentRoleMap } from './access-model.js';
 
 type Loaded = { state: 'loading' } | { state: 'ready'; info: AgentRolesInfo } | { state: 'error'; message: string };
@@ -13,7 +15,7 @@ type Loaded = { state: 'loading' } | { state: 'ready'; info: AgentRolesInfo } | 
  */
 export const AgentAccessEditor: React.FC<{ value: AgentRoleMap; onChange: (next: AgentRoleMap) => void; disabled?: boolean }> = ({ value, onChange, disabled }) => {
   const [agents, setAgents] = useState<AgentRecord[] | null>(null);
-  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [agentsError, setAgentsError] = useState<unknown>(null);
   const [pending, setPending] = useState<string[]>([]);
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
   const [effective, setEffective] = useState<Record<string, ReturnType<typeof describeAccess> | 'loading' | 'error'>>({});
@@ -31,7 +33,7 @@ export const AgentAccessEditor: React.FC<{ value: AgentRoleMap; onChange: (next:
     factoryApi
       .listAgents()
       .then((a) => live && setAgents(a))
-      .catch((e: unknown) => live && setAgentsError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => live && setAgentsError(failed('load the agents', e)));
     return () => {
       live = false;
     };
@@ -47,7 +49,7 @@ export const AgentAccessEditor: React.FC<{ value: AgentRoleMap; onChange: (next:
       factoryApi
         .getAgentRoles(id)
         .then((info) => mounted.current && setLoaded((p) => ({ ...p, [id]: { state: 'ready', info } })))
-        .catch((e: unknown) => mounted.current && setLoaded((p) => ({ ...p, [id]: { state: 'error', message: e instanceof Error ? e.message : String(e) } })));
+        .catch((e: unknown) => mounted.current && setLoaded((p) => ({ ...p, [id]: { state: 'error', message: friendlyText(e) } })));
     }
   }, [shown, loaded]);
 
@@ -220,7 +222,7 @@ export const AgentAccessEditor: React.FC<{ value: AgentRoleMap; onChange: (next:
           ))}
         </select>
       </div>
-      {agentsError && <p className="text-[11px] text-rose-400">Could not load the agents: {agentsError}</p>}
+      {agentsError ? <ErrorBanner error={agentsError} /> : null}
       {summarizeRoles(value).length > 0 && <p className="text-[10px] text-slate-500">Saves as: {summarizeRoles(value).join('; ')}.</p>}
     </div>
   );

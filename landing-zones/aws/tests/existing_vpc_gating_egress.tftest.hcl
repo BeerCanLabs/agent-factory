@@ -105,7 +105,7 @@ run "mode_wiring_uses_existing_ids" {
   }
 
   assert {
-    condition     = aws_lb.factory.subnets == toset(["subnet-0e1", "subnet-0e2"]) && aws_security_group.alb.vpc_id == "vpc-0example"
+    condition     = aws_lb.factory[0].subnets == toset(["subnet-0e1", "subnet-0e2"]) && aws_security_group.alb.vpc_id == "vpc-0example"
     error_message = "ALB uses the existing edge subnets and VPC"
   }
   assert {

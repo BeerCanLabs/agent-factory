@@ -98,8 +98,8 @@ describe('E7 M3 the factory owns policy; the agent only declares (TSK-048)', { c
     const res = await call(port, '/api/v1/models', 'GET', VIEWER);
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.models, [
-      { name: 'claude-haiku-4-5', provider: 'bedrock', price: { inputPerMTok: 1, outputPerMTok: 5 } },
-      { name: 'claude-sonnet-4-5', provider: 'bedrock' },
+      { name: 'claude-haiku-4-5', provider: 'bedrock', price: { inputPerMTok: 1, outputPerMTok: 5 }, capabilities: { known: true, capabilities: ['text', 'vision', 'reasoning', 'tools'] } },
+      { name: 'claude-sonnet-4-5', provider: 'bedrock', capabilities: { known: true, capabilities: ['text', 'vision', 'reasoning', 'tools'] } },
     ]);
     assert.equal(res.body.default, null, 'M2 (GAP-181): the default is configuration; none is configured here, and code supplies none');
     assert.equal((await call(port, '/api/v1/models', 'GET')).status, 401);
@@ -116,14 +116,18 @@ describe('E7 M3 the factory owns policy; the agent only declares (TSK-048)', { c
   it('only an admin sets policy, and re-registering keeps it (E7)', async () => {
     const policy = { routes: ['models', 'discord'], models: ['claude-haiku-4-5'], budgetUsd: { perDay: 5, perMonth: 50 } };
     assert.equal((await call(port, '/api/v1/agents/ada/policy', 'PUT', VIEWER, policy)).status, 403);
-    assert.equal((await call(port, '/api/v1/agents/ada/policy', 'PUT', ADMIN, policy)).status, 200);
+    // E11: with the actions allowing a system approved.
+    const set = await call(port, '/api/v1/agents/ada/policy', 'PUT', ADMIN, policy);
+    assert.equal(set.status, 200);
+    const { actionGrants, ...rest } = set.body;
+    assert.deepEqual([rest, Object.keys(actionGrants)], [policy, ['discord']]);
 
     await call(port, '/api/v1/registry/agents', 'POST', ADMIN, {
       repo: 'https://github.com/beercanlabs/SM-ada',
       cartridge: { memory: { archetype: 'personal-assistant' }, id: 'ada', name: 'Ada', model: 'claude-sonnet-4-5', egress: { routes: ['models', 'discord', 'notion', 'github'] } },
     });
     const after = await call(port, '/api/v1/agents/ada/policy', 'GET', VIEWER);
-    assert.deepEqual(after.body, policy, 'a new declaration never changes what the company granted');
+    assert.deepEqual(after.body, set.body, 'a new declaration never changes what the company granted');
     assert.deepEqual((await call(port, '/api/v1/registry/agents/ada', 'GET', VIEWER)).body.egress.routes, ['models', 'discord', 'notion', 'github']);
   });
 });

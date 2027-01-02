@@ -36,6 +36,12 @@ export type CheckpointSink = {
   list(): Promise<CheckpointRef[]>;
   /** Optional: reads all chained row JSON lines in sequence order to hydrate an ephemeral local ledger file on boot. */
   readAllRows?(): Promise<string[]>;
+  /** Everything shipped so far in one object beside the checkpoints, for a start that has to read it all. */
+  writeMerged?(c: Checkpoint): Promise<void>;
+  /** The seq the newest merged object reaches; 0 without one. */
+  mergedTo?(): Promise<number>;
+  /** The same rows, where the ledger's disk outlives the instance: read only for a closed segment (LG3), never to fill in a live file. */
+  readCopy?(): Promise<string[]>;
 };
 
 /** `ckpt-<toSeq zero-padded>-<hash>.jsonl`: listing alone yields every anchor, no reads needed. */
@@ -46,6 +52,39 @@ function keyFor(c: Pick<Checkpoint, 'toSeq' | 'hash'>): string {
 function parseKey(name: string): CheckpointRef | undefined {
   const m = name.match(/ckpt-(\d{12})-([0-9a-f]{64})\.jsonl$/);
   return m ? { toSeq: Number(m[1]), hash: m[2] } : undefined;
+}
+
+const mergedKeyFor = (c: Pick<Checkpoint, 'toSeq' | 'hash'>) => keyFor(c).replace(/^ckpt-/, 'merged-');
+
+/** The merged object that reaches furthest. */
+function newestMerged(names: readonly string[]): { name: string; toSeq: number } | undefined {
+  let best: { name: string; toSeq: number } | undefined;
+  for (const name of names) {
+    const m = name.match(/merged-(\d{12})-[0-9a-f]{64}\.jsonl$/);
+    if (m && (!best || Number(m[1]) > best.toSeq)) best = { name, toSeq: Number(m[1]) };
+  }
+  return best;
+}
+
+/** A merged object's text, when it holds every row it says it does. */
+function wholeMerged(text: string): boolean {
+  try {
+    const head = JSON.parse(text.slice(0, text.indexOf('\n'))) as Checkpoint;
+    return extractRowsFromCheckpointBodies([text]).length === head.toSeq - head.fromSeq + 1;
+  } catch {
+    return false;
+  }
+}
+
+/** The rows of a segment: from its newest merged object and the checkpoints after it, or from every checkpoint. */
+async function rowsFromStore(refs: CheckpointRef[], names: readonly string[], read: (name: string) => Promise<string>): Promise<string[]> {
+  const merged = newestMerged(names);
+  if (merged) {
+    const text = await read(merged.name).catch(() => '');
+    if (wholeMerged(text)) return extractRowsFromCheckpointBodies([text, ...(await sideBySide(refs.filter((r) => r.toSeq > merged.toSeq), (r) => read(keyFor(r))))]);
+    console.error('[ledger] the merged checkpoint is not whole; reading every checkpoint');
+  }
+  return extractRowsFromCheckpointBodies(await sideBySide(refs, (r) => read(keyFor(r))));
 }
 
 function body(c: Checkpoint): string {
@@ -102,10 +141,16 @@ export class FileCheckpointSink implements CheckpointSink {
       .sort((a, b) => a.toSeq - b.toSeq);
   }
 
+  async writeMerged(c: Checkpoint): Promise<void> {
+    writeFileSync(join(this.dir, mergedKeyFor(c)), body(c), { flag: 'wx' });
+  }
+
+  async mergedTo(): Promise<number> {
+    return newestMerged(readdirSync(this.dir))?.toSeq ?? 0;
+  }
+
   async readAllRows(): Promise<string[]> {
-    const refs = await this.list();
-    const bodies = refs.map((r) => readFileSync(join(this.dir, keyFor(r)), 'utf8'));
-    return extractRowsFromCheckpointBodies(bodies);
+    return rowsFromStore(await this.list(), readdirSync(this.dir), async (name) => readFileSync(join(this.dir, name), 'utf8'));
   }
 }
 
@@ -163,6 +208,22 @@ export class S3CheckpointSink implements CheckpointSink {
     }
   }
 
+  async readCopy(): Promise<string[]> {
+    const refs = await this.list();
+    return extractRowsFromCheckpointBodies(await sideBySide(refs, async (r) => {
+      const key = `${this.prefix}${keyFor(r)}`;
+      if (this.reader) return this.reader.getText(this.bucket, key);
+      const dir = mkdtempSync(join(tmpdir(), 'ckpt-'));
+      try {
+        const file = join(dir, 'body.jsonl');
+        await this.cli(['s3api', 'get-object', '--bucket', this.bucket, '--key', key, file]);
+        return readFileSync(file, 'utf8');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }));
+  }
+
   async list(): Promise<CheckpointRef[]> {
     const refs: CheckpointRef[] = [];
     if (this.reader) {
@@ -195,6 +256,17 @@ export class S3CheckpointSink implements CheckpointSink {
   }
 }
 
+/** Run `read` over `items`, 16 at a time, keeping their order. */
+async function sideBySide<A, B>(items: readonly A[], read: (item: A) => Promise<B>): Promise<B[]> {
+  const out: B[] = [];
+  let next = 0;
+  const reader = async () => {
+    for (let i = next++; i < items.length; i = next++) out[i] = await read(items[i]);
+  };
+  await Promise.all(Array.from({ length: 16 }, reader));
+  return out;
+}
+
 export type GcsCli = (args: string[]) => Promise<string>;
 
 export type GcsCheckpointOptions = {
@@ -203,9 +275,11 @@ export type GcsCheckpointOptions = {
   apiEndpoint?: string;
 };
 
+export const gcsEndpoint = (given?: string) => (given ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
+
 let cachedGcsToken: { token: string; expiresAt: number } | undefined;
 
-async function defaultGcsAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
+export async function defaultGcsAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
   if (process.env.GOOGLE_OAUTH_ACCESS_TOKEN) return process.env.GOOGLE_OAUTH_ACCESS_TOKEN.trim();
   if (cachedGcsToken && Date.now() < cachedGcsToken.expiresAt - 60_000) return cachedGcsToken.token;
   try {
@@ -249,7 +323,7 @@ export class GcsCheckpointSink implements CheckpointSink {
     this.cli = cli;
     this.fetchFn = options?.fetch ?? fetch;
     this.tokenFn = options?.getAccessToken ?? (() => defaultGcsAccessToken(this.fetchFn));
-    this.endpoint = (options?.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
+    this.endpoint = gcsEndpoint(options?.apiEndpoint);
   }
 
   async write(c: Checkpoint): Promise<void> {
@@ -266,8 +340,20 @@ export class GcsCheckpointSink implements CheckpointSink {
       }
       return;
     }
+    await this.put(keyFor(c), content);
+  }
+
+  async writeMerged(c: Checkpoint): Promise<void> {
+    if (!this.cli) await this.put(mergedKeyFor(c), body(c));
+  }
+
+  async mergedTo(): Promise<number> {
+    return this.cli ? 0 : (newestMerged(await this.names('merged-'))?.toSeq ?? 0);
+  }
+
+  private async put(name: string, content: string): Promise<void> {
     const token = await this.tokenFn();
-    const objectName = `${this.prefix}${keyFor(c)}`;
+    const objectName = `${this.prefix}${name}`;
     // ifGenerationMatch=0 guarantees write-once semantics even before bucket retention lock
     const url = `${this.endpoint}/upload/storage/v1/b/${encodeURIComponent(this.bucket)}/o?uploadType=media&ifGenerationMatch=0&name=${encodeURIComponent(objectName)}`;
     const res = await this.fetchFn(url, {
@@ -300,10 +386,19 @@ export class GcsCheckpointSink implements CheckpointSink {
       return refs.sort((a, b) => a.toSeq - b.toSeq);
     }
 
+    for (const name of await this.names('ckpt-')) {
+      const r = parseKey(name);
+      if (r) refs.push(r);
+    }
+    return refs.sort((a, b) => a.toSeq - b.toSeq);
+  }
+
+  private async names(start: string): Promise<string[]> {
     const token = await this.tokenFn();
+    const names: string[] = [];
     let pageToken: string | undefined;
     do {
-      const params = new URLSearchParams({ prefix: `${this.prefix}ckpt-` });
+      const params = new URLSearchParams({ prefix: `${this.prefix}${start}` });
       if (pageToken) params.set('pageToken', pageToken);
       const res = await this.fetchFn(
         `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o?${params.toString()}`,
@@ -311,13 +406,10 @@ export class GcsCheckpointSink implements CheckpointSink {
       );
       if (!res.ok) throw new Error(`GCS checkpoint list failed (${res.status})`);
       const json = (await res.json()) as { items?: Array<{ name?: string }>; nextPageToken?: string };
-      for (const item of json.items ?? []) {
-        const r = parseKey(item.name ?? '');
-        if (r) refs.push(r);
-      }
+      for (const item of json.items ?? []) if (item.name) names.push(item.name.slice(this.prefix.length));
       pageToken = json.nextPageToken;
     } while (pageToken);
-    return refs.sort((a, b) => a.toSeq - b.toSeq);
+    return names;
   }
 
   async readAllRows(): Promise<string[]> {
@@ -332,24 +424,96 @@ export class GcsCheckpointSink implements CheckpointSink {
       return extractRowsFromCheckpointBodies(bodies);
     }
     const token = await this.tokenFn();
-    for (const r of refs) {
-      const objectName = `${this.prefix}${keyFor(r)}`;
+    return rowsFromStore(refs, await this.names('merged-'), async (name) => {
       const res = await this.fetchFn(
-        `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
+        `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(`${this.prefix}${name}`)}?alt=media`,
         { headers: { Authorization: `Bearer ${token}` } },
       );
       if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
-      bodies.push(await res.text());
-    }
-    return extractRowsFromCheckpointBodies(bodies);
+      return res.text();
+    });
   }
 }
 
-export function checkpointSinkFromEnv(env: NodeJS.ProcessEnv = process.env, s3Reader?: S3ObjectReader, cli?: AwsCli): CheckpointSink | undefined {
+function fileWormDir(uri: string): string {
+  return uri.slice('file://'.length);
+}
+
+function walkFiles(dir: string, prefix = ''): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const key = prefix ? `${prefix}/${name}` : name;
+    if (statSync(path).isDirectory()) out.push(...walkFiles(path, key));
+    else out.push(key);
+  }
+  return out;
+}
+
+/** Every object key under the ledger WORM URI, including later `segment-N/` prefixes. Read-only. */
+export async function listLedgerWormKeys(uri: string | undefined, s3Reader?: S3ObjectReader, cli?: AwsCli): Promise<string[]> {
+  if (!uri) return [];
+  if (uri.startsWith('file://')) return walkFiles(fileWormDir(uri));
+  if (uri.startsWith('s3://')) {
+    const m = uri.match(/^s3:\/\/([^/]+)\/?(.*)$/);
+    if (!m) throw new Error(`not an s3:// uri: ${uri}`);
+    const bucket = m[1];
+    const prefix = m[2] ? `${m[2].replace(/\/$/, '')}/` : '';
+    if (s3Reader) return s3Reader.listKeys(bucket, prefix);
+    const run =
+      cli ??
+      (async (args: string[]) => {
+        const region = process.env.AWS_REGION ? ['--region', process.env.AWS_REGION] : [];
+        return (await execFileAsync('aws', [...args, ...region, '--output', 'json'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).stdout;
+      });
+    const keys: string[] = [];
+    let token: string | undefined;
+    do {
+      const out = JSON.parse(
+        await run([
+          's3api',
+          'list-objects-v2',
+          '--bucket',
+          bucket,
+          '--prefix',
+          prefix,
+          ...(token ? ['--continuation-token', token] : []),
+        ]) || '{}',
+      ) as { Contents?: Array<{ Key: string }>; NextContinuationToken?: string };
+      for (const o of out.Contents ?? []) keys.push(o.Key);
+      token = out.NextContinuationToken;
+    } while (token);
+    return keys;
+  }
+  if (uri.startsWith('gcs://') || uri.startsWith('gs://')) {
+    const m = uri.match(/^(?:gcs|gs):\/\/([^/]+)\/?(.*)$/);
+    if (!m) return [];
+    const prefix = m[2] ? `${m[2].replace(/\/$/, '')}/` : '';
+    const token = await defaultGcsAccessToken();
+    const keys: string[] = [];
+    let pageToken: string | undefined;
+    do {
+      const params = new URLSearchParams({ prefix });
+      if (pageToken) params.set('pageToken', pageToken);
+      const res = await fetch(`${gcsEndpoint()}/storage/v1/b/${encodeURIComponent(m[1])}/o?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`GCS checkpoint list failed (${res.status})`);
+      const json = (await res.json()) as { items?: Array<{ name?: string }>; nextPageToken?: string };
+      for (const item of json.items ?? []) if (item.name) keys.push(item.name);
+      pageToken = json.nextPageToken;
+    } while (pageToken);
+    return keys;
+  }
+  throw new Error(`FACTORY_LEDGER_WORM_URI must be s3://, gcs://, gs:// or file://, got ${uri}`);
+}
+
+export function checkpointSinkFromEnv(env: NodeJS.ProcessEnv = process.env, s3Reader?: S3ObjectReader, cli?: AwsCli, gcs?: GcsCheckpointOptions): CheckpointSink | undefined {
   const uri = env.FACTORY_LEDGER_WORM_URI;
   if (!uri) return undefined;
   if (uri.startsWith('s3://')) return new S3CheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'), cli, s3Reader);
-  if (uri.startsWith('gcs://') || uri.startsWith('gs://')) return new GcsCheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'));
+  if (uri.startsWith('gcs://') || uri.startsWith('gs://')) return new GcsCheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'), undefined, gcs);
   if (uri.startsWith('file://')) return new FileCheckpointSink(uri.slice('file://'.length));
   throw new Error(`FACTORY_LEDGER_WORM_URI must be s3://, gcs://, gs:// or file://, got ${uri}`);
 }

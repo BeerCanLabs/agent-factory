@@ -52,6 +52,7 @@ describe('§6.17 CL2 the manager is house staff, not a platform service (SV1, L2
       'packages/console/src/api/client.ts': 1, // E5-S10: the console's one call to the admit route (the guide's step ids stay neutral)
       'packages/control-plane/src/readiness.ts': 1, // E6-S5: the import of the id from its admit module (the readiness rows use it under a neutral alias)
       'packages/control-plane/src/factory-manager-admit.ts': 3, // the only file with logic: doc comment (2), the id constant
+      'packages/control-plane/src/index.ts': 1, // GAP-413: startup awaits the Manager soul refresh from its admit module
     };
     const mentions = kernel.filter((f) => {
       const n = (read(f).match(/factory-manager/g) ?? []).length;
@@ -70,7 +71,7 @@ describe('§6.17 CL2 the manager is house staff, not a platform service (SV1, L2
 
 describe('§6.17 CL5 the CLI adds no interface', () => {
   // Skill adoption lives in skills.ts (SK3). The CLI's adopt and approve commands call those routes (#519).
-  const cp = ['app.ts', 'spend.ts', 'stream.ts', 'skills.ts', 'grants-routes.ts'].map((f) => read(`packages/control-plane/src/${f}`)).join('\n');
+  const cp = ['app.ts', 'spend.ts', 'stream.ts', 'skills.ts', 'grants-routes.ts', 'addon-setup.ts'].map((f) => read(`packages/control-plane/src/${f}`)).join('\n');
 
   it('CL5 every path the CLI names is built from segments the control plane has (a coarse check; tools.test.ts and the e2e test cover the real routes)', () => {
     const missing: string[] = [];

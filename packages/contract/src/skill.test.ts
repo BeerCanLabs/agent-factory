@@ -7,6 +7,7 @@ import {
   SKILL_DATA_CATEGORIES,
   SKILL_DATA_CLASSES,
   effectiveSkillDataClass,
+  parallelToolsOf,
   skillActionHoldDefaults,
   skillDesignIssues,
   validateSkillManifest,
@@ -169,6 +170,34 @@ describe('skill manifest: visibility, owner and actions (SK1, SK2)', () => {
   });
 });
 
+describe('RT8 SK2 tools that may run together', () => {
+  const read = { id: 'find', route: 'discord', method: 'GET', path: '/find', hold: false };
+  const requires = { routes: ['discord'] };
+  const refusals = (over: Record<string, unknown>) => skillDesignIssues(parse({ requires, ...over })).filter((i) => i.path === 'parallelTools').map((i) => i.message);
+
+  it('a skill whose every action is a read may name them; without the list nothing runs together', () => {
+    const skill = parse({ requires, actions: [read, { ...read, id: 'peek', method: 'HEAD' }], parallelTools: ['find_event'] });
+    assert.deepEqual(skillDesignIssues(skill), []);
+    assert.deepEqual(parallelToolsOf(skill), ['find_event']);
+    assert.deepEqual(parallelToolsOf(parse({ requires, actions: [read] })), []);
+    assert.deepEqual(parallelToolsOf(undefined), []);
+  });
+
+  it('refuses a skill that declares any write, or no actions, and never reports its list', () => {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      const over = { actions: [read, { ...read, id: 'change', method }], parallelTools: ['find_event'] };
+      assert.match(refusals(over)[0], new RegExp(`"change" is ${method}`));
+      assert.deepEqual(parallelToolsOf(parse({ requires, ...over })), []);
+    }
+    assert.match(refusals({ parallelTools: ['find_event'] })[0], /declares none/);
+  });
+
+  it('refuses a name twice and a name no tool can have', () => {
+    assert.match(refusals({ actions: [read], parallelTools: ['a', 'a'] })[0], /more than once/);
+    assert.equal(validateSkillManifest({ ...base, actions: [], parallelTools: ['no spaces'] }).ok, false);
+  });
+});
+
 describe('skill data classification for personal assistants (#770)', () => {
   it('AC1/AC2: validates dataClass and dataCategory and defaults omitted dataClass to protected on personal-assistant', () => {
     assert.deepEqual([...SKILL_DATA_CLASSES], ['protected', 'public']);
@@ -261,3 +290,14 @@ describe('skill data classification for personal assistants (#770)', () => {
   });
 });
 
+describe('§6.20 AS6 a skill that calls an add-on (GAP-540)', () => {
+  const act = { id: 'review', route: 'addon:fleet', method: 'POST', path: '/api/reviews/{id}', hold: false };
+  it('declares its actions on the add-on\'s route, under the add-on action rules', () => {
+    assert.deepEqual(skillDesignIssues(parse({ requires: { routes: ['addon:fleet'] }, actions: [act] })), []);
+    assert.ok(skillDesignIssues(parse({ requires: { routes: ['addon:fleet'] }, actions: [{ ...act, path: '/api/*' }] })).some((i) => /AS6/.test(i.message)));
+    const undeclared = validateSkillManifest({ ...base, requires: { routes: ['discord'] }, actions: [act] });
+    assert.ok(!undeclared.ok || skillDesignIssues(undeclared.manifest).length, 'the route must be required');
+    const reserved = validateSkillManifest({ ...base, requires: { routes: ['addon:api'] } });
+    assert.ok(!reserved.ok || skillDesignIssues(reserved.manifest).length, 'a reserved name is no add-on');
+  });
+});

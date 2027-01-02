@@ -44,6 +44,7 @@ const donna = {
     { id: 'gmail', routes: ['google-gmail'] },
     { id: 'print', routes: ['print'] },
   ],
+  egress: { actions: ['google-calendar', 'google-gmail', 'print'].map((route) => ({ id: 'read', route, method: 'GET', path: '/x', hold: false })) },
   roles: {
     Owner: { skills: { '*': { allow: ['*'] } } },
     Family: { skills: { 'google-calendar': { allow: ['*'] }, print: { allow: ['*'] }, gmail: { deny: ['*'] } } },
@@ -104,6 +105,7 @@ describe('the gatekeeper-egress enforces a person’s roles (E12 item 4, TSK-174
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
       schedules: new ScheduleStore(),

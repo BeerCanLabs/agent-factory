@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, SYSTEM_SERVICE_IDS } from './catalog.js';
+import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, SYSTEM_SERVICE_IDS, HOUSE_STAFF_IDS, isHouseStaffId, egressOf, skillRoutesOf } from './catalog.js';
 
 const agentsRoot = fileURLToPath(new URL('../../../agents', import.meta.url));
 
@@ -26,6 +26,9 @@ describe('loadCatalog', () => {
     // The factory's own services and the two retired built-in rows are not agents.
     for (const id of ['gatekeeper-ingress', 'keymaster', 'doctor', 'coach']) assert.equal(byId.has(id), false, `${id} is not an agent`);
     assert.deepEqual([...SYSTEM_SERVICE_IDS].sort(), ['gatekeeper-ingress', 'keymaster']);
+    assert.deepEqual([...HOUSE_STAFF_IDS].sort(), ['agent-builder', ['factory', 'manager'].join('-'), 'finley', 'personal-trainer', 'skill-builder']);
+    assert.equal(isHouseStaffId(['factory', 'manager'].join('-')), true);
+    assert.equal(isHouseStaffId('donna'), false);
     // No cartridge gets a model the factory did not choose: with none declared, the factory default applies.
     assert.equal(byId.get('llm-summarizer')?.model, undefined);
     assert.deepEqual(byId.get('llm-summarizer')?.approvedModels, []);
@@ -141,5 +144,23 @@ describe('loadCatalog', () => {
     } finally {
       rmSync(dir, { recursive: true });
     }
+  });
+});
+
+describe('egressOf add-ons (§6.20 AS6, GAP-540)', () => {
+  it('keeps a well formed declaration; one that is not declares nothing', () => {
+    const actions = [{ method: 'GET', path: '/api/products', hold: false }];
+    assert.deepEqual(egressOf({ egress: { addons: { fleet: { actions } } } }), { egress: { routes: [], hosts: [], addons: { fleet: { actions } } } });
+    assert.deepEqual(egressOf({ egress: { routes: ['github'], addons: { fleet: { actions: [{ method: 'GET', path: '/*' }] } } } }), { egress: { routes: ['github'], hosts: [] } });
+    assert.deepEqual(egressOf({ egress: { addons: {} } }), {});
+    assert.deepEqual(skillRoutesOf({ skills: [{ id: 'notes', routes: ['addon:fleet', 'https://x'] }] }).skillRoutes?.notes, ['addon:fleet']);
+  });
+});
+
+describe('E11 the actions a cartridge declares (TSK-722)', () => {
+  it('keeps the well-formed ones with their system, and leaves out one that is not', () => {
+    const ok = { id: 'list', route: 'crm', method: 'GET', path: '/contacts', hold: false };
+    assert.deepEqual(egressOf({ egress: { actions: [ok, { ...ok, hold: undefined }, 'x'] } }), { egress: { routes: ['crm'], hosts: [], actions: [ok] } });
+    assert.deepEqual(egressOf({ egress: { actions: 'all' } }), {});
   });
 });

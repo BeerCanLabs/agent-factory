@@ -21,6 +21,9 @@ const CLIENT_TO_ENDPOINT: Record<string, string> = {
 // Documented exceptions: not an interface endpoint, with the reason.
 const EXCEPTIONS: Record<string, string> = {
   'client-s3': 'reached through the S3 gateway endpoint (aws_vpc_endpoint.s3_services)',
+  // §6.20 (TSK-516): used only by the add-on host, so their endpoints exist only when add-on services are on.
+  'client-efs': 'aws_vpc_endpoint.addon_interface (elasticfilesystem) in landing-zones/aws/addons.tf',
+  'client-servicediscovery': 'aws_vpc_endpoint.addon_interface (servicediscovery) in landing-zones/aws/addons.tf',
 };
 
 const net = read('landing-zones/aws/network.tf');
@@ -40,6 +43,22 @@ describe('island placement endpoints cover every AWS SDK client (X1208)', () => 
       assert.ok(ep, `${c} has no endpoint mapping or documented exception: add an island endpoint or an exception`);
       assert.ok(islandList.includes(ep), `${c} needs the "${ep}" endpoint in island_interface_endpoint_services`);
     }
+  });
+  it('the add-on clients have their island endpoints in addons.tf', () => {
+    const addons = read('landing-zones/aws/addons.tf');
+    const ep = addons.slice(addons.indexOf('resource "aws_vpc_endpoint" "addon_interface"')).split(/\n}\n/)[0];
+    assert.match(ep, /existing_vpc_service_placement == "island" \? toset\(\["elasticfilesystem", "servicediscovery"\]\)/);
+    assert.match(ep, /private_dns_enabled = true/);
+  });
+  it('add-ons reach the factory API: the control plane admits the add-on group on 8088 (AS4, TSK-516)', () => {
+    const addons = read('landing-zones/aws/addons.tf');
+    const at = addons.indexOf('resource "aws_vpc_security_group_ingress_rule" "control_plane_from_addons"');
+    assert.ok(at >= 0, 'the add-on group has egress to the control plane on 8088, so the control plane needs the matching ingress');
+    const rule = addons.slice(at).split(/\n}\n/)[0];
+    assert.match(rule, /security_group_id\s*=\s*aws_security_group\.control_plane\.id/);
+    assert.match(rule, /from_port\s*=\s*8088/);
+    assert.match(rule, /to_port\s*=\s*8088/);
+    assert.match(rule, /referenced_security_group_id\s*=\s*aws_security_group\.addons\[0\]\.id/);
   });
   it('the island list carries iam, codebuild, events, sqs and ce', () => {
     for (const s of ['iam', 'codebuild', 'events', 'sqs', 'ce']) assert.ok(islandList.includes(s), s);

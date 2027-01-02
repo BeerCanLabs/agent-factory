@@ -13,7 +13,7 @@ export type AskOutcome =
   | { kind: 'not-set-up'; text: string }
   | { kind: 'no-reply'; text: string };
 
-export const NOT_SET_UP_LINE = 'I am not set up yet, so I cannot answer. Admit me first, and then ask again.';
+export const NOT_SET_UP_LINE = 'I am not set up yet, so I cannot answer. Turn me on first, and then ask again.';
 export const NO_REPLY_LINE = 'I did not manage to answer that one. Try asking again in a moment.';
 
 const NOT_ADMITTED_ERROR = /\b404\b|not found|not admitted|no_agent|not_admitted/i;

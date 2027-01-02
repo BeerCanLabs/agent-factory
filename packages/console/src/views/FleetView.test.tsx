@@ -2,8 +2,14 @@
 // The console has no component test runner, so this renders the view to static markup and checks the control it draws.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentRecord, AgentState } from '../api/types.js';
+import type { Whoami } from '../auth/access-gate.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { FLEET_STATE_FILTERS, FleetView, fleetQuarantineAction } from './FleetView.js';
 
 const agent = (state: AgentState, id = 'ada'): AgentRecord => ({
@@ -14,8 +20,26 @@ const agent = (state: AgentState, id = 'ada'): AgentRecord => ({
   model: 'test-model',
 });
 
+/** GAP-456: an admin who may pause and resume every agent. A control the person may not use is not drawn at all. */
+const alex: Whoami = { actor: 'user:alex', principal: 'user:alex', roles: ['admin'], privileges: { fleet: ['agents.wake', 'agents.pause', 'agents.resume', 'agents.reset', 'runs.cancel', 'registry.deploy'] } };
+const asAdmin = (node: React.ReactNode) => (
+  <AuthContext.Provider
+    value={{
+      user: { email: '', name: 'alex', actor: alex.actor, roles: ['admin'] as never, provider: 'API key' },
+      activeRole: 'admin',
+      setActiveRole: () => {},
+      isLoading: false,
+      hasRole: () => true,
+      whoami: alex,
+      actAs: null,
+      setActAs: () => {},
+    }}
+  >
+    {node}
+  </AuthContext.Provider>
+);
 const view = (agents: AgentRecord[]) =>
-  renderToStaticMarkup(<FleetView agents={agents} onSelectAgent={() => {}} onRefresh={() => {}} />);
+  renderToStaticMarkup(asAdmin(<FleetView agents={agents} onSelectAgent={() => {}} onRefresh={() => {}} />));
 
 describe('#492 fleet quarantine control', () => {
   it('offers Resume for PAUSED and ISOLATED, and Pause for every other state', () => {
@@ -43,24 +67,40 @@ describe('#492 fleet quarantine control', () => {
     const html = view([agent('ISOLATED')]);
     assert.match(html, /title="Resume Agent"/);
     assert.match(html, />\s*Resume\s*</);
-    assert.doesNotMatch(html, /Quarantine \/ Pause Agent/);
+    assert.doesNotMatch(html, /title="Pause Ada"/);
   });
 
   it('a PAUSED row still shows Resume', () => {
     const html = view([agent('PAUSED')]);
     assert.match(html, /title="Resume Agent"/);
-    assert.doesNotMatch(html, /Quarantine \/ Pause Agent/);
+    assert.doesNotMatch(html, /title="Pause Ada"/);
   });
 
   it('a RUNNING row still shows Pause', () => {
     const html = view([agent('RUNNING')]);
-    assert.match(html, /title="Quarantine \/ Pause Agent"/);
+    assert.match(html, /title="Pause Ada"/);
     assert.doesNotMatch(html, /title="Resume Agent"/);
+  });
+
+  it('GAP-456: Pause shows only for a deployed agent', () => {
+    for (const state of ['DRAFT', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'RETIRED_PENDING_PURGE'] as AgentState[]) {
+      assert.doesNotMatch(view([agent(state)]), /title="Pause Ada"/, state);
+    }
+    for (const state of ['SLEEPING', 'WORKING', 'RUNNING', 'ERROR', 'BLOCKED_FOR_HUMAN'] as AgentState[]) {
+      assert.match(view([agent(state)]), /title="Pause Ada"/, state);
+    }
+  });
+
+  it('GAP-456: a person with no right on the agent sees no Pause, Resume or Start now at all, not a greyed one', () => {
+    const none = renderToStaticMarkup(<FleetView agents={[agent('SLEEPING'), agent('PAUSED', 'bob')]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.doesNotMatch(none, /Pause Ada|Resume Agent|Start now/);
+    assert.doesNotMatch(none, /disabled=""/);
   });
 
   it('the state filter lists ISOLATED beside the states it already offered', () => {
     const html = view([]);
-    for (const chip of FLEET_STATE_FILTERS) {
+    assert.equal(FLEET_STATE_FILTERS.length, 5);
+    for (const chip of ['All', 'Working', 'Ready, idle', 'Paused', 'Paused for safety']) {
       assert.match(html, new RegExp(`>\\s*${chip}\\s*<`), chip);
     }
   });
@@ -99,7 +139,7 @@ describe('test fixtures in the fleet', () => {
     const html = renderToStaticMarkup(<FleetView agents={[real, fixture]} onSelectAgent={() => {}} onRefresh={() => {}} />);
     assert.ok(html.includes('Ada'));
     assert.ok(!html.includes('Echo Agent'));
-    assert.ok(html.includes('Show test fixtures (1)'));
+    assert.ok(html.includes('Show built-in test agents (1)'));
   });
   it('lists fixtures once asked', () => {
     const html = renderToStaticMarkup(<FleetView agents={[real, fixture]} showFixtures onSelectAgent={() => {}} onRefresh={() => {}} />);
@@ -123,23 +163,32 @@ describe('out of budget on the Fleet view', () => {
   it('an exhausted agent shows the Out of budget badge, which outranks its stored ERROR', () => {
     const html = view([flow]);
     assert.match(html, /data-budget-badge="flow"/);
-    assert.match(html, /OUT OF BUDGET/);
+    assert.match(html, />Out of budget</);
     assert.doesNotMatch(html, />ERROR</);
   });
   it('the spend column shows month-to-date spend against a monthly cap', () => {
     const html = view([flow]);
     assert.match(html, /\$30\.41/);
-    assert.match(html, /month to date/);
+    assert.match(html, /\$30\.41 spent this month/);
   });
   it('an agent in good standing keeps its state badge', () => {
     const html = view([{ ...agent('ERROR', 'geordi'), budget: { standing: 'ok', window: null, spentUsd: 1, limitUsd: 30 } }]);
     assert.doesNotMatch(html, /data-budget-badge/);
-    assert.match(html, />ERROR</);
+    assert.match(html, />\s*Needs attention\s*</);
   });
 });
 
 describe('E1-S2 no submind wording in Fleet', () => {
   it('renders no text or attribute containing submind in any case', () => {
     assert.doesNotMatch(view([agent('SLEEPING')]), /submind/i);
+  });
+});
+
+describe('#1329 fleet wake prompt', () => {
+  it('does not pre-fill Process incoming operational turn', () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'FleetView.tsx'), 'utf8');
+    assert.doesNotMatch(src, /Process incoming operational turn/);
+    assert.match(src, /useState\(''\)/);
+    assert.match(src, /Optional: a message for it to start with/);
   });
 });

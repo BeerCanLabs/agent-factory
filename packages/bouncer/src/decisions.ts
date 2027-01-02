@@ -15,6 +15,9 @@ export type SkillActionHoldRule = {
   hold: boolean;
 };
 
+/** An action an adopted skill declares (E11). Whether it is held is not always known where it is judged. */
+export type DeclaredAction = Omit<SkillActionHoldRule, 'hold'> & { hold?: boolean };
+
 export type HoldCheck = {
   hold?: HoldRule;
   skillActions?: readonly SkillActionHoldRule[];
@@ -25,6 +28,8 @@ export type HoldCheck = {
   suffixCandidates?: readonly string[][];
   /** True when the request path contained malformed percent-encoding (fails closed when the route has held skill actions). */
   malformedPath?: boolean;
+  /** The request names a Rest.li method: held wherever the route or a skill on it holds anything. */
+  restliMethod?: boolean;
 };
 export type HoldDecision = { held: boolean };
 
@@ -221,7 +226,15 @@ function matchSegment(patternSeg: string, reqSeg: string): boolean {
   return stripped !== reqSeg && stripped.length > 0 ? matchAgainst(stripped) : false;
 }
 
+/** Segment by segment; a `**` segment stands for any number of them, none included. */
 function matchSegments(pSegs: readonly string[], rSegs: readonly string[]): boolean {
+  const any = pSegs.indexOf('**');
+  if (any >= 0) {
+    if (!matchSegments(pSegs.slice(0, any), rSegs.slice(0, any))) return false;
+    const rest = pSegs.slice(any + 1);
+    for (let i = any; i <= rSegs.length; i++) if (matchSegments(rest, rSegs.slice(i))) return true;
+    return false;
+  }
   if (pSegs.length !== rSegs.length) return false;
   for (let i = 0; i < pSegs.length; i++) {
     if (!matchSegment(pSegs[i]!, rSegs[i]!)) return false;
@@ -232,6 +245,92 @@ function matchSegments(pSegs: readonly string[], rSegs: readonly string[]): bool
 function matchPatternAgainstCandidates(pattern: string, candidates: readonly string[][]): boolean {
   const pSegs = splitPatternSegments(pattern);
   return candidates.some((rSegs) => matchSegments(pSegs, rSegs));
+}
+
+/** E9: the same match in any letter case. Many systems read `/SENDMAIL` as `/sendMail`; holding too much is safe, too little is not. */
+function matchPatternInAnyCase(pattern: string, candidates: readonly string[][]): boolean {
+  return matchPatternAgainstCandidates(pattern.toLowerCase(), candidates.map((c) => c.map((s) => s.toLowerCase())));
+}
+
+/** Headers that ask an upstream to treat a request as another method. */
+const METHOD_OVERRIDE_HEADERS = ['x-http-method-override', 'x-http-method', 'x-method-override'];
+/** The same request made in a query string or a form field. */
+const METHOD_OVERRIDE_FIELDS = new Set(['_method', '$httpmethod', '$method', ...METHOD_OVERRIDE_HEADERS]);
+
+/**
+ * E9: how a request asks to be treated as another method than the one it was sent with, or undefined. Such a request is
+ * refused: holds and read-only rules judge the method they see. `x-restli-method` is not one of these: Rest.li requires
+ * it on ordinary calls (see `namesRestliMethod`).
+ */
+export function methodOverrideOf(r: { path: string; headers: Record<string, unknown>; raw?: Buffer }): string | undefined {
+  for (const h of METHOD_OVERRIDE_HEADERS) if (r.headers[h] !== undefined) return h;
+  const inFields = (text: string) => {
+    for (const pair of text.split(/[&;]/)) {
+      let key = pair.split('=', 1)[0]!.replace(/\+/g, ' ');
+      try {
+        key = decodeURIComponent(key);
+      } catch {}
+      if (METHOD_OVERRIDE_FIELDS.has(key.trim().toLowerCase())) return key.trim();
+    }
+    return undefined;
+  };
+  const q = r.path.indexOf('?');
+  const query = q < 0 ? undefined : inFields(r.path.slice(q + 1).split('#', 1)[0]!);
+  if (query) return query;
+  const type = String(r.headers['content-type'] ?? '').toLowerCase();
+  if (!r.raw?.length) return undefined;
+  if (type.includes('application/x-www-form-urlencoded')) return inFields(r.raw.toString('utf8'));
+  if (type.includes('multipart/form-data') && /name="?_method"?/i.test(r.raw.toString('latin1'))) return '_method';
+  return undefined;
+}
+
+/** E9: whether a request names a Rest.li method, which may differ from its HTTP method. Held wherever anything is held. */
+export function namesRestliMethod(headers: Record<string, unknown>): boolean {
+  return headers['x-restli-method'] !== undefined;
+}
+
+/**
+ * E11 for a run with no action grants (the factory's own agents): whether a request is one its route's skills declared.
+ * True on a route no skill declares actions for, and for GET and HEAD.
+ */
+export function isDeclaredAction(req: { actions?: readonly DeclaredAction[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
+  const method = req.method.toUpperCase();
+  const declared = (req.actions ?? []).filter((a) => a.route === req.route);
+  if (!declared.length || method === 'GET' || method === 'HEAD') return true;
+  return isGrantedAction(req);
+}
+
+/**
+ * E11: whether a request is one of `actions` on its route, reads included. A route with none has nothing it allows. A
+ * held action counts: it still waits for its approval. The path must match as written, whichever way it is normalised;
+ * one that cannot be read matches nothing.
+ */
+export function isGrantedAction(req: { actions?: readonly DeclaredAction[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
+  const candidates = req.suffixCandidates ?? [];
+  if (req.malformedPath || !candidates.length) return false;
+  const same = (req.actions ?? []).filter((a) => a.route === req.route && a.method.toUpperCase() === req.method.toUpperCase());
+  return same.some((a) => a.hold && matchPatternInAnyCase(a.path, candidates)) || candidates.every((c) => same.some((a) => matchPatternAgainstCandidates(a.path, [c])));
+}
+
+/** Words many APIs use for kinds of things. None of them names a person or one thing, so a path's shape may keep them. */
+const API_WORDS = new Set(
+  ('api rest graphql v1 v2 v3 v4 v5 v1.0 v2.0 beta me self user users account accounts org orgs organizations team teams group groups member members ' +
+    'message messages mail mailFolders inbox drafts send reply replyAll forward thread threads attachments labels channel channels chat chats conversations reactions ' +
+    'event events calendar calendars calendarView file files folder folders drive drives documents pages databases blocks query search batch ' +
+    'repo repos repository repositories issue issues comment comments pull pulls merge reviews commit commits branches contents git refs actions runs workflows releases tags ' +
+    'project projects board boards card cards task tasks item items list lists record records contact contacts company companies deals tickets orders invoices customers products ' +
+    'payments reports status health settings permissions roles webhooks').split(' '),
+);
+
+/**
+ * The shape of a path for the record: only words the route's own declared actions use are kept, or common API words when
+ * none is declared there. Anything else could name a person or a thing, and becomes `{}`.
+ */
+export function pathShape(path: string, actions: readonly DeclaredAction[], route: string): string {
+  const here = actions.filter((a) => a.route === route);
+  const words = here.length ? new Set(here.flatMap((a) => a.path.split('/')).filter((s) => s && !/[{}*]/.test(s))) : API_WORDS;
+  const segs = (path.split(/[?#]/, 1)[0] ?? '').split('/').filter(Boolean).slice(0, 12);
+  return `/${segs.map((s) => (words.has(s) ? s : '{}')).join('/')}`;
 }
 
 /** Matches an HTTP request path against a skill action path pattern (exact segments and `{param}` templates). */
@@ -256,7 +355,7 @@ export function findHeldSkillAction(req: HoldCheck): SkillActionHoldRule | undef
     return heldForRoute.find((a) => a.method.toUpperCase() === method) ?? heldForRoute[0];
   }
   return heldForRoute.find(
-    (a) => a.method.toUpperCase() === method && matchPatternAgainstCandidates(a.path, parsed.candidates),
+    (a) => a.method.toUpperCase() === method && matchPatternInAnyCase(a.path, parsed.candidates),
   );
 }
 
@@ -269,6 +368,7 @@ export function checkHold(req: HoldCheck): HoldDecision {
   const method = req.method.toUpperCase();
   if (req.hold?.methods.some((h) => h.toUpperCase() === method)) return { held: true };
   if (findHeldSkillAction(req)) return { held: true };
+  if (req.restliMethod && (req.hold?.methods.length || req.skillActions?.some((a) => a.hold && a.route === req.route))) return { held: true };
   return { held: false };
 }
 
@@ -278,4 +378,20 @@ export type ToolApprovalDecision = { approvalRequired: boolean };
 /** E4: does this tool call need a person's approval? It does when the policy lists the tool under `requireApproval`. */
 export function checkToolApproval(req: ToolApprovalCheck): ToolApprovalDecision {
   return { approvalRequired: req.requireApproval?.includes(req.tool) ?? false };
+}
+
+/** S1: the gated secret among the names a route's credential may be read under, or undefined. Spelling (`-`, case) does not hide one. */
+export function gatedSecretOf(names: readonly string[], gated: readonly string[] | undefined): string | undefined {
+  const plain = (s: string) => s.toUpperCase().replace(/-/g, '_');
+  const wanted = new Set(names.filter(Boolean).map(plain));
+  return gated?.find((g) => wanted.has(plain(g)));
+}
+
+/** Request headers that say how a request is carried, not what it does. A request sent with a gated secret goes without them. */
+const CARRIAGE_HEADERS = new Set(['user-agent', 'accept-language', 'traceparent', 'tracestate', 'baggage', 'x-request-id', 'sec-fetch-mode', 'cache-control', 'pragma']);
+
+/** S1: the headers an approver is shown, and the only ones of the agent's that are sent, with a gated secret. `never` are not forwarded at all. */
+export function shownHeaders(headers: Record<string, string | string[] | undefined>, never: (name: string) => boolean): Record<string, string> {
+  const shown = Object.entries(headers).filter(([k, v]) => v !== undefined && !never(k) && !CARRIAGE_HEADERS.has(k));
+  return Object.fromEntries(shown.map(([k, v]): [string, string] => [k, Array.isArray(v) ? v.join(', ') : String(v)]).sort(([a], [b]) => (a < b ? -1 : 1)));
 }

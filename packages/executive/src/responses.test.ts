@@ -230,6 +230,15 @@ describe('subscription adapter', () => {
     await assert.rejects(adapter(f).complete(openaiEntry, chat()), (e: Error) => !e.message.includes(OPENAI_TOKEN) && e.message.includes('***'));
   });
 
+  it('GAP-576 tells a response that completed from one that never said so, and a filter\'s refusal from another failure', async () => {
+    const stop = async (events: unknown[]) => (await adapter(fake(() => sse(events)).fetch).complete(xaiEntry, chat())).stopReason;
+    assert.equal(await stop([{ type: 'response.completed', response: { output: [] } }]), undefined);
+    assert.equal(await stop([{ type: 'response.completed' }]), 'missing');
+    assert.equal(await stop([]), 'missing');
+    const failed = (code: string) => adapter(fake(() => sse([{ type: 'response.failed', response: { error: { code, message: 'x' } } }])).fetch).complete(xaiEntry, chat()).then(() => undefined, (e: ModelUpstreamError) => e.detail.blocked);
+    assert.deepEqual([await failed('content_filter'), await failed('server_error')], [true, undefined]);
+  });
+
   it('reports each token it fetched, for the redaction set', async () => {
     const got: string[] = [];
     const { fetch: f } = fake(() => sse([{ type: 'response.completed', response: { output: [] } }]));
@@ -459,5 +468,13 @@ describe('discovery (M5(4a))', () => {
       }, 'c-xai'),
       SubscriptionNeedsReconsentError,
     );
+  });
+});
+
+describe('M2 an xAI subscription refusal', () => {
+  it('is marked as blocked from its 403 text', async () => {
+    const error = 'Content violates usage guidelines. Failed check: SAFETY_CHECK_TYPE_BIO';
+    const { fetch: f } = fake(() => new Response(JSON.stringify({ code: 'x', error }), { status: 403 }));
+    await assert.rejects(adapter(f).complete(xaiEntry, chat()), (e: ModelUpstreamError) => e.detail.blocked === true);
   });
 });

@@ -7,6 +7,7 @@
  * The factory-wide cap, when one is set, alerts and an admin decides; it never stops house staff.
  */
 import type { Privilege } from '@beercanlabs/factory-bouncer';
+import { HOUSE_STAFF_IDS, isHouseStaffId } from '@beercanlabs/factory-registrar';
 
 // Spelled in parts so the conformance count of the manager's id stays pinned to the admit module (CL2).
 const MANAGER_ID = ['factory', 'manager'].join('-');
@@ -28,10 +29,22 @@ export const HOUSE_STAFF_PRIVILEGES: Readonly<Record<string, readonly Privilege[
   'skill-builder': SET(['agents.read', 'skills.read', 'skills.register', 'skills.version.add', 'skills.checks.run', 'content.submit', 'models.read', 'mcp.use']),
   // Coaches its owner; reads and writes its own memory.
   'personal-trainer': SET(['agents.read', 'agents.memory.append', 'agents.memory.read', 'models.read', 'mcp.use']),
+  // Chuck Finley: read the cloud bill through the Accountant, read agent spend and budgets, and see model rates.
+  // After house staff is set up he guides budgets, budget approvers, and roles through factory.setup, acting with the
+  // person's privileges. No budget-change privilege of his own: spend.budget.set, policy.budget.set, registry.budget.set
+  // and budget.allocate stay off.
+  finley: SET(['agents.read', 'spend.read', 'policy.budget.read', 'models.read', 'mcp.use']),
 });
 
 export function isHouseStaff(agentId: string | undefined): boolean {
-  return agentId !== undefined && Object.prototype.hasOwnProperty.call(HOUSE_STAFF_PRIVILEGES, agentId.toLowerCase());
+  return isHouseStaffId(agentId) && Object.prototype.hasOwnProperty.call(HOUSE_STAFF_PRIVILEGES, agentId!.toLowerCase());
+}
+
+/** Privilege-map keys and the Registrar's house-staff ids must name the same agents, or a wake exemption can drift. */
+export function houseStaffIdsMatchPrivileges(): boolean {
+  const privilegeIds = Object.keys(HOUSE_STAFF_PRIVILEGES).sort();
+  const registrarIds = [...HOUSE_STAFF_IDS].sort();
+  return privilegeIds.length === registrarIds.length && privilegeIds.every((id, i) => id === registrarIds[i]);
 }
 
 export function houseStaffPrivileges(agentId: string): readonly Privilege[] {
@@ -56,15 +69,21 @@ const DM_OPS = ['run_post_dm', 'run_post_console_dm', 'run_get_dm_surfaces', 'ru
 
 /**
  * The run-scoped (run-token) operations a house-staff run may call, by operationId. A run reads and answers its own run
- * and does its own job; waking, starting helpers, changing models, requesting roles, fleet state, holds and secret
- * checkout are outside every house-staff job. Anything not listed is refused with the same 403 and ledger row.
+ * and does its own job; waking, starting helpers, requesting roles, fleet state, holds and secret checkout are outside
+ * every house-staff job. First-run setup (`run_setup_action`) is the Manager's job for the opening path, and Chuck's job
+ * for budgets, budget approvers, and roles after house staff is set up. Anything not listed is refused with
+ * the same 403 and ledger row.
  */
 export const HOUSE_STAFF_RUN_OPERATIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   // E7-S9 (#1220): the Manager hands a conversation to a builder; a builder hands it back.
-  [MANAGER_ID]: Object.freeze([...OWN_RUN_OPS, ...DM_OPS, 'run_handoff_conversation']),
+  // E7-S10 / GAP-400: the Manager reads first-run steps and performs delegated factory.setup actions.
+  // GAP-409: after house staff is set up the Manager may also hand the conversation to Chuck.
+  [MANAGER_ID]: Object.freeze([...OWN_RUN_OPS, ...DM_OPS, 'run_handoff_conversation', 'run_setup_action']),
   'agent-builder': Object.freeze([...OWN_RUN_OPS, 'run_agent_builder', 'run_handback_conversation']),
   'skill-builder': Object.freeze([...OWN_RUN_OPS, 'run_skill_builder', 'run_handback_conversation']),
   'personal-trainer': Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
+  // GAP-409 / GAP-416: Chuck reads and guides budgets, budget approvers, and roles with the same setup-action route, then hands back.
+  finley: Object.freeze([...OWN_RUN_OPS, 'run_setup_action', 'run_handback_conversation']),
 });
 
 export function houseStaffMayCallRunOperation(agentId: string, operationId: string): boolean {

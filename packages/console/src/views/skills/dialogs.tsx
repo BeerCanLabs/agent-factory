@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Archive, Loader2, PauseCircle, RotateCcw, ShieldCheck, ShieldOff, UserMinus, XCircle } from 'lucide-react';
-import type { SkillAdopter, SkillSummary, SkillVersion } from '../../api/types.js';
+import type { SkillAction, SkillAdopter, SkillSummary, SkillVersion } from '../../api/types.js';
 import { ApiError, factoryApi } from '../../api/client.js';
 import { Dialog } from '../../components/Dialog.js';
+import { failed, friendlyText } from '../../components/friendly-error.js';
+import { ErrorBanner } from '../../components/ErrorBanner.js';
+import { ActionsTable } from './ActionsTable.js';
+import { ParallelTools } from './ParallelTools.js';
 import { Requirements } from './Requirements.js';
-import { errorText, key, retireConfirmed, retireEffect, retireImpact, shortSha, sourceLinks } from './skills-model.js';
+import { key, retireConfirmed, retireEffect, retireImpact, shortSha, sourceLinks } from './skills-model.js';
 import { adoptionApplyText, applyOf } from './agent-skills-model.js';
 import { btnDanger, btnPrimary, btnQuiet, input, label } from './ui.js';
 import { displayPrincipal } from '../../api/principal.js';
@@ -23,7 +27,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
   const [agents, setAgents] = useState<string[]>([]);
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const name = `${v.id}@${v.version}`;
 
   const submit = async (force = false) => {
@@ -54,7 +58,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
       } else if (body?.error === 'checks_pending') {
         setError("The factory's checks have not passed yet; approval waits for them.");
       } else {
-        setError(body?.message ? `${errorText(err)}: ${body.message}` : errorText(err));
+        setError(failed(`${revoke ? 'revoke' : kind} ${name}`, err));
       }
     } finally {
       setBusy(false);
@@ -69,9 +73,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
       </div>
     </div>
   );
-  const errorBox = error && (
-    <p className="text-[11px] text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded px-2 py-1.5">{error}</p>
-  );
+  const errorBox = error ? <ErrorBanner error={error} /> : null;
   const cancel = (
     <button className={btnQuiet} onClick={onClose} disabled={busy}>
       Cancel
@@ -117,6 +119,8 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
                 : 'Approving makes this version available. It adopts nothing: each agent’s adoption is approved separately, and always within that agent’s policy.'}
             </p>
             <Requirements requires={v.manifest?.requires} />
+            <ActionsTable actions={v.manifest?.actions} loading={!v.manifest} />
+            <ParallelTools names={v.manifest?.parallelTools} />
             <label className="block space-y-1">
               <span className={label}>Reason (optional)</span>
               <textarea className={`${input} h-20`} value={reason} maxLength={2000} onChange={(e) => setReason(e.target.value)} placeholder="e.g. reviewed at the pinned commit" />
@@ -247,14 +251,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
 };
 
 
-const errorBoxOf = (error: string | null) =>
-  error && <p className="text-[11px] text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded px-2 py-1.5">{error}</p>;
-
-/** What the control plane said, in words: its message when it sent one. */
-const apiText = (err: unknown): string => {
-  const body = err instanceof ApiError ? err.body : null;
-  return body?.message ? `${errorText(err)}: ${body.message}` : errorText(err);
-};
+const errorBoxOf = (error: unknown) => (error ? <ErrorBanner error={error} /> : null);
 
 /**
  * SK6: retire every version of a skill. If no agent runs it, one click and a reason. If agents run it, the factory
@@ -266,7 +263,7 @@ export const RetireDialog: React.FC<{ skill: SkillSummary; adopters: SkillAdopte
   const [reason, setReason] = useState('');
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   // The list the screen holds can be a minute old, and this dialog says which agents will be paused: ask again now.
   const [checking, setChecking] = useState(true);
   const [stale, setStale] = useState(false);
@@ -308,7 +305,7 @@ export const RetireDialog: React.FC<{ skill: SkillSummary; adopters: SkillAdopte
       } else if (body?.error === 'already_retired') {
         setError('This skill is already retired.');
       } else {
-        setError(apiText(err));
+        setError(failed(`retire ${skill.id}`, err));
       }
     } finally {
       setBusy(false);
@@ -391,19 +388,32 @@ export const RedeployChoice: React.FC<{ checked: boolean; onChange: (value: bool
 /**
  * SK3, SK5, SK6: decide a request, remove an adoption, or move an agent to the newer approved version. Every one is a
  * change to the agent's configuration that the factory then builds and deploys; an approval adds the skill to the
- * configuration but never grants access (the agent's policy still names the routes, SK2).
+ * configuration and approves the actions the skill lists (E11), but only at systems the agent's policy already allows (SK2).
  */
 export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => void; onDone: (message: string) => void }> = ({ action, onClose, onDone }) => {
   const { kind, skill, adopter } = action;
   const [reason, setReason] = useState('');
   const [redeploy, setRedeploy] = useState(adopter.redeploy !== false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const target = kind === 'upgrade' ? skill.latestApproved : adopter.version;
   const what = `${skill.id}@${target ?? adopter.version}`;
   const agent = adopter.agentId;
   const ownerPrivate = skill.visibility === 'private' && skill.owner === agent;
   const text = reason.trim() || undefined;
+  // E11: what this approval lets the agent do, shown before it is given.
+  const [actions, setActions] = useState<SkillAction[] | null>(null);
+  useEffect(() => {
+    if ((kind !== 'approve' && kind !== 'upgrade') || !target) return;
+    let cancelled = false;
+    factoryApi.getSkillVersion(skill.id, target).then(
+      (v) => !cancelled && setActions(v.manifest?.actions ?? []),
+      (err: unknown) => !cancelled && setError(failed(`load what ${skill.id} does`, err)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, skill.id, target]);
   const choosesRedeploy = kind === 'approve' || kind === 'upgrade';
 
   const submit = async () => {
@@ -426,7 +436,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
           const approved = await factoryApi.approveAdoption(agent, skill.id, text, redeploy);
           onDone(`Moved ${agent} from ${skill.id}@${adopter.version} to ${what}. ${adoptionApplyText(agent, applyOf(approved))}`);
         } catch (err) {
-          onDone(`Asked for ${what} for ${agent}, but approving it failed (${apiText(err)}). The request is waiting in the list.`);
+          onDone(`Asked for ${what} for ${agent}, but approving it failed (${friendlyText(err)}). The request is waiting in the list.`);
           return;
         }
       }
@@ -435,7 +445,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
       if (body?.error === 'no_request') setError('There is no pending request any more; someone else may have decided it. Refresh the list.');
       else if (body?.error === 'skill_retired') setError('This skill is retired, so it can no longer be adopted.');
       else if (body?.error === 'already_adopted') setError(`${agent} already runs ${what}.`);
-      else setError(apiText(err));
+      else setError(failed(kind === 'approve' ? `approve ${what} for ${agent}` : kind === 'reject' ? `reject ${agent}’s request` : kind === 'remove' ? `remove ${skill.id} from ${agent}` : `upgrade ${agent} to ${what}`, err));
     } finally {
       setBusy(false);
     }
@@ -456,7 +466,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
           <button className={btnQuiet} onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button className={danger ? btnDanger : btnPrimary} data-autofocus onClick={submit} disabled={busy || (kind === 'upgrade' && !target)}>
+          <button className={danger ? btnDanger : btnPrimary} data-autofocus onClick={submit} disabled={busy || (choosesRedeploy && (!target || !actions))}>
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icon className="w-3.5 h-3.5" />}
             {kind === 'approve' ? 'Approve' : kind === 'reject' ? 'Reject' : kind === 'remove' ? 'Remove' : 'Upgrade'}
           </button>
@@ -474,9 +484,10 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
       {kind === 'approve' && (
         <>
           <p>
-            This adds <strong className="font-mono">{what}</strong> to {agent}’s configuration as a new version. Approving does not grant access: {agent}’s policy still decides which routes the skill may use.
+            This adds <strong className="font-mono">{what}</strong> to {agent}’s configuration as a new version. {agent}’s policy still decides which systems the skill may use. At those it already allows, approving this also approves the actions below for {agent}; at any other, they are approved when an admin allows the system.
           </p>
           <Requirements requires={skill.requires} />
+          <ActionsTable actions={actions ?? undefined} loading={!actions} />
         </>
       )}
       {kind === 'reject' && <p>{agent} keeps what it has. The request ends and nothing is built.</p>}
@@ -488,9 +499,10 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
       )}
       {kind === 'upgrade' && (
         <p>
-          {agent} moves from <span className="font-mono">{adopter.version}</span> to <span className="font-mono">{skill.latestApproved}</span>. This asks for the new version and approves it in one step.
+          {agent} moves from <span className="font-mono">{adopter.version}</span> to <span className="font-mono">{skill.latestApproved}</span>. This asks for the new version and approves it in one step, with the actions below at the systems {agent} may already use.
         </p>
       )}
+      {kind === 'upgrade' && <ActionsTable actions={actions ?? undefined} loading={!actions} />}
       {choosesRedeploy && <RedeployChoice checked={redeploy} onChange={setRedeploy} disabled={busy} when={kind === 'upgrade' ? 'upgrade' : 'approve'} />}
       <label className="block space-y-1">
         <span className={label}>Reason (optional)</span>

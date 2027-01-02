@@ -1,0 +1,52 @@
+{
+  "id": "gmail",
+  "name": "Gmail",
+  "description": "Read Gmail, create drafts, and read Google Calendar. Uses the Google OAuth connection the factory already supports.",
+  "status": "ready",
+  "skill": "skill",
+  "systems": [
+    {
+      "id": "google",
+      "name": "Google (OAuth)",
+      "kind": "http",
+      "upstream": "https://accounts.google.com",
+      "oauth": {
+        "kind": "oauth-user",
+        "authUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+        "tokenUrl": "https://oauth2.googleapis.com/token",
+        "clientSecret": "GOOGLE_OAUTH_CLIENT",
+        "authParams": { "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true" }
+      }
+    },
+    {
+      "id": "google-oauth",
+      "name": "Google OAuth token",
+      "kind": "http",
+      "upstream": "https://oauth2.googleapis.com"
+    },
+    {
+      "id": "google-gmail",
+      "name": "Gmail",
+      "kind": "http",
+      "upstream": "https://gmail.googleapis.com",
+      "connection": "google",
+      "scopes": [
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.compose"
+      ]
+    },
+    {
+      "id": "google-calendar",
+      "name": "Google Calendar",
+      "kind": "http",
+      "upstream": "https://www.googleapis.com/calendar/v3",
+      "connection": "google",
+      "scopes": ["https://www.googleapis.com/auth/calendar.readonly"]
+    }
+  ],
+  "setup": [
+    "Store the factory Google OAuth client as the platform credential for google.",
+    "On the agent's Credentials page, click Connect and sign in at Google. Consent includes Gmail read, Gmail compose (drafts), and Calendar read.",
+    "Grant the agent the google-gmail route to read mail, and the google-calendar route to read calendar. Adding this package does not grant any agent those routes."
+  ]
+}

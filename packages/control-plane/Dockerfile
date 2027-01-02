@@ -1,8 +1,8 @@
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages ./packages
-RUN npm install
+RUN npm ci --no-audit --no-fund
 RUN npm run build -w @beercanlabs/factory-contract \
   -w @beercanlabs/factory-auth \
   -w @beercanlabs/factory-secrets-bind \
@@ -20,7 +20,7 @@ RUN npm run build -w @beercanlabs/factory-contract \
   -w @beercanlabs/factory-gatekeeper \
   -w @beercanlabs/factory-control-plane
 
-FROM node:22-alpine
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 RUN apk add --no-cache aws-cli
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -40,7 +40,7 @@ COPY packages/property-manager/package.json ./packages/property-manager/package.
 COPY packages/executive/package.json ./packages/executive/package.json
 COPY packages/gatekeeper/package.json ./packages/gatekeeper/package.json
 COPY packages/control-plane/package.json ./packages/control-plane/package.json
-RUN npm install --omit=dev -w @beercanlabs/factory-control-plane
+RUN npm ci --no-audit --no-fund --omit=dev -w @beercanlabs/factory-control-plane
 COPY --from=builder /app/packages/contract/dist ./packages/contract/dist
 COPY --from=builder /app/packages/auth/dist ./packages/auth/dist
 COPY --from=builder /app/packages/secrets-bind/dist ./packages/secrets-bind/dist
@@ -58,6 +58,7 @@ COPY --from=builder /app/packages/executive/dist ./packages/executive/dist
 COPY --from=builder /app/packages/gatekeeper/dist ./packages/gatekeeper/dist
 COPY --from=builder /app/packages/control-plane/dist ./packages/control-plane/dist
 COPY agents ./agents
+COPY connectors ./connectors
 # E7-S4 (#1215): the docs the lookup reads (an allow-list in docs-lookup.ts).
 COPY docs ./docs
 # S6: out-of-band lockout recovery runs as a one-off task of this image (scripts/factory-recover.mjs, #421).
@@ -65,6 +66,7 @@ COPY scripts/factory-recover.mjs ./scripts/factory-recover.mjs
 RUN mkdir -p /data/mind && chown -R node:node /data
 ENV PORT=8088
 ENV AGENTS_ROOT=/app/agents
+ENV FACTORY_CONNECTORS_ROOT=/app/connectors
 EXPOSE 8088
 USER node
 CMD ["node", "packages/control-plane/dist/index.js"]

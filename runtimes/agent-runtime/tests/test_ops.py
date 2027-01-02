@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from runtime import ops  # noqa: E402
 from runtime.ops import TOOL_NAMES, delegated_ops_of  # noqa: E402
 from test_runtime import Base, PA, RUN, FakeFactory, turn  # noqa: E402
 from test_wake import calls_then_done  # noqa: E402
@@ -20,6 +21,14 @@ PERSON = {
     "turnId": "t1",
     "replyTo": {"channel": "console"},
 }
+
+
+class Described(unittest.TestCase):
+    def test_validating_a_package_says_its_dry_run_is_read_by_validating_again(self):
+        text = next(o[3] for o in ops.OPS if o[0] == "validate_skill_package")
+        for part in ("dryRun", "validate the same package again", "dryRun.ran is true"):
+            self.assertIn(part, text)
+        self.assertNotIn("the package is not run", text)
 
 
 class Granted(unittest.TestCase):

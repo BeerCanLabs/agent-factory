@@ -8,7 +8,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { SpendTracker, type CloudCostSource, type ComputeSource, type CostAllocation } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { houseStaffPrivileges, houseStaffMayCallRunOperation, HOUSE_STAFF_RUN_OPERATIONS } from './house-staff.js';
+import { houseStaffPrivileges, houseStaffMayCallRunOperation, HOUSE_STAFF_RUN_OPERATIONS, houseStaffIdsMatchPrivileges } from './house-staff.js';
 import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
@@ -115,6 +115,11 @@ describe('X1207 (#1207): house staff have no per-agent budget and a fixed set of
 
   it('a call outside the declared set is 403 and ledgered, even for a caller holding the admin role', async () => {
     assert.equal(houseStaffPrivileges('agent-builder').includes('spend.read' as never), false);
+    assert.equal(houseStaffPrivileges('finley').includes('spend.read'), true);
+    assert.equal(houseStaffPrivileges('finley').includes('policy.budget.read'), true);
+    assert.equal(houseStaffPrivileges('finley').includes('spend.budget.set'), false);
+    assert.equal(houseStaffPrivileges('finley').includes('policy.budget.set'), false);
+    assert.equal(houseStaffPrivileges('finley').includes('models.manage' as never), false);
     const r = await call(port, '/api/v1/spend', 'GET', 'builder-caller-token');
     assert.equal(r.status, 403, r.text);
     assert.equal(r.body.error, 'outside_house_staff_job');
@@ -200,5 +205,205 @@ describe('X1207 (#1207): house staff have no per-agent budget and a fixed set of
     const donToken = await runTokens.mint({ runId: don.runId, agentId: 'donna' });
     const ok = await call(port, `/api/v1/runs/${don.runId}/approved-models`, 'GET', donToken);
     assert.equal(ok.status, 200, ok.text);
+  });
+});
+
+describe('GAP-395: a house-staff Factory Manager with kind personal and no budget can wake and take a console turn', { concurrency: false }, () => {
+  let cp: http.Server;
+  let port = 0;
+  let state: FactoryState;
+  const MANAGER = ['factory', 'manager'].join('-');
+
+  before(async () => {
+    state = {
+      agents: new Map<string, AgentRecord>(),
+      ledger: new MemoryLedger(),
+      auth: bearerAuth([
+        { name: 'admin', token: ADMIN, roles: ['admin'] },
+        { name: 'gatekeeper-egress', token: GATEKEEPER_EGRESS, roles: ['gatekeeper-egress'] },
+      ]),
+      version: '0.1.0-test',
+      providers: [],
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens(KEY),
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      approvals: new ApprovalStore(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      secretValues: new Set<string>(),
+    } as unknown as FactoryState;
+    state.agents.set(MANAGER, {
+      ...agent(MANAGER),
+      name: 'Factory Manager',
+      role: 'House staff',
+      kind: 'personal',
+      category: 'user',
+      warmDownSeconds: 300,
+    });
+    state.agents.set('dale-personal', {
+      ...agent('dale-personal'),
+      name: 'Dale Personal',
+      kind: 'personal',
+      category: 'user',
+    });
+    // House staff carry no budget. The ordinary personal agent is the M5(8) $0 ceiling control.
+    state.policies.set(MANAGER, { routes: ['models'] });
+    cp = createFactoryServer(state);
+    port = await listen(cp);
+  });
+
+  after(async () => {
+    await new Promise<void>((r) => cp.close(() => r()));
+  });
+
+  it('the Registrar house-staff ids match the declared privilege map', () => {
+    assert.equal(houseStaffIdsMatchPrivileges(), true);
+  });
+
+  it('wake, conversation and conversation-requests succeed, and the egress run context carries no budget', async () => {
+    const listed = await call(port, '/api/v1/agents', 'GET', ADMIN);
+    assert.equal(listed.status, 200, listed.text);
+    const manager = (listed.body as Array<Record<string, unknown>>).find((a) => a.id === MANAGER)!;
+    assert.equal(manager.kind, 'personal');
+    assert.equal(manager.houseStaff, true);
+    assert.equal(manager.budgetExempt, true);
+    assert.equal(manager.budgetUsd, undefined);
+    assert.equal((manager.budget as { standing: string }).standing, 'exempt');
+    assert.equal(handoffRefusal(state, state.agents.get(MANAGER)!), undefined);
+
+    const wake = await call(port, `/api/v1/agents/${MANAGER}/wake`, 'POST', ADMIN, {});
+    assert.equal(wake.status, 202, wake.text);
+    const runId = (wake.body as { runId?: string }).runId;
+    assert.ok(runId, 'wake started a run');
+
+    const turn = await call(port, `/api/v1/agents/${MANAGER}/conversation`, 'POST', ADMIN, { content: 'hello' });
+    assert.equal(turn.status, 202, turn.text);
+    assert.equal((turn.body as { error?: string }).error, undefined);
+
+    const request = await call(port, `/api/v1/agents/${MANAGER}/conversation-requests`, 'POST', ADMIN, { op: 'list' });
+    assert.equal(request.status, 202, request.text);
+
+    const ctx = await call(port, `/api/v1/gatekeeper-egress/runs/${runId}`, 'GET', GATEKEEPER_EGRESS);
+    assert.equal(ctx.status, 200, ctx.text);
+    assert.equal((ctx.body as { policy?: { budgetUsd?: unknown } }).policy?.budgetUsd, undefined, 'egress sees no per-agent budget');
+    assert.equal(state.ledger.query({ agent: MANAGER }).some((e) => e.action === 'WAKE_REFUSED_BUDGET_EXCEEDED'), false);
+
+    const ordinary = await call(port, '/api/v1/agents/dale-personal/wake', 'POST', ADMIN, {});
+    assert.equal(ordinary.status, 402, ordinary.text);
+    assert.deepEqual(ordinary.body, { error: 'budget_exceeded', window: 'perDay' });
+  });
+});
+
+describe('GAP-400: a Factory Manager run can read first-run steps and use its delegated setup actions', { concurrency: false }, () => {
+  let cp: http.Server;
+  let port = 0;
+  let state: FactoryState;
+  const runTokens = new RunTokens(KEY);
+  const MANAGER = ['factory', 'manager'].join('-');
+
+  before(async () => {
+    state = {
+      agents: new Map<string, AgentRecord>(),
+      ledger: new MemoryLedger(),
+      auth: bearerAuth([
+        { name: 'admin', token: ADMIN, roles: ['admin'] },
+        { name: 'gatekeeper-egress', token: GATEKEEPER_EGRESS, roles: ['gatekeeper-egress'] },
+      ]),
+      version: '0.1.0-test',
+      providers: [],
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      runTokens,
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      approvals: new ApprovalStore(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      secretValues: new Set<string>(),
+    } as unknown as FactoryState;
+    state.agents.set(MANAGER, { ...agent(MANAGER), name: 'Factory Manager', role: 'House staff', kind: 'personal', category: 'user' });
+    state.agents.set('agent-builder', { ...agent('agent-builder'), name: 'Agent Builder', role: 'House staff' });
+    // House staff carry no budget. The Manager is delegated factory.setup; the builder is not.
+    state.policies.set(MANAGER, { routes: ['models'], delegatedOps: ['factory.setup'] });
+    state.policies.set('agent-builder', { routes: ['models'], delegatedOps: ['agents.build'] });
+    cp = createFactoryServer(state);
+    port = await listen(cp);
+  });
+
+  after(async () => {
+    await new Promise<void>((r) => cp.close(() => r()));
+  });
+
+  const openRun = async (agentId: string) => {
+    const run = state.runs.create({
+      agentId,
+      state: 'WORKING',
+      actor: 'token:admin',
+      caller: { actor: 'token:admin', roles: ['admin'], provider: 'token' },
+      trigger: 'api',
+    } as never);
+    return { runId: run.runId, token: await runTokens.mint({ runId: run.runId, agentId }) };
+  };
+
+  it('the Manager run reads first-run steps and can call a delegated setup action; another house-staff run is still refused', async () => {
+    const adminSteps = await call(port, '/api/v1/first-run/steps', 'GET', ADMIN);
+    assert.equal(adminSteps.status, 200, adminSteps.text);
+    assert.ok(adminSteps.body.steps, adminSteps.text);
+
+    const manager = await openRun(MANAGER);
+    const status = await call(port, `/api/v1/runs/${manager.runId}/setup-action`, 'POST', manager.token, { op: 'get_first_run_steps' });
+    assert.equal(status.status, 200, status.text);
+    assert.deepEqual(status.body.steps, adminSteps.body.steps);
+    assert.equal(status.body.next, adminSteps.body.next);
+    assert.notEqual(status.body.error, 'outside_house_staff_job');
+
+    const setup = await call(port, `/api/v1/runs/${manager.runId}/setup-action`, 'POST', manager.token, { op: 'probe_model', body: { model: 'no-such-model' } });
+    assert.notEqual(setup.body?.error, 'outside_house_staff_job', setup.text);
+    assert.notEqual(setup.status, 403, setup.text);
+
+    const builder = await openRun('agent-builder');
+    const denied = await call(port, `/api/v1/runs/${builder.runId}/setup-action`, 'POST', builder.token, { op: 'get_first_run_steps' });
+    assert.equal(denied.status, 403, denied.text);
+    assert.equal(denied.body.error, 'outside_house_staff_job');
+    assert.equal(denied.body.operation, 'run_setup_action');
+    assert.ok(state.ledger.query().some((e) => e.action === 'AUTHZ_DENIED' && e.agentId === 'agent-builder' && e.reason === 'outside_house_staff_job_run_setup_action'));
+
+    const outside = await call(port, `/api/v1/runs/${manager.runId}/builder`, 'POST', manager.token, { op: 'catalog' });
+    assert.equal(outside.status, 403, outside.text);
+    assert.equal(outside.body.error, 'outside_house_staff_job');
+    assert.equal(outside.body.operation, 'run_agent_builder');
+  });
+
+  it('GAP-409: a Chuck Finley run can use the budget, role, and grant setup actions; models stay with the Manager', async () => {
+    state.agents.set('finley', { ...agent('finley'), name: 'Chuck Finley', role: 'House staff', kind: 'personal', category: 'user' });
+    state.policies.set('finley', { routes: ['models'], delegatedOps: ['factory.setup'] });
+    assert.equal(houseStaffMayCallRunOperation('finley', 'run_setup_action'), true);
+    assert.equal(houseStaffMayCallRunOperation('finley', 'run_handback_conversation'), true);
+    assert.equal(houseStaffPrivileges('finley').includes('spend.budget.set'), false);
+
+    const chuck = await openRun('finley');
+    const budget = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'set_spend_budgets', body: { totalMonthUsd: 5 } });
+    assert.notEqual(budget.body?.error, 'outside_house_staff_job', budget.text);
+    assert.notEqual(budget.body?.error, 'unknown_op', budget.text);
+
+    const grant = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'create_grant', body: { subject: 'user:pat', role: 'viewer', scope: { kind: 'fleet' } } });
+    assert.notEqual(grant.body?.error, 'outside_house_staff_job', grant.text);
+    assert.notEqual(grant.body?.error, 'unknown_op', grant.text);
+
+    const role = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'assign_agent_role', params: { id: 'donna', provider: 'console', subject: 'pat' }, body: { role: 'member' } });
+    assert.notEqual(role.body?.error, 'outside_house_staff_job', role.text);
+    assert.notEqual(role.body?.error, 'unknown_op', role.text);
+
+    const models = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'admit_catalog_model', body: { name: 'no-such-model' } });
+    assert.equal(models.status, 400, models.text);
+    assert.equal(models.body.error, 'unknown_op');
+
+    const budgets = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'get_spend_budgets' });
+    assert.notEqual(budgets.body?.error, 'unknown_op', budgets.text);
+    assert.notEqual(budgets.status, 202, budgets.text);
   });
 });

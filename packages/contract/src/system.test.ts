@@ -489,3 +489,12 @@ describe('system templates library (E4-S1)', () => {
     assert.equal(systemTemplateSchema.safeParse({ ...notion, upstream: 'http://api.notion.com' }).success, false);
   });
 });
+
+describe('§6.20 AS6 an add-on is not a system (GAP-540)', () => {
+  it('refuses an upstream at an add-on\'s address and the id of the add-on route', () => {
+    const base = { id: 'portal', name: 'Portal', kind: 'http', upstream: 'https://portal.example.com', credential: { secret: '{agent}_PORTAL_TOKEN', header: 'authorization', format: 'Bearer {}', fallback: false } };
+    assert.equal(validateSystemProposal(base).ok, true);
+    assert.equal(validateSystemProposal({ ...base, upstream: 'https://factory-addon-fleet.factory.internal' }).ok, false);
+    assert.equal(validateSystemProposal({ ...base, id: 'addons' }).ok, false);
+  });
+});

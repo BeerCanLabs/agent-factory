@@ -158,7 +158,8 @@ def leave_message(
     text = str(content or "").strip()
     if not text:
         return {"ok": False, "error": "empty", "message": "the message is empty"}
-    text = text[:MAX_CONTENT]
+    if len(text) > MAX_CONTENT:
+        return {"ok": False, "error": "message_too_long", "max": MAX_CONTENT, "message": f"the message is {len(text)} characters; the limit is {MAX_CONTENT}. Nothing was left for the owner."}
     sender_name = " ".join(str(caller.get("name") or "a family member").split())[:60] or "a family member"
     sender_actor = str(caller.get("actor") or "")
     item = {

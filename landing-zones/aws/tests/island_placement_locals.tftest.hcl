@@ -113,7 +113,7 @@ run "island_with_empty_service_lists" {
     error_message = "island placement: service tier CIDR list is the island VPC CIDR only"
   }
   assert {
-    condition     = aws_lb_target_group.control.vpc_id == "vpc-island0"
+    condition     = aws_lb_target_group.control[0].vpc_id == "vpc-island0"
     error_message = "island placement: the control target group sits in the island VPC with its targets"
   }
   assert {
@@ -148,7 +148,7 @@ run "existing_placement_baseline" {
     error_message = "placement existing: service tier is the operator's VPC and subnets"
   }
   assert {
-    condition     = aws_lb_target_group.control.vpc_id == "vpc-0example" && aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-0example"
+    condition     = aws_lb_target_group.control[0].vpc_id == "vpc-0example" && aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-0example"
     error_message = "placement existing: target groups and the namespace stay in the operator's VPC"
   }
 }
@@ -170,7 +170,7 @@ run "default_mode_baseline" {
     error_message = "default mode: service tier is the factory VPC"
   }
   assert {
-    condition     = aws_lb_target_group.control.vpc_id == "vpc-factory0" && aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-factory0"
+    condition     = aws_lb_target_group.control[0].vpc_id == "vpc-factory0" && aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-factory0"
     error_message = "default mode: target groups and the namespace stay in the factory VPC"
   }
 }

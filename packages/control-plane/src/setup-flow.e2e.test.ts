@@ -191,8 +191,25 @@ describe('setup: provider and first admin (#941)', { concurrency: false }, () =>
     const r = await call(a.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
     assert.equal(r.status, 200);
     assert.equal(r.body.callbackBase, 'https://auth.example.com/api/v1/auth/');
+    assert.deepEqual(r.body.callbackBases, ['https://auth.example.com/api/v1/auth/']);
     return { state, port: a.port, cookie: cookieOf(r.cookie)!, secrets };
   }
+
+  it('lists every callback a sign-in can use, including the factory host', async () => {
+    const secrets = memorySecrets({ SETUP_CODE_DIGEST: digest() });
+    const state = await makeState({});
+    (state as unknown as { providers: unknown[] }).providers = [secrets];
+    (state as unknown as { loginBaseUrl: string }).loginBaseUrl = 'https://auth.example.com';
+    (state as unknown as { loginAllowedOrigins: string[] }).loginAllowedOrigins = ['https://factory.example.com', 'https://auth.example.com'];
+    server = createFactoryServer(state);
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const a = server.address();
+    if (!a || typeof a === 'string') throw new Error('no port');
+    const r = await call(a.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.callbackBase, 'https://auth.example.com/api/v1/auth/');
+    assert.deepEqual(r.body.callbackBases, ['https://auth.example.com/api/v1/auth/', 'https://factory.example.com/api/v1/auth/']);
+  });
 
   it('keeps the client secret in the secret store under a factory-chosen name, never echoes it, and moves to verifying', async () => {
     const { state, port, cookie, secrets } = await claimed();
@@ -353,7 +370,7 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
   it('#944: an admin\'s new or changed provider is pending until they sign in through it as themselves; PUT cannot skip the test', async () => {
     const { state, port, secrets, session } = await lockedFactory();
     const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
-    assert.deepEqual((await admin('GET', '/api/v1/setup/idp/test')).body, { callbackBase: 'https://auth.test', pending: null, lastTest: null });
+    assert.deepEqual((await admin('GET', '/api/v1/setup/idp/test')).body, { callbackBase: 'https://auth.test', callbackBases: ['https://auth.test', 'https://console.test'], pending: null, lastTest: null });
     assert.equal((await call(port, 'GET', '/api/v1/setup/idp/test')).status, 401, 'admin only');
 
     // PUT can no longer add or change a provider once one is live.
@@ -646,6 +663,35 @@ describe('setup: continue a claimed but unfinished setup (E3-S2)', { concurrency
     assert.equal(b.status, 200);
     const ckB = cookieOf(b.cookie);
     assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckB })).status, 200);
+    assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckA })).status, 401);
+  });
+
+  it('an expired session is recoverable with a new code without wiping the saved provider and admin', async () => {
+    const setup = await SetupStore.open();
+    let s = await start({ SETUP_CODE_DIGEST: digest() }, setup);
+    const a = await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    const ckA = cookieOf(a.cookie);
+    assert.equal((await call(s.port, 'PUT', '/api/v1/setup/session/provider', { cookie: ckA, body: provider })).status, 200);
+    const doc = setup.get() as SetupDoc;
+    doc.session!.lastSeenAt = iso(Date.now() - SETUP_IDLE_MS - 1000);
+    await setup.put(doc, 'test');
+    assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckA })).status, 401);
+    const expired = await call(s.port, 'GET', '/api/v1/setup/state');
+    assert.equal(expired.body.unfinished, true);
+    assert.equal(expired.body.resumable, false);
+    server!.close();
+    s = await start({ SETUP_CODE_DIGEST: digest({ issueId: 'issue-0002-abcd', issuedAt: iso(Date.now() + 1000) }) }, setup);
+    const b = await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    assert.equal(b.status, 200, JSON.stringify(b.body));
+    assert.equal(b.body.state, 'verifying');
+    assert.equal(b.body.step, 'test');
+    assert.equal((b.body.pending as { adminEmail: string }).adminEmail, 'admin@example.com');
+    assert.equal(((b.body.pending as { provider: { clientId: string } }).provider).clientId, 'client-1');
+    const ckB = cookieOf(b.cookie);
+    const resumed = await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckB });
+    assert.equal(resumed.status, 200);
+    assert.equal(resumed.body.step, 'test');
+    assert.equal((resumed.body.pending as { adminEmail: string }).adminEmail, 'admin@example.com');
     assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckA })).status, 401);
   });
 

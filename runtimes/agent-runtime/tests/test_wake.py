@@ -76,6 +76,13 @@ class WakeTool(Base):
         self.assertEqual(wake_posts[0][2], {"input": {"message": "Call sdlc-review-pr with exactly these arguments: {}"}})
         self.assertEqual(result["output"]["wakes"], [{"agent": "beercanlabs-pr-reviewer", "ok": True, "runId": "woken-beercanlabs-pr-reviewer"}])
 
+    def test_the_project_of_the_turn_goes_to_the_factory_beside_the_input(self):
+        call = (WAKE_TOOL_NAME, {"agent": "archie", "message": "hi"})
+        for project, sent in (("shop", {"input": {"message": "hi"}, "project_id": "shop"}), (None, {"input": {"message": "hi"}})):
+            with self.subTest(project=project):
+                _code, fake, _result = self.wake(CONDUCTOR, [{**OWNER_TURN, **({"project_id": project} if project else {})}], calls_then_done(call))
+                self.assertEqual([r[2] for r in fake.requests if "/wake/" in r[1]], [sent])
+
     def test_an_agent_off_the_list_is_refused_before_any_request(self):
         code, fake, result = self.wake(CONDUCTOR, [OWNER_TURN], calls_then_done((WAKE_TOOL_NAME, {"agent": "finley", "message": "hi"})))
         self.assertEqual(code, 0)

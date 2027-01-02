@@ -12,9 +12,9 @@
  * The Registrar does not know the Keymaster. The two methods that turn a system's OAuth description into a connection
  * provider are the control plane's, on a subclass in `packages/control-plane/src/systems.ts`, as are the routes.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { payloadHash } from '@beercanlabs/factory-ledger';
+import { StateFile, StateFileDamagedError, payloadHash, stateFileNames, writeFileAtomic } from '@beercanlabs/factory-ledger';
 import { validateSystemProposal, type SystemDefinition, type SystemProposal } from '@beercanlabs/factory-contract';
 
 export type SystemSummary = {
@@ -45,17 +45,26 @@ export type EgressRoute = {
   profile?: 'docs';
 };
 
+/** R2: replace a record whole, keeping the copy it replaced. */
+const put = (path: string, def: SystemDefinition) => writeFileAtomic(path, JSON.stringify(def, null, 2), { keepPrevious: true });
 
 export class SystemsStore {
   // `protected`, not private, for one reader: the control plane's subclass (packages/control-plane/src/systems.ts), which
   // walks `current` to derive Keymaster connection providers. Nothing else should read these; use get, history and list.
   protected readonly versions = new Map<string, SystemDefinition[]>();
   protected readonly current = new Map<string, SystemDefinition>();
+  /** Systems with a record that could not be read (R2): served from what is left, and refused every change until repaired. */
+  private readonly damaged = new Map<string, StateFileDamagedError>();
 
   constructor(
     private readonly dir: string,
     private readonly ledger?: { append(event: Record<string, unknown>): void },
   ) {}
+
+  private mustBeWhole(id: string): void {
+    const damage = this.damaged.get(id);
+    if (damage) throw damage;
+  }
 
   /** Opens the store at `dir`. It builds `this`, so a subclass opens as itself (the control plane's adds the Keymaster-derived methods). */
   static async open<T extends SystemsStore>(
@@ -71,15 +80,13 @@ export class SystemsStore {
     for (const ent of entries) {
       if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
       const sysDir = join(dir, ent.name);
-      const files = readdirSync(sysDir).filter((f) => f.endsWith('.json') && f !== 'current.json');
+      const files = stateFileNames(readdirSync(sysDir)).filter((f) => f !== 'current.json');
       const defs: SystemDefinition[] = [];
       for (const f of files) {
-        try {
-          const raw = JSON.parse(readFileSync(join(sysDir, f), 'utf8')) as SystemDefinition;
-          if (raw && raw.id && typeof raw.version === 'number') {
-            defs.push(raw);
-          }
-        } catch {}
+        const file = new StateFile<SystemDefinition>(join(sysDir, f));
+        const raw = file.read();
+        if (file.damaged !== undefined) store.damaged.set(ent.name, new StateFileDamagedError(file.path, file.damaged));
+        if (raw && raw.id && typeof raw.version === 'number') defs.push(raw);
       }
       defs.sort((a, b) => a.version - b.version);
       if (defs.length > 0) {
@@ -107,6 +114,11 @@ export class SystemsStore {
     for (const r of raw as Array<Record<string, unknown>>) {
       const id = typeof r?.id === 'string' ? r.id : '';
       if (!id || r.kind === 'llm' || r.kind === 'models') continue;
+      const damage = this.damaged.get(id);
+      if (damage) {
+        skipped.push(`${id}: ${damage.message}`);
+        continue;
+      }
       const existing = this.current.get(id);
       // TSK-067: OAuth provider facts move from code into the store once. A system only the migration ever wrote
       // gains its `oauth` block; one an admin has changed is never touched.
@@ -144,6 +156,7 @@ export class SystemsStore {
   }
 
   private async record(proposal: SystemProposal, actor: string): Promise<SystemDefinition> {
+    this.mustBeWhole(proposal.id);
     const prior = this.versions.get(proposal.id) ?? [];
     const version = prior.length ? prior[prior.length - 1].version + 1 : 1;
     const content = {
@@ -177,7 +190,7 @@ export class SystemsStore {
     };
     const sysDir = join(this.dir, proposal.id);
     mkdirSync(sysDir, { recursive: true });
-    writeFileSync(join(sysDir, `${version}.json`), JSON.stringify(def, null, 2));
+    put(join(sysDir, `${version}.json`), def);
     this.versions.set(proposal.id, [...prior, def]);
     this.current.set(proposal.id, def);
     this.ledger?.append({
@@ -193,6 +206,7 @@ export class SystemsStore {
   }
 
   async propose(proposal: SystemProposal, actor: string): Promise<SystemDefinition> {
+    this.mustBeWhole(proposal.id);
     const existing = this.versions.get(proposal.id) ?? [];
     const nextVersion = existing.length > 0 ? existing[existing.length - 1].version + 1 : 1;
 
@@ -224,7 +238,7 @@ export class SystemsStore {
 
     const sysDir = join(this.dir, proposal.id);
     mkdirSync(sysDir, { recursive: true });
-    writeFileSync(join(sysDir, `${nextVersion}.json`), JSON.stringify(def, null, 2));
+    put(join(sysDir, `${nextVersion}.json`), def);
 
     existing.push(def);
     this.versions.set(proposal.id, existing);
@@ -243,6 +257,7 @@ export class SystemsStore {
   }
 
   async approve(id: string, version: number | undefined, actor: string, reason?: string): Promise<SystemDefinition> {
+    this.mustBeWhole(id);
     const existing = this.versions.get(id);
     if (!existing || existing.length === 0) {
       throw new Error(`system ${id} not found`);
@@ -256,14 +271,11 @@ export class SystemsStore {
       throw new Error(`version ${version ?? 'latest'} not found for system ${id}`);
     }
 
-    target.status = 'approved';
-    target.decidedBy = actor;
-    target.decidedAt = new Date().toISOString();
-    if (reason) target.reason = reason;
-
+    const decision = { status: 'approved' as const, decidedBy: actor, decidedAt: new Date().toISOString(), ...(reason ? { reason } : {}) };
     const sysDir = join(this.dir, id);
-    writeFileSync(join(sysDir, `${target.version}.json`), JSON.stringify(target, null, 2));
-    writeFileSync(join(sysDir, 'current.json'), JSON.stringify(target, null, 2));
+    put(join(sysDir, `${target.version}.json`), { ...target, ...decision });
+    Object.assign(target, decision); // only once it is stored
+    put(join(sysDir, 'current.json'), target);
 
     this.current.set(id, target);
 
@@ -281,6 +293,7 @@ export class SystemsStore {
   }
 
   async reject(id: string, version: number | undefined, actor: string, reason?: string): Promise<SystemDefinition> {
+    this.mustBeWhole(id);
     const existing = this.versions.get(id);
     if (!existing || existing.length === 0) {
       throw new Error(`system ${id} not found`);
@@ -294,20 +307,17 @@ export class SystemsStore {
       throw new Error(`version ${version ?? 'latest'} not found for system ${id}`);
     }
 
-    target.status = 'rejected';
-    target.decidedBy = actor;
-    target.decidedAt = new Date().toISOString();
-    if (reason) target.reason = reason;
-
+    const decision = { status: 'rejected' as const, decidedBy: actor, decidedAt: new Date().toISOString(), ...(reason ? { reason } : {}) };
     const sysDir = join(this.dir, id);
-    writeFileSync(join(sysDir, `${target.version}.json`), JSON.stringify(target, null, 2));
+    put(join(sysDir, `${target.version}.json`), { ...target, ...decision });
+    Object.assign(target, decision); // only once it is stored
 
     // If active current was rejected, find preceding approved version
     if (this.current.get(id)?.version === target.version) {
       const prevApproved = [...existing].reverse().find((v) => v.status === 'approved' && v.version !== target.version);
       if (prevApproved) {
         this.current.set(id, prevApproved);
-        writeFileSync(join(sysDir, 'current.json'), JSON.stringify(prevApproved, null, 2));
+        put(join(sysDir, 'current.json'), prevApproved);
       } else {
         this.current.delete(id);
       }

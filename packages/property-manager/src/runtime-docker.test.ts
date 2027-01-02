@@ -31,10 +31,49 @@ describe('dockerRuntime', () => {
     assert.equal(create.HostConfig.Privileged, false);
     assert.equal(create.HostConfig.ReadonlyRootfs, true);
     assert.deepEqual(create.HostConfig.CapDrop, ['ALL']);
+    assert.equal(create.HostConfig.Init, true, 'BR1: an init process');
     assert.deepEqual(create.HostConfig.Mounts, [{ Type: 'volume', Source: 'factory-mind', Target: '/store/echo-agent', VolumeOptions: { Subpath: 'echo-agent' } }]);
     assert.ok(create.Env.includes('FACTORY_RUN_ID=r1'));
     assert.ok(create.Env.includes('MEMORY_STORE_DIR=/store'));
     assert.deepEqual(made, ['echo-agent']);
+  });
+
+  it('RT7 a waiting container is not the agent running, and stopping it leaves the agent’s run alone', async () => {
+    const { api } = fakeApi();
+    let n = 0;
+    const rt = dockerRuntime({ api: async (m, p, b) => (p.startsWith('/containers/create') ? { status: 201, body: { Id: `c${++n}` } } : api(m, p, b)), images: { 'echo-agent': 'img' }, network: 'n' });
+    const waiting = await rt.start(agent, {}, { runId: 'ready-1', runEnv: {}, ready: 'warm' });
+    assert.equal(rt.running('echo-agent'), false);
+    await rt.start(agent, {}, { runId: 'r1', runEnv: {} });
+    await rt.stop(agent, waiting.handle);
+    assert.equal(rt.running('echo-agent'), true);
+  });
+
+  it('RT9 a team’s job is given that team’s folder alone, and ending one container leaves the agent’s others', async () => {
+    let n = 0;
+    const calls: Array<{ method: string; path: string; body?: any }> = [];
+    const api: DockerApi = async (method, path, body) => {
+      calls.push({ method, path, body });
+      return path.startsWith('/containers/create') ? { status: 201, body: { Id: `c${++n}` } } : { status: 204, body: {} };
+    };
+    const rt = dockerRuntime({ api, images: { 'echo-agent': 'img' }, network: 'n', mindVolume: 'factory-mind' });
+    const one = await rt.start(agent, {}, { runId: 'r1', runEnv: {}, memoryPrefix: '.teams/echo-agent/east' });
+    const two = await rt.start(agent, {}, { runId: 'r2', runEnv: {}, memoryPrefix: '.teams/echo-agent/west' });
+    const mounts = calls.filter((c) => c.path.startsWith('/containers/create')).map((c) => c.body.HostConfig.Mounts);
+    assert.deepEqual(mounts, ['east', 'west'].map((t) => [{ Type: 'volume', Source: 'factory-mind', Target: `/store/.teams/echo-agent/${t}`, VolumeOptions: { Subpath: `.teams/echo-agent/${t}` } }]));
+    await rt.stop(agent, one.handle);
+    assert.equal(rt.running(agent.id), true);
+    assert.ok(!calls.some((c) => c.path.startsWith('/containers/c2/stop')));
+    await rt.stop(agent, two.handle);
+    assert.equal(rt.running(agent.id), false);
+  });
+
+  it('BR1 a stopped agent gets up to 120 seconds to save and end', async () => {
+    const { api, calls } = fakeApi();
+    const rt = dockerRuntime({ api, images: { 'echo-agent': 'img' }, network: 'n' });
+    const { handle } = await rt.start(agent, {}, { runId: 'r9', runEnv: {} });
+    await rt.stop(agent, handle);
+    assert.ok(calls.some((c) => c.path === '/containers/c123/stop?t=120'), calls.map((c) => c.path).join());
   });
 
   it('reports exit codes, removes finished containers, and refuses unmapped agents', async () => {

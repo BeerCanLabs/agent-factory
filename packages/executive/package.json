@@ -13,15 +13,15 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsx --test src/sigv4.test.ts src/models.test.ts src/meter.test.ts src/model-policy.test.ts src/complete.test.ts src/json.test.ts src/capabilities.test.ts src/discovery.test.ts src/responses.test.ts src/cloud-models.test.ts"
+    "test": "tsx --test src/thinking.test.ts src/usage.test.ts src/upstream.test.ts src/sigv4.test.ts src/models.test.ts src/gemini-schema.test.ts src/meter.test.ts src/model-policy.test.ts src/complete.test.ts src/json.test.ts src/capabilities.test.ts src/discovery.test.ts src/responses.test.ts src/cloud-models.test.ts src/stream-assemble.test.ts"
   },
   "dependencies": {
     "@beercanlabs/factory-budget": "0.1.0",
     "@beercanlabs/factory-contract": "0.1.0"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.5.0"
   }
 }

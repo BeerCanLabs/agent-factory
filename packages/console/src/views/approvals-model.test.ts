@@ -7,16 +7,37 @@ import {
   approvalLabel,
   approveBlocked,
   approveConfirm,
+  NOTHING_WAITING_INTRO,
+  EGRESS_PAGE_INTRO,
+  DECISION_PAGE_INTRO,
+  DECIDED_PAGE_INTRO,
   capInputFromNumber,
+  decidedApprovals,
+  deciderName,
+  decisionBrief,
   decisionCard,
+  decisionResult,
+  firstSentence,
+  mapChoiceOutcome,
   decisionSubmit,
   defaultCapText,
   formatUsd,
   isDecisionHold,
+  pageIntro,
   parseCapUsd,
   rejectConfirm,
   revisionLines,
 } from './approvals-model.js';
+import {
+  BUDGET_REAPPROVAL_BRIEF,
+  BUDGET_REAPPROVAL_TEXT,
+  FEATURE_BRIEF,
+  FEATURE_TEXT,
+  NEEDS_HUMAN_BRIEF,
+  NEEDS_HUMAN_TEXT,
+  PLAN_BUDGET_BRIEF,
+  PLAN_BUDGET_TEXT,
+} from './decision-brief-fixtures.js';
 
 const requestedAt = '2026-11-19T08:46:57.000Z';
 
@@ -261,4 +282,208 @@ it('#784: renders clear labels and confirmation copy for privacy-unprotect and p
     change: { type: 'privacy-share', role: 'Family', categories: ['calendar', 'contacts'] },
   } as ApprovalItem;
   assert.equal(approvalLabel(share), 'Share calendar, contacts with Family');
+});
+
+it('d7 (GAP-446): the confirm and reject boxes name the agent by its display name', () => {
+  const held: ApprovalItem = { ...decision(), kind: 'held', hold: undefined, agentId: 'ada', route: 'linkedin' };
+  assert.match(approveConfirm(held, { linkedIn: true, agentName: 'Ada' }), /^Ada will send exactly what you reviewed, once, and it goes live/);
+  assert.match(rejectConfirm(held, '', 'Ada'), /Ada is told it was rejected/);
+  assert.match(rejectConfirm(held, 'shorter', 'Ada'), /Ada gets your notes/);
+  assert.match(approveConfirm(held), /^ada will send/, 'without a name it falls back to the id');
+});
+
+it('d7 (GAP-446): the heading follows what is waiting', () => {
+  const held: ApprovalItem = { ...decision(), kind: 'held', hold: undefined };
+  assert.equal(pageIntro('waiting', 0, null), NOTHING_WAITING_INTRO);
+  assert.equal(pageIntro('waiting', 1, held), EGRESS_PAGE_INTRO);
+  assert.equal(pageIntro('waiting', 1, decision()), DECISION_PAGE_INTRO);
+  assert.equal(pageIntro('decided', 0, null), DECIDED_PAGE_INTRO);
+});
+
+it('d7 (GAP-446): Decided keeps only decided approvals, newest first, and says what happened', () => {
+  const base = decision();
+  const held = { ...base, kind: 'held' as const, hold: undefined };
+  const list: ApprovalItem[] = [
+    { ...held, approvalId: 'p', state: 'pending' },
+    { ...held, approvalId: 'x', state: 'expired' },
+    { ...held, approvalId: 'old', state: 'approved', decidedAt: '2026-12-01T00:00:00Z', decidedBy: 'user:sam' },
+    { ...held, approvalId: 'new', state: 'consumed', decidedAt: '2026-12-24T00:00:00Z', decidedBy: 'user:sam' },
+    { ...held, approvalId: 'mid', state: 'rejected', decidedAt: '2026-12-10T00:00:00Z', decidedBy: 'user:sam', notes: 'shorter' },
+  ];
+  assert.deepEqual(decidedApprovals(list).map((a) => a.approvalId), ['new', 'mid', 'old']);
+  assert.equal(decidedApprovals(list, 1).length, 1);
+  assert.equal(decisionResult(list[3]).label, 'Sent');
+  assert.equal(decisionResult(list[2]).label, 'Approved, waiting to send');
+  assert.equal(decisionResult(list[4]).label, 'Sent back with notes');
+  assert.equal(decisionResult({ ...base, state: 'rejected' }).label, 'Rejected');
+  assert.equal(decisionResult({ ...base, state: 'approved', capUsd: 16.63 }).label, 'Approved with a cap of $16.63');
+  assert.equal(decisionResult({ ...base, kind: undefined, hold: undefined, state: 'consumed' }).label, 'Done');
+  assert.equal(deciderName('user:sam@example.com', { actor: 'user:sam@example.com', name: 'Sam' }), 'Sam (you)');
+  assert.equal(deciderName('user:sam@example.com', { actor: 'user:sam@example.com' }), 'You');
+  assert.equal(deciderName('user:alex@example.com', { actor: 'user:sam@example.com', name: 'Sam' }), 'alex@example.com');
+  assert.equal(deciderName(undefined), 'someone');
+});
+
+it('GAP-456 (d17 r5 d2): the approve banner and the Decided card say one sentence, true to what the factory does', async () => {
+  const { decisionNotice, sendHint } = await import('./approvals-model.js');
+  const held = { kind: 'held', state: 'pending' } as Pick<ApprovalItem, 'kind' | 'state'>;
+  for (const delivered of [undefined, 'mailbox', 'run', 'not_delivered']) {
+    const banner = decisionNotice({ decision: 'approve', approval: held, decisionHold: false, who: 'Ada', delivered });
+    assert.equal(banner, `Approved. ${sendHint('Ada', delivered)}`, String(delivered));
+    assert.doesNotMatch(banner, /starting now|next time it runs/);
+  }
+  // The factory hands the decision over at once (a live run's mailbox, or a new run), so mailbox, run and unknown agree.
+  assert.equal(sendHint('Ada', 'mailbox'), sendHint('Ada'));
+  assert.equal(sendHint('Ada', 'run'), sendHint('Ada'));
+  assert.match(sendHint('Ada'), /at once, starting Ada if it is not working/);
+  // Only when the factory could not start Ada does the sentence say it has not gone.
+  assert.match(sendHint('Ada', 'not_delivered'), /could not start Ada to send it, so it has not gone/);
+});
+
+function planHold(over: Partial<ApprovalItem> = {}): ApprovalItem {
+  return {
+    approvalId: 'plan-report',
+    agentId: 'flow',
+    runId: '2aa3ccbf-38ae-42b7-a1b7-d7969bb18748',
+    route: 'decision',
+    tool: FEATURE_BRIEF.title,
+    argsSha256: 'abc',
+    state: 'pending',
+    requestedAt,
+    kind: 'decision',
+    hold: {
+      requestKey: 'plan:report',
+      kind: 'plan-request',
+      title: FEATURE_BRIEF.title,
+      summary: FEATURE_TEXT,
+    },
+    ...over,
+  };
+}
+
+it('approval-choices: a stored plain-text brief yields the question, one why-now sentence, and mapped choices', () => {
+  const brief = decisionBrief(planHold());
+  assert.ok(brief);
+  assert.equal(brief.readable, true);
+  assert.equal(brief.question, 'Should the architect draft a plan for this request?');
+  assert.equal(brief.whyNow, 'The request is too big to build as one story, so it only moves if you say yes.');
+  assert.deepEqual(
+    brief.choices.map((c) => [c.name, c.records, c.recommended]),
+    [
+      ['Accept and plan it', 'approve', true],
+      ['Reject and close it', 'reject', false],
+    ],
+  );
+  assert.equal(brief.choices.some((c) => /^To choose\b/i.test(c.name)), false);
+});
+
+it('approval-choices: payload.brief is preferred when it maps cleanly', () => {
+  const brief = decisionBrief(
+    planHold({
+      hold: {
+        ...planHold().hold!,
+        payload: { brief: FEATURE_BRIEF },
+      },
+    }),
+  );
+  assert.equal(brief?.readable, true);
+  assert.equal(brief?.question, FEATURE_BRIEF.decision);
+  assert.equal(brief?.whyNow, 'The request is too big to build as one story, so it only moves if you say yes.');
+  assert.equal(brief?.choices[0].name, 'Accept and plan it');
+  assert.equal(brief?.choices[0].records, 'approve');
+  assert.equal(brief?.choices[0].recommended, true);
+});
+
+it('approval-choices: producer pairs map, including negation and a raised cap', () => {
+  assert.equal(mapChoiceOutcome('Do not approve'), 'reject');
+  assert.equal(mapChoiceOutcome("Don't approve"), 'reject');
+  assert.equal(mapChoiceOutcome('Raise the cap'), 'approve');
+  assert.equal(mapChoiceOutcome('Leave it paused'), 'reject');
+  assert.equal(mapChoiceOutcome('Approve with a cap'), 'approve');
+  const budget = decisionBrief(
+    planHold({
+      hold: { ...planHold().hold!, title: PLAN_BUDGET_BRIEF.title, summary: PLAN_BUDGET_TEXT, payload: { brief: PLAN_BUDGET_BRIEF } },
+    }),
+  );
+  assert.deepEqual(
+    budget?.choices.map((c) => [c.name, c.records, c.recommended]),
+    [
+      ['Approve with a cap', 'approve', true],
+      ['Do not approve', 'reject', false],
+    ],
+  );
+  const raised = decisionBrief(
+    planHold({
+      hold: { ...planHold().hold!, title: BUDGET_REAPPROVAL_BRIEF.title, summary: BUDGET_REAPPROVAL_TEXT, payload: { brief: BUDGET_REAPPROVAL_BRIEF } },
+    }),
+  );
+  assert.deepEqual(
+    raised?.choices.map((c) => [c.name, c.records]),
+    [
+      ['Raise the cap', 'approve'],
+      ['Leave it paused', 'reject'],
+    ],
+  );
+  const reversed = decisionBrief(
+    planHold({
+      hold: {
+        ...planHold().hold!,
+        payload: {
+          brief: {
+            ...FEATURE_BRIEF,
+            options: [...FEATURE_BRIEF.options].reverse(),
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(reversed?.choices.find((c) => c.name === 'Accept and plan it')?.records, 'approve');
+  assert.equal(reversed?.choices.find((c) => c.name === 'Reject and close it')?.records, 'reject');
+});
+
+it('approval-choices: a three-option brief falls back instead of guessing order', () => {
+  const brief = decisionBrief(
+    planHold({
+      hold: { ...planHold().hold!, title: NEEDS_HUMAN_BRIEF.title, summary: NEEDS_HUMAN_TEXT, payload: { brief: NEEDS_HUMAN_BRIEF } },
+    }),
+  );
+  assert.equal(brief?.readable, false);
+  assert.deepEqual(
+    brief?.choices.map((c) => c.name),
+    ['Approve', 'Reject'],
+  );
+});
+
+it('approval-choices: an unreadable brief falls back to Approve and Reject', () => {
+  const brief = decisionBrief(decision());
+  assert.equal(brief?.readable, false);
+  assert.deepEqual(
+    brief?.choices.map((c) => c.name),
+    ['Approve', 'Reject'],
+  );
+});
+
+it('approval-choices: a choice whose name and recorded outcome disagree is not mapped', () => {
+  assert.equal(mapChoiceOutcome('Accept and plan it', 'reject'), null);
+  assert.equal(mapChoiceOutcome('Maybe later'), null);
+  const brief = decisionBrief(
+    planHold({
+      hold: {
+        ...planHold().hold!,
+        summary: 'Please decide somehow.',
+        payload: {
+          brief: {
+            decision: 'What should we do?',
+            options: [{ name: 'Ship it now' }, { name: 'Wait a week' }],
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(brief?.readable, false);
+  assert.equal(brief?.choices[0].name, 'Approve');
+});
+
+it('approval-choices: why now keeps only the first sentence', () => {
+  assert.equal(firstSentence('One thing. Then another.'), 'One thing.');
 });

@@ -23,12 +23,15 @@ describe('X1204 welcome', () => {
     assert.match(html, /You are Operator for the whole factory/);
     assert.match(html, /identity-provider group/);
     assert.equal(roleName(admin), 'Admin');
-    assert.equal(roleScope({ actor: 'u', roles: [], privileges: { agents: { castle: ['agents.wake'] } } }), 'the agents castle');
+    // GAP-438: an agent's owner or member is named for that agent, never for the whole factory.
+    assert.equal(roleScope({ actor: 'u', roles: [], privileges: { agents: { castle: ['agents.wake'] } } }), 'castle');
+    assert.equal(roleScope({ actor: 'u', roles: ['viewer'], privileges: { agents: { castle: ['approvals.decide', 'agents.wake'] } } }, { castle: 'Castle' }), 'Castle');
   });
   it('names a person who can only decide approvals on an agent, never "No role"', () => {
     const approver: Whoami = { actor: 'u', roles: [], privileges: { agents: { castle: ['approvals.decide'] } } };
-    assert.equal(roleName(approver), 'Agent approver');
-    assert.equal(welcomeFor(approver).role, 'Agent approver');
+    // GAP-438: deciding approvals for an agent is what its owner does, so the welcome names them its owner.
+    assert.equal(roleName(approver), 'Owner');
+    assert.equal(welcomeFor(approver).role, 'Owner');
     assert.equal(roleName({ actor: 'u', roles: [], privileges: {} }), 'No role');
   });
   it('lists only the parts this role can use', () => {
@@ -93,9 +96,16 @@ describe('X1204 once, per person, reopenable', () => {
 
 describe('X1204 setup tour', () => {
   const passed = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T12:30:00.000Z') });
-  it('AC4: the tour and next steps appear after the last step', () => {
-    const html = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} tour={<SetupTour />} />);
-    assert.ok(html.indexOf('data-testid="setup-tour"') > html.indexOf('data-step="hand-off"'));
+  it('AC4: the setup tour docks in the lower right, not at the bottom of the guide scroll', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} />);
+    assert.doesNotMatch(html, /data-testid="setup-tour"/);
+    const tour = renderToStaticMarkup(<SetupTour onSkip={() => {}} />);
+    assert.match(tour, /data-testid="setup-tour"/);
+    assert.match(tour, /data-docked="true"/);
+    assert.match(tour, /data-testid="setup-tour-dock"/);
+    assert.match(tour, /src="\/flow-mascot-3d\.png"/);
+    assert.match(tour, /Skip the tour/);
+    assert.match(tour, /Skip step/);
     assert.match(renderToStaticMarkup(<SetupTour initialIndex={SETUP_TOUR.length + 1} />), /data-testid="tour-next-steps"/);
   });
   it('is not drawn when the guide is given no tour, and can be reopened from the guide', () => {
@@ -119,14 +129,15 @@ describe('X1204 review fixes: when the tours are due', () => {
     assert.equal(setupTourDue({ ...base, admitDone: true }), true);
     assert.equal(setupTourDue({ ...base, seen: true, reopened: true }), true);
   });
-  it('the generic welcome never shows on the setup guide screen', () => {
-    assert.equal(welcomeVisible(true, 'guide'), false);
+  it('the first-login greeting shows on the setup guide, where a fresh admin lands', () => {
+    assert.equal(welcomeVisible(true, 'guide'), true);
     assert.equal(welcomeVisible(true, 'fleet'), true);
     assert.equal(welcomeVisible(false, 'fleet'), false);
+    assert.equal(welcomeVisible(false, 'guide'), false);
   });
-  it('reopening the tour from the setup guide moves off it so the welcome shows', () => {
+  it('reopening the greeting from the setup guide stays on the guide, and the greeting still shows', () => {
     const next = screenForReopenedTour('guide');
-    assert.notEqual(next, 'guide');
+    assert.equal(next, 'guide');
     assert.equal(welcomeVisible(true, next), true);
     assert.equal(screenForReopenedTour('fleet'), 'fleet');
   });
@@ -170,7 +181,7 @@ describe('TOUR-1 animated tutorial', () => {
     const h = html(1, true);
     assert.doesNotMatch(h, /tour-step/);
     assert.match(h, /data-mood="idle"/);
-    assert.match(/data-testid="tour-speech-visible">([^<]*)</.exec(h)![1], /See every agent|Your agents/);
+    assert.match(/data-testid="tour-speech-visible"[^>]*data-typed="([^"]*)"/.exec(h)![1], /See every agent|Your agents/);
     for (let i = 0; i < count; i++) assert.match(html(i, true), /data-testid="tour-primary"/);
   });
   it('AC4: controls are real buttons (keyboard reachable) and the speech is real text in a live region', () => {
@@ -205,10 +216,13 @@ describe('TOUR-1 animated tutorial', () => {
     assert.ok(h.indexOf('data-testid="tour-speech"') < h.indexOf('class="flex items-start gap-3'));
     assert.equal((h.match(/role="status"/g) ?? []).length, 1);
   });
-  it('the setup tour has no go-there action: its primary action is a plain Next', () => {
-    const h = renderToStaticMarkup(<SetupTour reducedMotion={false} initialIndex={1} />);
-    assert.match(h, /data-testid="tour-primary"[^>]*>Next</);
-    assert.doesNotMatch(h, /Take me there/);
+  it('the setup tour can take the admin to the step screen, and still offers Next', () => {
+    const plain = renderToStaticMarkup(<SetupTour reducedMotion={false} initialIndex={1} />);
+    assert.match(plain, /data-testid="tour-primary"[^>]*>Next</);
+    const guided = renderToStaticMarkup(<SetupTour reducedMotion={false} initialIndex={1} onVisit={() => {}} />);
+    assert.match(guided, /Take me there/);
+    assert.match(guided, /data-testid="tour-next"/);
+    assert.match(guided, /data-step="fleet"|Fleet Command/);
   });
   it('the typewriter reveals in steps, stops its own timer once the line is fully shown, and can be cancelled', () => {
     const run = (cancelAfter?: number) => {
@@ -276,32 +290,35 @@ describe('tour completion focus', () => {
 });
 
 describe('ORDER AC1: the tour data follows the shared first-run order', () => {
-  it('the admin next steps are titled from the shared list and keep its relative order, ending with the hand-off', async () => {
+  it('the admin next steps are Get started\'s rows (GAP-449): the same names, the shared order, ending with deploying the first agent', async () => {
     const { SETUP_NEXT_STEPS } = await import('./tour-model.js');
-    const { FIRST_RUN_ORDER, FIRST_RUN_IDS } = await import('@beercanlabs/factory-contract/first-run-order');
+    const { getStartedRows } = await import('./get-started-model.js');
+    const { FIRST_RUN_IDS } = await import('@beercanlabs/factory-contract/first-run-order');
     const ids = SETUP_NEXT_STEPS.map((s) => s.id);
-    assert.deepEqual(ids, [...FIRST_RUN_IDS]);
-    assert.equal(ids[ids.length - 1], 'hand-off');
+    assert.deepEqual(ids.filter((id) => (FIRST_RUN_IDS as readonly string[]).includes(id)), [...FIRST_RUN_IDS]);
+    assert.equal(ids[ids.length - 1], 'deploy-agent');
+    assert.ok(ids.indexOf('hand-off') < ids.indexOf('deploy-agent'));
     assert.ok(ids.indexOf('channels') < ids.indexOf('link-ids'));
-    for (const s of SETUP_NEXT_STEPS) assert.equal(s.text, FIRST_RUN_ORDER.find((o) => o.id === s.id)!.title);
+    assert.deepEqual(SETUP_NEXT_STEPS.map((s) => s.text), getStartedRows(undefined).map((r) => r.title));
   });
 });
 
 describe('ORDER AC1: the tour shows what is done and what is left', () => {
-  it('lists all six steps with Done or Left and a progress line', async () => {
+  it('lists every Get started step with Done or Left and a progress line', async () => {
     const { SetupTour } = await import('./FirstSignInTour.js');
     const html = renderToStaticMarkup(<SetupTour initialIndex={99} done={{ models: true, 'manager-model': true, 'agent-builder': false }} />);
-    assert.equal((html.match(/data-next="/g) ?? []).length, 6);
+    assert.equal((html.match(/data-next="/g) ?? []).length, 9);
     assert.equal((html.match(/data-testid="tour-step-done"/g) ?? []).length, 2);
-    assert.equal((html.match(/data-testid="tour-step-left"/g) ?? []).length, 4);
-    assert.match(html, /2 of 6 done\. Left: Add the Agent Builder, Set up channels/);
+    assert.equal((html.match(/data-testid="tour-step-left"/g) ?? []).length, 7);
+    assert.match(html, /2 of 4 required done\. Left: Add your first agent, Deploy your first agent/);
   });
   it('without a done map nothing is claimed', async () => {
     const { SetupTour } = await import('./FirstSignInTour.js');
     assert.doesNotMatch(renderToStaticMarkup(<SetupTour initialIndex={99} />), /tour-step-done|tour-progress/);
     const { tourProgress, SETUP_NEXT_STEPS } = await import('./tour-model.js');
     assert.equal(tourProgress(SETUP_NEXT_STEPS, undefined).doneCount, 0);
-    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 6 steps are done/);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 4 required steps are done/);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, { models: true, 'manager-model': true, 'hand-off': true, 'deploy-agent': true }).text, /All 4 required steps are done/);
   });
 });
 
@@ -313,6 +330,21 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
 
   it('the steps follow the shared first-run order', () => {
     assert.deepEqual(ids, ['add-models', 'manager-model', 'agent-builder', 'channels', 'link-ids', 'hand-off']);
+  });
+
+  it('GAP-408: opening setup can finish without the optional channel steps, and those steps stay listed', () => {
+    assert.equal(FIRST_RUN_STEPS.find((s) => s.id === 'channels')?.optional, true);
+    assert.equal(FIRST_RUN_STEPS.find((s) => s.id === 'link-ids')?.optional, true);
+    const done = new Set(['add-models', 'manager-model', 'agent-builder', 'hand-off']);
+    assert.equal(resumeIndex(done, FIRST_RUN_STEPS), FIRST_RUN_STEPS.length);
+    const list = checklist(done, FIRST_RUN_STEPS);
+    assert.equal(list.count, '4 of 4 required done');
+    assert.deepEqual(list.remaining, []);
+    assert.ok(list.items.some((i) => i.id === 'channels'));
+    const h = page(FIRST_RUN_STEPS.findIndex((s) => s.id === 'channels') + 1, firstRun([...done]));
+    assert.match(h, /Set up channels/);
+    assert.match(h, /web interface/);
+    assert.match(h, /4 of 4 required done/);
   });
 
   it('AC1: a step done outside the tour reads as done and the tour resumes at the first step not done', () => {
@@ -338,11 +370,11 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
   it('AC checklist: 3 steps done show 3 Done, 1 Current, the rest Left, with the count and what remains', () => {
     const done = doneStepIds(green('default_model', 'factory_manager', 'model_route', 'agent_builder', 'channels configured'));
     const list = checklist(done, FIRST_RUN_STEPS);
-    assert.deepEqual(list.items.map((i) => i.mark), ['done', 'done', 'done', 'done', 'current', 'left']);
+    assert.deepEqual(list.items.map((i) => i.mark), ['done', 'done', 'done', 'done', 'left', 'current']);
     const three = checklist(doneStepIds(green('default_model', 'factory_manager', 'model_route', 'agent_builder')), FIRST_RUN_STEPS);
-    assert.equal(three.count, '3 of 6 done');
-    assert.deepEqual(three.items.map((i) => i.mark), ['done', 'done', 'done', 'current', 'left', 'left']);
-    assert.deepEqual(three.remaining, ['Set up channels', 'Link channel ids', 'Hand off to the Agent Builder']);
+    assert.equal(three.count, '3 of 4 required done');
+    assert.deepEqual(three.items.map((i) => i.mark), ['done', 'done', 'done', 'left', 'left', 'current']);
+    assert.deepEqual(three.remaining, ['Hand off to the Agent Builder']);
   });
 
   it('R2-F1: the checklist shows every step as Left while progress is unknown', () => {
@@ -350,7 +382,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.equal((h.match(/data-check="/g) ?? []).length, 6);
     assert.equal((h.match(/data-mark="left"/g) ?? []).length, 6);
     assert.doesNotMatch(h, /data-mark="(done|current)"/);
-    assert.match(page(0, firstRun(null, { failed: true })), /data-testid="tour-checklist-count">0 of 6 done/);
+    assert.match(page(0, firstRun(null, { failed: true })), /data-testid="tour-checklist-count">0 of 4 required done/);
   });
 
   it('R2-F2: a reply that lands after the admin moved to another step is dropped', () => {
@@ -361,7 +393,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
   it('the checklist shows on every step, and each step says where to do it', () => {
     for (const i of [0, 3]) {
       const h = page(i, firstRun(['add-models']));
-      assert.match(h, /data-testid="tour-checklist-count">1 of 6 done/);
+      assert.match(h, /data-testid="tour-checklist-count">1 of 4 required done/);
       assert.equal((h.match(/data-check="/g) ?? []).length, 6);
     }
     assert.match(page(2, firstRun([])), /data-testid="tour-where">Where: the setup guide/);
@@ -394,7 +426,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.deepEqual(calls, ['mgr:what next?']);
     const h = page(1, { ...firstRun([]), ask: async () => out, initialAnswer: out });
     assert.match(h, /data-testid="tour-ask"/);
-    assert.match(h, /data-testid="tour-speech-visible">Add a model first\./);
+    assert.match(h, /data-testid="tour-speech-visible"[^>]*data-typed="Add a model first\./);
   });
 
   it('polls fetch only replies newer than the newest one seen', async () => {
@@ -435,7 +467,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
   });
 
   it('against the rows the readiness route really returns, only the first two steps can be done (the rest wait on #1256)', () => {
-    const real = ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget', 'ledger_store'].map((id) => ({ id, status: 'green' as const }));
+    const real = ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'ledger_store'].map((id) => ({ id, status: 'green' as const }));
     assert.deepEqual([...doneStepIds(real)], ['add-models', 'manager-model']);
   });
 
@@ -456,7 +488,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.deepEqual(onProgress(null, done, 1, steps, true), { celebrate: false, index: 1 });
     assert.deepEqual(onProgress(null, done, 0, steps, false), { celebrate: false, index: 3 });
     // later changes still celebrate and advance from where the admin is
-    assert.deepEqual(onProgress(done, new Set([...done, 'agent-builder']), 3, steps, true), { celebrate: true, index: 4 });
+    assert.deepEqual(onProgress(done, new Set([...done, 'agent-builder']), 3, steps, true), { celebrate: true, index: 6 });
   });
 
   it('R4-F1: the readiness poll reads at once and on each interval, reports failure, and stops when closed', async () => {

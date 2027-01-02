@@ -10,9 +10,7 @@
 // `credentialRef` names a secret already in the credential store. The value is read only to test the channel, is never
 // returned, logged or ledgered, and the ledger carries a hash of the change, not the reference's value.
 import type http from 'node:http';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { payloadHash } from '@beercanlabs/factory-ledger';
+import { StateFile, payloadHash } from '@beercanlabs/factory-ledger';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { readSecret } from './app-setup-providers.js';
 
@@ -37,6 +35,8 @@ export function credentialFitsKind(name: string, kind: ChannelKind): boolean {
 }
 const wrongKindMessage = (kind: string) => `that credential is not a ${kind} credential; name one with ${kind.toUpperCase()} as a word in its name (for example ${kind.toUpperCase()}_BOT_TOKEN)`;
 
+type ChannelDoc = { channels?: Channel[]; removedIds?: string[]; linkedVia?: Record<string, string> };
+
 /** One channel instance: a channel added again under a removed one's name is a new channel. */
 const channelKey = (c: Channel) => `${c.id}@${c.addedAt}`;
 
@@ -47,17 +47,22 @@ export class ChannelStore {
   private readonly removed = new Set<string>();
   private readonly linkedVia = new Map<string, string>();
 
-  constructor(private readonly file?: string) {
-    if (!file) return;
-    try {
-      const data = JSON.parse(readFileSync(file, 'utf8')) as { channels?: Channel[]; removedIds?: string[]; linkedVia?: Record<string, string> };
-      for (const c of data.channels ?? []) this.items.set(c.id, c);
-      for (const k of data.removedIds ?? []) this.removed.add(k);
-      for (const [k, v] of Object.entries(data.linkedVia ?? {})) this.linkedVia.set(k, v);
-    } catch (err) {
-      // Fail loudly: ignoring a corrupt file would let the next save overwrite the removed-channel history and the link map.
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('the channel file is unreadable or corrupt; repair or move it aside before starting', { cause: err });
-    }
+  private readonly file?: StateFile<ChannelDoc>;
+
+  constructor(path?: string) {
+    if (!path) return;
+    this.file = new StateFile<ChannelDoc>(path, {
+      mode: 0o600,
+      parse: (raw) => {
+        if (!raw || typeof raw !== 'object' || !Array.isArray((raw as ChannelDoc).channels)) throw new Error('not a channel list');
+        return raw as ChannelDoc;
+      },
+    });
+    // R2: a damaged file is kept, so the removed-channel history and the link map in it are not lost to the next save.
+    const data = this.file.read();
+    for (const c of data?.channels ?? []) this.items.set(c.id, c);
+    for (const k of data?.removedIds ?? []) this.removed.add(k);
+    for (const [k, v] of Object.entries(data?.linkedVia ?? {})) this.linkedVia.set(k, v);
   }
 
   list(): Channel[] {
@@ -67,12 +72,14 @@ export class ChannelStore {
     return this.items.get(id);
   }
   add(c: Channel): void {
+    this.file?.assertWritable();
     this.items.set(c.id, c);
     this.save();
   }
   remove(id: string): Channel | undefined {
     const c = this.items.get(id);
     if (!c) return undefined;
+    this.file?.assertWritable();
     this.items.delete(id);
     this.removed.add(channelKey(c));
     this.save();
@@ -86,6 +93,7 @@ export class ChannelStore {
   recordLink(provider: string, id: string, channel: Channel): void {
     const key = channelKey(channel);
     if (this.linkedVia.get(`${provider}/${id}`) === key) return;
+    this.file?.assertWritable();
     this.linkedVia.set(`${provider}/${id}`, key);
     this.save();
   }
@@ -94,7 +102,10 @@ export class ChannelStore {
     return this.linkedVia.has(`${provider}/${id}`);
   }
   forgetLink(provider: string, id: string): void {
-    if (this.linkedVia.delete(`${provider}/${id}`)) this.save();
+    if (!this.linkedVia.has(`${provider}/${id}`)) return;
+    this.file?.assertWritable();
+    this.linkedVia.delete(`${provider}/${id}`);
+    this.save();
   }
   /** True when this link was made through a channel that has since been removed. Another channel of the same kind does not clear it. */
   linkChannelRemoved(provider: string, id: string): boolean {
@@ -103,11 +114,7 @@ export class ChannelStore {
   }
 
   private save(): void {
-    if (!this.file) return;
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ channels: this.list(), removedIds: [...this.removed], linkedVia: Object.fromEntries(this.linkedVia) }), { mode: 0o600 });
-    renameSync(tmp, this.file);
+    this.file?.write({ channels: this.list(), removedIds: [...this.removed], linkedVia: Object.fromEntries(this.linkedVia) });
   }
 }
 

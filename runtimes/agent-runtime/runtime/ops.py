@@ -64,19 +64,19 @@ OPS: list[tuple[str, str, str, str, dict]] = [
         "Search the skill catalog before writing a new skill.",
         {"type": "object", "properties": {"query": {"type": "string"}, "capability": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}},
     ),
-    ("validate_skill_package", "skills.build", "validate_package", "Validate a skill package (static checks and its own tests) without saving it. Returns diagnostics to fix.", _FILES),
+    ("validate_skill_package", "skills.build", "validate_package", "Validate a skill package without saving it. Returns diagnostics to fix, or valid with dryRun. The tests and dry run take a few minutes in the factory's isolated test stage: while dryRun.state is running or busy, validate the same package again later to read the result. Say it was run or tested only when dryRun.ran is true.", _FILES),
     (
         "register_skill_package",
         "skills.build",
         "register_package",
-        "Register a validated skill package for the person's own use. Never claim it was registered unless this returned ok.",
+        "Register a validated skill package for the person. It then waits for the factory's checks and a person's approval before it can be attached. Never claim it was registered unless this returned ok, or that it is ready to use.",
         _FILES,
     ),
     (
         "attach_skill",
         "skills.build",
         "attach_skill",
-        "Attach a registered skill version to an agent the person owns.",
+        "Attach an approved skill version to an agent the person owns.",
         {
             "type": "object",
             "properties": {"agentId": {"type": "string"}, "skillId": {"type": "string"}, "version": {"type": "string"}},
@@ -106,7 +106,7 @@ OPS: list[tuple[str, str, str, str, dict]] = [
         "setup_action",
         "factory.setup",
         "setup_action",
-        "Run one first-run action as the person you are talking to, with their own privileges. `op` is the route operation (for example admit_catalog_model, set_default_model, set_spend_budgets, assign_agent_role, create_grant, set_idp_config); `params` holds path values, `body` the request body. Risky actions return confirmation_required with a card: tell the person what it says, wait for them to confirm, then repeat the identical call plus confirmationId. A 403 means the person has no role: name the admins to ask, do not retry. Never claim a change happened unless a call returned ok.",
+        "Run one first-run action as the person you are talking to, with their own privileges. `op` is the route operation (for example get_spend_budgets, list_grants, get_agent_role_assignments, admit_catalog_model, set_default_model, set_spend_budgets, assign_agent_role, create_grant, set_idp_config); `params` holds path values, `body` the request body. Reads run at once and need no confirmation. Risky actions return confirmation_required with a card: tell the person what it says, wait for them to confirm, then repeat the identical call plus confirmationId. A 403 means the person has no role: name the admins to ask, do not retry. Never claim a change happened unless a call returned ok.",
         {
             "type": "object",
             "properties": {

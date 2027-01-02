@@ -59,7 +59,7 @@ export function subscriptionTabsFor(whoami: Whoami | null | undefined): Subscrip
     tabs.push({
       id: 'personal',
       label: 'My Subscriptions',
-      description: 'Connect your own ChatGPT or Grok subscription ($0 BYOM) for your personal agents.',
+      description: 'Connect your own ChatGPT or Grok subscription ($0) for your personal agents.',
     });
   }
   if (canReadAllSubscriptions(whoami) || canManageFactorySubscriptions(whoami)) {
@@ -71,7 +71,7 @@ export function subscriptionTabsFor(whoami: Whoami | null | undefined): Subscrip
     tabs.push({
       id: 'fleet',
       label: 'All Connections (Audit)',
-      description: 'Fleet-wide audit view across both factory-shared and personal BYOM connections.',
+      description: 'Every connection in the factory, shared and personal.',
     });
   }
   return tabs;
@@ -342,18 +342,110 @@ export function catalogModelsForConnection(
   return conn.catalogModels ? [...conn.catalogModels] : [];
 }
 
+export interface AgentTokenUsage {
+  agentId: string;
+  dayTokens: number;
+  dayCalls: number;
+  monthTokens: number;
+  monthCalls: number;
+}
+
 export interface ConnectionTokenUsageSummary {
   dayTokens: number;
   dayCalls: number;
   monthTokens: number;
   monthCalls: number;
-  byAgent: Array<{
-    agentId: string;
-    dayTokens: number;
-    dayCalls: number;
-    monthTokens: number;
-    monthCalls: number;
-  }>;
+  byAgent: AgentTokenUsage[];
+}
+
+/** E1.4: an ephemeral helper run id is `<template>.helper.<hex>`. */
+export const HELPER_RUN_ID = /^[a-z0-9][a-z0-9_-]*\.helper\.[0-9a-f]+$/i;
+
+export function isHelperRunId(agentId: string): boolean {
+  return HELPER_RUN_ID.test(agentId);
+}
+
+export interface UsageTableRow {
+  id: string;
+  label: string;
+  kind: 'agent' | 'helpers';
+  helperCount?: number;
+  dayTokens: number;
+  dayCalls: number;
+  monthTokens: number;
+  monthCalls: number;
+}
+
+/** Rank usage by tokens this month. Helper run ids roll into one "Helper runs" row. */
+export function rollupUsageRows(rows: readonly AgentTokenUsage[]): UsageTableRow[] {
+  const agents: UsageTableRow[] = [];
+  let helperCount = 0;
+  let helperDayTokens = 0;
+  let helperDayCalls = 0;
+  let helperMonthTokens = 0;
+  let helperMonthCalls = 0;
+  for (const row of rows) {
+    if (isHelperRunId(row.agentId)) {
+      helperCount += 1;
+      helperDayTokens += row.dayTokens;
+      helperDayCalls += row.dayCalls;
+      helperMonthTokens += row.monthTokens;
+      helperMonthCalls += row.monthCalls;
+      continue;
+    }
+    agents.push({
+      id: row.agentId,
+      label: row.agentId,
+      kind: 'agent',
+      dayTokens: row.dayTokens,
+      dayCalls: row.dayCalls,
+      monthTokens: row.monthTokens,
+      monthCalls: row.monthCalls,
+    });
+  }
+  if (helperCount > 0) {
+    agents.push({
+      id: 'helper-runs',
+      label: `Helper runs (${helperCount})`,
+      kind: 'helpers',
+      helperCount,
+      dayTokens: helperDayTokens,
+      dayCalls: helperDayCalls,
+      monthTokens: helperMonthTokens,
+      monthCalls: helperMonthCalls,
+    });
+  }
+  return agents.sort((a, b) => b.monthTokens - a.monthTokens || a.label.localeCompare(b.label));
+}
+
+export function usageDisclosureCount(rows: readonly UsageTableRow[]): string {
+  const agents = rows.filter((r) => r.kind === 'agent').length;
+  const helpers = rows.find((r) => r.kind === 'helpers')?.helperCount ?? 0;
+  const parts: string[] = [];
+  if (agents > 0) parts.push(`${agents} agent${agents === 1 ? '' : 's'}`);
+  if (helpers > 0) parts.push(`${helpers} helper run${helpers === 1 ? '' : 's'}`);
+  return parts.join(', ');
+}
+
+export function usageRowsMonthTotal(rows: readonly UsageTableRow[]): number {
+  return rows.reduce((sum, row) => sum + row.monthTokens, 0);
+}
+
+/** Overview chips: same helper roll-up as the card table, ranked by tokens this month. */
+export function topAgentsRolledUp(
+  agents: SubscriptionSpendReport['agents'] | undefined,
+  limit = 5,
+): Array<{ id: string; label: string; monthTokens: number }> {
+  const rows = Object.entries(agents ?? {}).map(([agentId, usage]) => ({
+    agentId,
+    dayTokens: usage.day?.totalTokens ?? 0,
+    dayCalls: usage.day?.calls ?? 0,
+    monthTokens: usage.month?.totalTokens ?? 0,
+    monthCalls: usage.month?.calls ?? 0,
+  }));
+  return rollupUsageRows(rows)
+    .slice(0, limit)
+    .map((row) => ({ id: row.id, label: row.label, monthTokens: row.monthTokens }));
 }
 
 export function subscriptionSpendTotals(spend?: SubscriptionSpendReport | null): {
@@ -437,11 +529,11 @@ export function formatSubscriptionApiError(err: unknown): string {
     if (code === 'user_principal_required') {
       return (
         msg ||
-        'Personal BYOM subscriptions require signing in as a canonical user principal (or using Admin Act-As for a user:<id>).'
+        'To connect your own subscription, sign in with your own account (an admin can act as you).'
       );
     }
     if (code === 'personal_model_price_immutable') {
-      return msg || 'Personal BYOM subscription models have a fixed immutable $0 price.';
+      return msg || 'Models from your own subscription always cost $0.';
     }
     if (msg) return `${msg} (${code})`;
     return `${err.message} (HTTP ${err.status})`;

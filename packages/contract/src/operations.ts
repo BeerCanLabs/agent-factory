@@ -970,6 +970,18 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
     },
   },
   {
+    name: 'get_spend_by_work',
+    description: 'What the factory spent on AI models in a calendar month, split by what started the work: conversations, schedules, background tasks, helpers, other agents, events and checks.',
+    privilege: 'spend.read',
+    mutating: false,
+    method: 'GET',
+    pathTemplate: '/api/v1/spend/work',
+    parameters: {
+      type: 'object',
+      properties: { period: { type: 'string', enum: ['current', 'last'], description: 'Which month. Default current.' } },
+    },
+  },
+  {
     name: 'get_compute_spend',
     description: 'Infrastructure (compute) spend.',
     privilege: 'spend.read',

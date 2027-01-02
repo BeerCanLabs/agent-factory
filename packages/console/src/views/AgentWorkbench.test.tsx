@@ -74,7 +74,7 @@ describe('#782 AgentWorkbench conversation DMs', () => {
         onSelectAgent={() => {}}
         onRefresh={() => {}}
         unreadCount={2}
-        initialTab="runtime"
+        initialTab="status"
       />,
     );
     assert.match(html, /data-unread-badge="donna"/);
@@ -114,23 +114,23 @@ describe('E5-S2 conversation tab names why no reply can arrive', () => {
     const html = render('no_agent_running');
     assert.match(html, /data-reply-cause="no_agent_running"/);
     assert.match(html, /No agent is running/);
-    assert.match(html, /Open Lifecycle to see why it is not running/);
+    assert.match(html, /Open Status to see why it is not running/);
     assert.doesNotMatch(html, /deploy or start/i);
   });
 
-  it('AC a: a PENDING_BUDGET agent points to the budget notice, not Lifecycle', () => {
+  it('AC a: a PENDING_BUDGET agent points to the budget notice, not Status', () => {
     const budget: AgentRecord = { ...donna, state: 'PENDING_BUDGET' };
     const html = renderToStaticMarkup(
       <AgentWorkbench agent={budget} agents={[budget]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="terminal" initialCause="no_agent_running" />,
     );
-    assert.match(html, /budget is raised on Fleet or FinOps/);
-    assert.doesNotMatch(html, /Open Lifecycle/);
+    assert.match(html, /an admin uses Set budget at the top of this page/);
+    assert.doesNotMatch(html, /Open Status/);
   });
 
   it('AC b: no model route shows that sentence and a next action', () => {
     const html = render('no_model_route');
     assert.match(html, /data-reply-cause="no_model_route"/);
-    assert.match(html, /no model route/i);
+    assert.match(html, /has no AI model to use/i);
     assert.match(html, /Models/);
   });
 
@@ -158,10 +158,80 @@ describe('E1-S2 no submind wording in the workbench', () => {
 describe('X1207 (#1207) house staff detail', () => {
   it('shows the fixed privilege set and "No budget applies"', () => {
     const staff: AgentRecord = { ...donna, id: 'agent-builder', name: 'Agent Builder', budgetExempt: true, houseStaff: true, houseStaffPrivileges: ['agents.create', 'agents.settings.set'], houseStaffNote: 'House staff do only their own job. No role, group or skill widens them.' };
-    const html = renderToStaticMarkup(<AgentWorkbench agent={staff} agents={[staff]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    const chat = renderToStaticMarkup(<AgentWorkbench agent={staff} agents={[staff]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.doesNotMatch(chat, /data-house-staff="agent-builder"/);
+    const html = renderToStaticMarkup(<AgentWorkbench agent={staff} agents={[staff]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="status" />);
     assert.match(html, /data-house-staff="agent-builder"/);
-    assert.match(html, /agents\.create/);
+    assert.match(html, /create agents/);
+    assert.match(html, /change agents(&#x27;|')? settings/);
+    assert.doesNotMatch(html, /agents\.create|agents\.settings\.set/);
     assert.match(html, /No budget applies/);
-    assert.match(html, /No role, group or skill widens them/);
+    assert.match(html, /no role, group, skill or setting adds to it/);
+  });
+});
+
+describe('#1329 readable web chat', () => {
+  const desk: AgentRecord = { id: 'desk', name: 'Front Desk', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+  const finley: AgentRecord = { id: 'finley', name: 'Chuck Finley', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+
+  it('renders a Chat tab, message bubbles, Markdown, and a human placeholder', () => {
+    const replies: ConsoleReplyItem[] = [
+      {
+        seq: 1,
+        turnId: 't1',
+        runId: 'r1',
+        content: '# Plan\n\n| Item | State |\n| --- | --- |\n| Chat | Ready |\n\n- keep tables\n\nHello **Donna**\n[no tools called]',
+        footnote: '[no tools called]',
+        at: '2026-12-21T16:50:10.605Z',
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <AgentWorkbench agent={donna} agents={[donna]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="terminal" initialReplies={replies} />,
+    );
+    assert.match(html, />Chat</);
+    assert.doesNotMatch(html, /Live Mailbox &amp; Terminal/);
+    assert.match(html, /placeholder="Message Donna\.\.\."/);
+    assert.doesNotMatch(html, /Inject follow-up turn into warm container mailbox/);
+    assert.match(html, /data-entry-kind="reply"/);
+    assert.match(html, /<h1[^>]*>Plan<\/h1>/);
+    assert.match(html, /<table[\s\S]*Chat[\s\S]*Ready/);
+    assert.match(html, /<strong>Donna<\/strong>/);
+    assert.doesNotMatch(html, /\[no tools called\]/);
+    assert.doesNotMatch(html, /\[2026-12-21T16:50:10\.605Z\]/);
+    assert.match(html, /<time dateTime="2026-12-21T16:50:10.605Z">[^<]+<\/time>/);
+    assert.doesNotMatch(html, /Agent &gt;&gt;/);
+  });
+
+  it('labels a holder reply as speaking for the open agent', () => {
+    const replies: ConsoleReplyItem[] = [
+      { seq: 2, turnId: 't2', runId: 'r2', content: 'Budget is on track.', at: '2026-12-21T16:51:00.000Z', agentId: 'finley' },
+    ];
+    const html = renderToStaticMarkup(
+      <AgentWorkbench
+        agent={desk}
+        agents={[desk, finley]}
+        onSelectAgent={() => {}}
+        onRefresh={() => {}}
+        initialTab="terminal"
+        initialReplies={replies}
+      />,
+    );
+    assert.match(html, /Chuck Finley \(for Front Desk\)/);
+  });
+
+  it('shows a hand-off banner with Return to the open agent', () => {
+    const html = renderToStaticMarkup(
+      <AgentWorkbench
+        agent={desk}
+        agents={[desk, finley]}
+        onSelectAgent={() => {}}
+        onRefresh={() => {}}
+        initialTab="terminal"
+        initialHandoff={{ holder: 'finley', frontDoor: 'desk' }}
+      />,
+    );
+    assert.match(html, /data-handoff-banner="desk"/);
+    assert.match(html, /You(?:'|&#x27;)re talking with Chuck Finley/);
+    assert.match(html, /Return to Front Desk/);
   });
 });

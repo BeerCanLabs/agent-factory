@@ -20,9 +20,9 @@ import { payloadHash } from '@beercanlabs/factory-ledger';
 import { authorize } from '@beercanlabs/factory-bouncer';
 import type { Role, Principal } from '@beercanlabs/factory-auth';
 import type { Run } from '@beercanlabs/factory-property-manager';
-import { effectiveGrantsForActor, json, readJson, type FactoryState } from './app.js';
+import { defaultModelOf, effectiveGrantsForActor, json, readJson, type FactoryState } from './app.js';
 import { confirmationGate } from './delegated-actions.js';
-import { createFromConfiguration, delegatedOpsOf, discardCreated, resolveAgentOwnershipOnSubmit, type ResolvedAgentOwnership } from './agent-creation.js';
+import { NO_DEFAULT_MODEL, createFromConfiguration, delegatedOpsOf, discardCreated, resolveAgentOwnershipOnSubmit, type ResolvedAgentOwnership } from './agent-creation.js';
 import { adoptContextForAgent, skillRegistry, adoptionStore, requestAdoptionFor, activeDefaultSkills } from './skills.js';
 
 export const ARCHETYPES = ['purpose-built', 'personal-assistant', 'team-member'] as const;
@@ -257,6 +257,8 @@ export function validateBuilderSpec(state: FactoryState, spec: unknown, caller?:
     }
   }
 
+  if (!(typeof s.model === 'string' && s.model.trim()) && !defaultModelOf(state)) return { ok: false, status: 409, ...NO_DEFAULT_MODEL };
+
   return { ok: true, valid: true, adoptableSkillIds, skillsToAdopt };
 }
 
@@ -318,15 +320,15 @@ export async function handleAgentBuilder(
       ? state.modelStore.listOffered().map((m) => m.name)
       : Object.keys(state.modelCatalog ?? {});
 
-    const defaultModel = state.modelStore?.getDefault() ?? state.defaultModel ?? 'gemini-2.0-flash';
+    const defaultModel = defaultModelOf(state);
 
     json(res, 200, {
       ok: true,
       archetypes: [...ARCHETYPES],
       skills,
       defaultSkills: activeDefaultSkills(state),
-      models: models.length ? models : [defaultModel],
-      defaultModel,
+      models: models.length || !defaultModel ? models : [defaultModel],
+      defaultModel: defaultModel ?? null,
     });
     return;
   }

@@ -29,7 +29,8 @@ TOOL_NAMES = frozenset({START_TOOL_NAME, STATUS_TOOL_NAME})
 
 DEFAULT_MAX_CONCURRENT = 2
 DEFAULT_MAX_QUEUED = 3
-# A background task gets more model rounds than a chat turn (the loop's MAX_ROUNDS), its own budget of steps.
+# A background task gets more model rounds than a chat turn (the loop's MAX_ROUNDS), its own budget of steps. A run that is
+# itself a job has JOB_MAX_ROUNDS.
 BACKGROUND_MAX_ROUNDS = 12
 MAX_TASK_CHARS = 8000
 MAX_SUMMARY_CHARS = 120
@@ -163,9 +164,11 @@ class BackgroundTasks:
         task = args.get("task")
         if not isinstance(task, str) or not task.strip():
             return json.dumps({"error": "task is required"})
+        if len(task.strip()) > MAX_TASK_CHARS:
+            return json.dumps({"error": f"task_too_long: the task is {len(task.strip())} characters; the limit is {MAX_TASK_CHARS}. Nothing was started."})
         summary = args.get("summary")
         summary = summary.strip()[:MAX_SUMMARY_CHARS] if isinstance(summary, str) and summary.strip() else task.strip()[:MAX_SUMMARY_CHARS]
-        return json.dumps(self.start(payload, task.strip()[:MAX_TASK_CHARS], summary))
+        return json.dumps(self.start(payload, task.strip(), summary))
 
     # -- the work -------------------------------------------------------------------------------------------------
     def start(self, payload: dict, task: str, summary: str) -> dict:

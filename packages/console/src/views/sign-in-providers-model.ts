@@ -1,3 +1,4 @@
+import { failed, friendlyText } from '../components/friendly-error.js';
 import type { GroupMapping, IdpProviderView } from '../api/client.js';
 
 /** #944: what an admin can add from the console (Meta stays API-only, as in first-run setup). */
@@ -83,7 +84,7 @@ export async function saveMappings(
   try {
     return { ok: true, mappings: (await put(provider, mappings)).mappings };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: friendlyText(failed('save the group mappings', e)) };
   }
 }
 

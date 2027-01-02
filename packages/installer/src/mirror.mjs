@@ -22,11 +22,12 @@ export const MIRRORED = {
   gatekeeper_ingress_image: 'factory-gatekeeper-ingress',
   console_image: 'factory-console',
   shared_runtime_image: 'factory-agent-runtime',
+  workspace_image: 'factory-agent-runtime', // RT10: the runtime with a workspace, beside it in the same repository
   otel_collector_image: 'factory-otel-collector',
 };
 
 /** Must equal the landing zone's default for var.otel_collector_image (a test checks it). */
-export const DEFAULT_OTEL_COLLECTOR = 'public.ecr.aws/aws-observability/aws-otel-collector:v0.43.3';
+export const DEFAULT_OTEL_COLLECTOR = 'public.ecr.aws/aws-observability/aws-otel-collector@sha256:8aa9ea5f67b8d318f7d6af24677e3c70f7098bc0631147cb5fa91addbe980b06'; // v0.43.3
 
 export const CRANE_VERSION = 'v0.22.1';
 // sha256 of go-containerregistry_<OS>_<arch>.tar.gz from the v0.22.1 release (checksums.txt), pinned here so the
@@ -58,7 +59,12 @@ export function mirrorTarget(rec, key) {
   const p = parseRef(src);
   const repo = MIRRORED[key];
   const dst = p.digest ? `${privateRegistry(rec)}/${repo}@${p.digest}` : `${privateRegistry(rec)}/${repo}:${p.tag}`;
-  return { key, src, dst, repo, digest: p.digest, tag: p.tag, mirrored: true };
+  // RT1: the runtime keeps its commit tag in the private registry, and is copied by the digest the signed release names.
+  if (key === 'shared_runtime_image' && !p.digest) {
+    const digest = rec.images?.shared_runtime_digest;
+    return { key, src: digest ? `${p.host}/${p.path}@${digest}` : src, dst, repo, tag: p.tag, want: digest, mirrored: true };
+  }
+  return { key, src, dst, repo, digest: p.digest, tag: p.tag, want: p.digest, mirrored: true };
 }
 
 export const mirrorTargets = (rec) => Object.keys(MIRRORED).map((k) => mirrorTarget(rec, k)).filter(Boolean);
@@ -126,7 +132,7 @@ export function ensureRepos(rec, names, runImpl = run) {
 const repoAddr = (name) => `aws_ecr_repository.repo["${name.replace(/^factory-/, '')}"]`;
 
 /** Platform repositories (all are in the landing zone's aws_ecr_repository.repo) that exist in AWS but not yet in its Terraform state: ones this installer just created, and hand-made ones in older deployments. */
-export function unmanagedRepos(rec, { tf, dir, tfEnv, names = Object.values(MIRRORED), runImpl = run }) {
+export function unmanagedRepos(rec, { tf, dir, tfEnv, names = [...new Set(Object.values(MIRRORED))], runImpl = run }) {
   const state = runImpl(tf, ['state', 'list'], { cwd: dir, env: tfEnv, allowFail: true }).out || '';
   const inState = new Set(state.split('\n').map((l) => l.trim()).filter(Boolean));
   return existingRepos(rec, names, runImpl).filter((n) => !inState.has(repoAddr(n)));
@@ -146,6 +152,8 @@ export async function mirrorImages(rec, { say = console.log, runImpl = run, cran
   const todo = mirrorTargets(rec).filter((t) => t.mirrored);
   const out = { copied: [], skipped: [] };
   if (!todo.length) return out;
+  const unnamed = todo.find((t) => t.key === 'shared_runtime_image' && !t.want);
+  if (unnamed) throw new Error('images.shared_runtime_digest is missing: the release does not say which runtime image it was signed with; nothing was applied');
   const bin = crane || (await ensureCrane({ say, runImpl }));
   const cfg = mkdtempSync(join(tmpdir(), 'factory-mirror-'));
   const env = { DOCKER_CONFIG: cfg };
@@ -153,7 +161,7 @@ export async function mirrorImages(rec, { say = console.log, runImpl = run, cran
     const pw = runImpl('aws', ['ecr', 'get-login-password'], { env: awsEnv(rec) }).out.trim();
     runImpl(bin, ['auth', 'login', privateRegistry(rec), '-u', 'AWS', '--password-stdin'], { env, input: pw });
     for (const t of todo) {
-      const want = t.digest || runImpl(bin, ['digest', t.src], { env }).out.trim();
+      const want = t.want || runImpl(bin, ['digest', t.src], { env }).out.trim();
       if (existingDigest(rec, t, runImpl) === want) { out.skipped.push(t.key); say(`  mirror ${t.key}: already in ${t.repo} (${want.slice(0, 19)}...)`); continue; }
       say(`  mirror ${t.key}: ${t.src} -> ${t.repo}`);
       runImpl(bin, ['copy', t.src, t.dst], { env });

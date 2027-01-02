@@ -17,7 +17,8 @@ mock_provider "google" {
 }
 
 variables {
-  project_id               = "example-factory"
+  project_id                = "example-factory"
+  agent_identity_project_id = "example-factory-agents"
   ingress_mode             = "cidrs"
   ingress_cidrs            = ["192.0.2.0/24"]
   auth_hostname            = "auth.example.com"
@@ -35,8 +36,8 @@ run "no_tier_defaults" {
   command = plan
 
   assert {
-    condition     = var.enable_load_balancer == true && var.enable_cloud_armor == true && var.console_min_instances == 1 && var.ingress_cpu_idle == true && var.enable_cloudflare_tunnel == false && var.cloudflare_tunnel_token_secret_name == "" && var.egress_mode == "dual_homed" && var.gatekeeper_egress_machine_type == "e2-small" && var.ledger_retention_days == 365
-    error_message = "no-tier defaults must keep LB, Armor, warm console, dual_homed e2-small, tunnel off, 365-day ledger retention"
+    condition     = var.enable_load_balancer == true && var.enable_cloud_armor == true && var.console_min_instances == 1 && var.ingress_cpu_idle == false && var.enable_cloudflare_tunnel == false && var.cloudflare_tunnel_token_secret_name == "" && var.egress_mode == "dual_homed" && var.gatekeeper_egress_machine_type == "e2-small" && var.ledger_retention_days == 365
+    error_message = "no-tier defaults must keep LB, Armor, warm console, always-allocated ingress CPU, dual_homed e2-small, tunnel off, 365-day ledger retention"
   }
   assert {
     condition     = length(google_compute_global_address.front_door) == 1 && length(google_compute_security_policy.front_door) == 1
@@ -55,8 +56,8 @@ run "no_tier_defaults" {
     error_message = "no-tier default does not add the cloudflared sidecar"
   }
   assert {
-    condition     = length(google_logging_project_bucket_config.default) == 0
-    error_message = "no-tier default does not rewrite Cloud Logging retention"
+    condition     = google_logging_project_bucket_config.default.retention_days == 30
+    error_message = "no-tier default keeps 30-day Cloud Logging retention"
   }
   assert {
     condition     = google_storage_bucket.ledger_worm.retention_policy[0].retention_period == 365 * 24 * 3600
@@ -254,6 +255,7 @@ run "enterprise" {
     egress_mode                    = "nat"
     gatekeeper_egress_machine_type = "e2-medium"
     ledger_retention_days          = 730
+    log_retention_days             = 365
     enable_cloudflare_tunnel       = false
   }
 
@@ -274,7 +276,7 @@ run "enterprise" {
     error_message = "Enterprise keeps Cloud Load Balancing and Cloud Armor"
   }
   assert {
-    condition     = google_storage_bucket.ledger_worm.retention_policy[0].retention_period == 730 * 24 * 3600 && google_logging_project_bucket_config.default[0].retention_days == 730
+    condition     = google_storage_bucket.ledger_worm.retention_policy[0].retention_period == 730 * 24 * 3600 && google_logging_project_bucket_config.default.retention_days == 365
     error_message = "Enterprise lengthens ledger and Cloud Logging retention"
   }
 }
@@ -290,6 +292,7 @@ run "enterprise_cloudflare" {
     egress_mode                         = "nat"
     gatekeeper_egress_machine_type      = "e2-medium"
     ledger_retention_days               = 730
+    log_retention_days                  = 365
     enable_cloudflare_tunnel            = true
     cloudflare_tunnel_token_secret_name = "factory-prod-CLOUDFLARE_TUNNEL_TOKEN"
   }

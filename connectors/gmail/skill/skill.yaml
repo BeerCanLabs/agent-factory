@@ -1,0 +1,69 @@
+spec: 1
+id: gmail
+version: 1.3.0
+name: Gmail
+description: Search Gmail, create drafts, and read Google Calendar through the factory gatekeeper-egress. Direct sending stays gated. Calendar writes stay off.
+language: python
+entry: gmail
+dataClass: protected
+dataCategory: mail
+requires:
+  routes: [google-gmail, google-calendar]
+  connections:
+    - provider: google
+      scopes:
+        - https://www.googleapis.com/auth/gmail.readonly
+        - https://www.googleapis.com/auth/gmail.compose
+        - https://www.googleapis.com/auth/calendar.readonly
+actions:
+  - id: search_mail
+    route: google-gmail
+    method: GET
+    path: /gmail/v1/users/{userId}/threads
+    hold: false
+  - id: read_thread
+    route: google-gmail
+    method: GET
+    path: /gmail/v1/users/{userId}/threads/{threadId}
+    hold: false
+  - id: read_attachment
+    route: google-gmail
+    method: GET
+    path: /gmail/v1/users/{userId}/messages/{messageId}/attachments/{attachmentId}
+    hold: false
+  - id: create_draft
+    route: google-gmail
+    method: POST
+    path: /gmail/v1/users/{userId}/drafts
+    hold: false
+  # Every way Gmail sends mail, uploads and batches included. `**` is any path.
+  - id: send_message
+    route: google-gmail
+    method: POST
+    path: /**/messages/send
+    hold: true
+  - id: send_draft
+    route: google-gmail
+    method: POST
+    path: /**/drafts/send
+    hold: true
+  - id: batch_requests
+    route: google-gmail
+    method: POST
+    path: /**/batch/**
+    hold: true
+  - id: list_calendars
+    route: google-calendar
+    method: GET
+    path: /users/me/calendarList
+    hold: false
+  - id: list_calendar_events
+    route: google-calendar
+    method: GET
+    path: /calendars/{calendarId}/events
+    hold: false
+smoke:
+  action: search_mail
+  input:
+    dryRun: true
+  dryRun: true

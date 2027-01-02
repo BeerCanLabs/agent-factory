@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { validateCartridge, classifySecrets, canonicalArchetype, type Archetype, connectionSchema, secretDeclarations, AGENT_KINDS, parseAgentKind, ROLE_NAME, ROUTE_ID, type AgentKind, type Surface, type Cartridge, type SecretsManifest, type Connection, type SecretDeclaration } from '@beercanlabs/factory-contract';
+import { StateFile, stateFileNames } from '@beercanlabs/factory-ledger';
+import { validateCartridge, classifySecrets, canonicalArchetype, type Archetype, connectionSchema, secretDeclarations, AGENT_KINDS, parseAgentKind, ROLE_NAME, addonDeclarationSchema, isSkillRoute, skillActionSchema, type AddonGrants, type SkillAction, type AgentKind, type Surface, type Cartridge, type SecretsManifest, type Connection, type SecretDeclaration } from '@beercanlabs/factory-contract';
 
 export { AGENT_KINDS, parseAgentKind };
 export type { AgentKind };
@@ -20,6 +21,24 @@ export type AgentCategory = 'user' | 'builtin';
  * budget, purge and egress exemptions keep keying on them (a run can never carry one, but nothing may impersonate one).
  */
 export const SYSTEM_SERVICE_IDS: ReadonlySet<string> = new Set(['gatekeeper-ingress', 'keymaster']);
+
+/**
+ * X1207: house staff carry no per-agent budget. The Property Manager's wake path cannot import the control plane, so
+ * the ids live here beside the system-service exemptions. The manager id is spelled in parts so CL2's mention count
+ * stays pinned to the admit module. Privilege sets stay in the control plane; this set is only the identity.
+ */
+const HOUSE_STAFF_MANAGER_ID = ['factory', 'manager'].join('-');
+export const HOUSE_STAFF_IDS: ReadonlySet<string> = new Set([
+  HOUSE_STAFF_MANAGER_ID,
+  'agent-builder',
+  'skill-builder',
+  'personal-trainer',
+  'finley',
+]);
+
+export function isHouseStaffId(agentId: string | undefined): boolean {
+  return agentId !== undefined && HOUSE_STAFF_IDS.has(agentId.toLowerCase());
+}
 
 /**
  * `doctor` and `coach` used to be built-in agent rows with no code behind them (GAP-114): triage is the Inspector's
@@ -108,6 +127,8 @@ export type AgentRecord = {
   deployedCommit?: string;
   /** RT1 / TSK-280: The base runtime version deployed to this agent. */
   deployedRuntime?: { repo: string; commit: string; image: string };
+  /** RT10: the workspace image this agent's image was made from; absent when it has no workspace. */
+  deployedWorkspace?: string;
   /** The semantic version currently installed (e.g. 1.0.0; default 0.1.0 for unversioned). */
   installedVersion?: string;
   /** True when a newer release is detected. */
@@ -137,8 +158,18 @@ export type AgentRecord = {
    * without that skill resumes it; an agent paused for any other reason is never resumed by a skill change.
    */
   pausedForSkill?: string;
-  /** Outcome of the last admission build of `commit`. */
-  admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string };
+  /**
+   * While a deploy's smoke check runs: what the agent ran before, since the fields themselves name the new version already.
+   * Gone when the deploy has ended; a start that finds it puts it back.
+   */
+  lastGood?: Pick<AgentRecord, 'artifact' | 'deployedCommit' | 'deployedSkills' | 'deployedRuntime' | 'deployedWorkspace' | 'createdFrom' | 'repo' | 'commit'>;
+  /**
+   * The registered compute may name another image than `artifact`: a deploy is under way, or was cut off, or could not put
+   * the old image back. Until a deploy or its rollback has ended well, an apply always deploys and the runtime is not up to date.
+   */
+  computeUncertain?: true;
+  /** Outcome of the last admission build of `commit`. `held` is the pause or isolation an apply started from, for a restart that cuts the apply off. */
+  admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string; held?: 'PAUSED' | 'ISOLATED' };
   /** Last 10 image builds started for this agent's deploys, newest first (KPF F3, #604). */
   builds?: AgentBuildRecord[];
   /** Connections the cartridge declares (§6.11 K1): provider plus scopes. A request shown to admins, not a grant. */
@@ -146,7 +177,7 @@ export type AgentRecord = {
   /** Static credentials the cartridge declares (§6.11 K5.1): name, and source and description when given. */
   credentials?: SecretDeclaration[];
   /** Egress the cartridge declares (E7 request, E8 ceiling). Shown to the admin who sets policy; never a grant. */
-  egress?: { routes: string[]; hosts: string[] };
+  egress?: { routes: string[]; hosts: string[]; addons?: AddonGrants; actions?: SkillAction[] };
   /**
    * E12: the roles the cartridge declares (what each may use), as admitted. An admin assigns people to them; the
    * gatekeeper-egress applies them. `Owner` is declared here but never assigned: it comes from ownership.
@@ -175,13 +206,22 @@ export type DeclaredRole = { name: string; description?: string; skills: Record<
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.length > 0) : []);
 
-/** The egress a cartridge body declares (`egress.routes`, `egress.hosts`), when it declares any. */
-export function egressOf(cartridge: { egress?: unknown }): { egress?: { routes: string[]; hosts: string[] } } {
+/** The egress a cartridge body declares (`egress.routes`, `egress.hosts`, `egress.addons`, `egress.actions`), when it declares any. */
+export function egressOf(cartridge: { egress?: unknown }): { egress?: { routes: string[]; hosts: string[]; addons?: AddonGrants; actions?: SkillAction[] } } {
   const e = cartridge.egress;
   if (!e || typeof e !== 'object') return {};
   const routes = strings((e as { routes?: unknown }).routes);
   const hosts = strings((e as { hosts?: unknown }).hosts);
-  return routes.length || hosts.length ? { egress: { routes, hosts } } : {};
+  // §6.20 AS6: a declaration that is not well formed declares nothing, so nothing can be granted on it.
+  const declared = addonDeclarationSchema.safeParse((e as { addons?: unknown }).addons ?? {});
+  const addons = declared.success && Object.keys(declared.data).length ? declared.data : undefined;
+  // E11: the same for one action: it is left out, and so can never be granted.
+  const actions = (Array.isArray((e as { actions?: unknown }).actions) ? ((e as { actions: unknown[] }).actions) : []).flatMap((a) => {
+    const parsed = skillActionSchema.safeParse(a);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const asked = [...new Set([...routes, ...actions.map((a) => a.route)])];
+  return asked.length || hosts.length || addons ? { egress: { routes: asked, hosts, ...(addons ? { addons } : {}), ...(actions.length ? { actions } : {}) } } : {};
 }
 
 /** A skill id as a role may name it: `*`, or a plain id. Anything else (`__proto__`, a path) is not a skill. */
@@ -246,7 +286,7 @@ export function skillRoutesOf(cartridge: { skills?: unknown }): { skillRoutes?: 
     if (!s || typeof s !== 'object') continue;
     const id = (s as { id?: unknown }).id;
     if (typeof id !== 'string' || !SKILL_KEY.test(id) || id === '*') continue;
-    const routes = [...new Set(strings((s as { routes?: unknown }).routes).filter((r) => ROUTE_ID.test(r)))];
+    const routes = [...new Set(strings((s as { routes?: unknown }).routes).filter(isSkillRoute))];
     if (routes.length) out[id] = routes;
   }
   return Object.keys(out).length ? { skillRoutes: out } : {};
@@ -477,10 +517,11 @@ export function loadDynamicRegistry(registryDir: string): AgentRecord[] {
   if (!existsSync(registryDir)) return [];
   const records: AgentRecord[] = [];
   try {
-    for (const f of readdirSync(registryDir)) {
-      if (!f.endsWith('.json') || f.startsWith('_')) continue;
+    for (const f of stateFileNames(readdirSync(registryDir))) {
+      if (f.startsWith('_')) continue;
       try {
-        const data = JSON.parse(readFileSync(join(registryDir, f), 'utf8')) as AgentRecord;
+        // R2: a damaged record is kept, reported, and read from its previous copy.
+        const data = new StateFile<AgentRecord>(join(registryDir, f)).read();
         if (data && data.id) {
           const legacyBuiltinRow = FORMER_BUILTIN_IDS.has(data.id) && Boolean(data.isBuiltin || data.category === 'builtin');
           if (SYSTEM_SERVICE_IDS.has(data.id) || legacyBuiltinRow) {

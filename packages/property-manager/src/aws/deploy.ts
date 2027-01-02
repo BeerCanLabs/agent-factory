@@ -1,4 +1,4 @@
-import type { BuildOptions, BuildSkill, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
+import type { BuildOptions, BuildSkill, ComputeOptions, DeployProvider, PurgeComputeResult, RuntimeBase, SourceRef } from '../runtime.js';
 import { buildAgentImage, buildSkillsImage, readAgentBuild } from './codebuild.js';
 import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, readAgentTaskRole, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
 import { deregisterAgentTaskDefinitions, readAgentRunLogs, registerAgentTaskDefinition } from './ecs.js';
@@ -6,11 +6,14 @@ import { deleteAgentEcrImages } from './ecr.js';
 
 export function awsDeployProvider(): DeployProvider {
   return {
+    // #336: the SDK clients retry a throttled call only their default two times, and with those defaults a whole fleet at once
+    // still ended in "Rate exceeded".
+    rolloutsAtOnce: 2,
     async buildImage(agentId: string, source: SourceRef, skills?: BuildSkill[], opts?: BuildOptions): Promise<string> {
       return buildAgentImage(agentId, source, { skills, onBuild: opts?.onBuild });
     },
 
-    async buildSkillsImage(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[], opts?: BuildOptions): Promise<string> {
+    async buildSkillsImage(agentId: string, base: RuntimeBase, skills: BuildSkill[], opts?: BuildOptions): Promise<string> {
       return buildSkillsImage(agentId, base, skills, { onBuild: opts?.onBuild });
     },
 
@@ -37,8 +40,9 @@ export function awsDeployProvider(): DeployProvider {
       executionIdentity?: string,
       memoryPrefix?: string,
       launchEnv?: Record<string, string>,
+      opts?: ComputeOptions,
     ): Promise<void> {
-      await registerAgentTaskDefinition(agentId, imageUri, secrets, identity, executionIdentity ?? identity, memoryPrefix ?? agentId, launchEnv);
+      await registerAgentTaskDefinition(agentId, imageUri, secrets, identity, executionIdentity ?? identity, memoryPrefix ?? agentId, launchEnv, { workspace: opts?.workspace });
     },
 
     readRunLogs(agentId, taskHandle, opts) {

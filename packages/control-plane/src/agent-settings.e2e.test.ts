@@ -95,6 +95,7 @@ describe('an agent’s settings are part of its versioned configuration (CF1, TS
       resolveCommit: async () => SHA,
       secretValues: new Set(),
       idleMs: 0,
+      defaultModel: 'test-model',
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
       // CH-API: a chat id is linked only through a channel the admin set up, so these tests start with one of each.

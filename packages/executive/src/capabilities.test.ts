@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyMaxTokens, modelCapabilities } from './capabilities.js';
+import { applyMaxTokens, catalogCapabilities, modelCapabilities } from './capabilities.js';
 import { fromAnthropicMessages, fromConverse, openAiMessageContent, parseChatRequest, toAnthropicMessages, toConverse, toOpenAiMessages } from './models.js';
 
 describe('capability profile (tokens, JSON, vision, kind)', () => {
@@ -43,6 +43,35 @@ describe('capability profile (tokens, JSON, vision, kind)', () => {
     assert.equal(modelCapabilities('gemini-4-argon').jsonMode, 'mime_type');
     assert.equal(modelCapabilities('claude-haiku-5-5').jsonMode, 'prompt');
     assert.equal(modelCapabilities('deepseek-v3.2').jsonMode, 'prompt');
+  });
+
+  it('lists catalog capabilities for known families and marks unrecognised models unknown', () => {
+    assert.deepEqual(catalogCapabilities('gemini-3.1-pro-preview').capabilities, ['text', 'vision', 'reasoning', 'tools']);
+    assert.deepEqual(catalogCapabilities('gemini-3-pro-image').capabilities, ['images']);
+    assert.deepEqual(catalogCapabilities('grok-imagine-image-2.0-grok-sub').capabilities, ['images']);
+    assert.equal(catalogCapabilities('some-custom-model').known, false);
+    assert.deepEqual(catalogCapabilities('some-custom-model').capabilities, []);
+    assert.deepEqual(catalogCapabilities('whisper-1').capabilities, ['audio']);
+    assert.deepEqual(catalogCapabilities('text-embedding-3-large').capabilities, []);
+    assert.equal(catalogCapabilities('text-embedding-3-large').known, true);
+    assert.deepEqual(catalogCapabilities('gpt-4o').capabilities, ['text', 'vision', 'reasoning', 'tools']);
+    assert.deepEqual(catalogCapabilities('gemini-2.0-flash-preview-image-generation').capabilities, ['images']);
+    assert.deepEqual(catalogCapabilities('gemini-2.5-flash-native-audio-preview').capabilities, ['audio']);
+    assert.deepEqual(catalogCapabilities('gemini-live-2.5-flash-preview').capabilities, ['audio']);
+    assert.deepEqual(catalogCapabilities('gemini-2.5-flash').capabilities, ['text', 'vision', 'reasoning', 'tools']);
+    // Runtime serving is unchanged: an unrecognised id still gets the default chat profile.
+    assert.equal(modelCapabilities('some-custom-model').kind, 'chat');
+    assert.equal('tools' in modelCapabilities('gemini-3.1-pro-preview'), false);
+  });
+
+  it('keeps runtime modelCapabilities for gpt-4o and llama-3.3-70b on the default chat profile', () => {
+    const baseline = modelCapabilities('some-custom-model');
+    assert.deepEqual(modelCapabilities('gpt-4o'), baseline);
+    assert.deepEqual(modelCapabilities('llama-3.3-70b'), baseline);
+    assert.equal(baseline.maxOutputTokens, 8192);
+    assert.equal(baseline.jsonMode, 'prompt');
+    assert.equal(baseline.vision, false);
+    assert.deepEqual(catalogCapabilities('llama-3.3-70b').capabilities, ['text', 'tools']);
   });
 
   it('fills a default max token cap and clamps a request that is too large', () => {

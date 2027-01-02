@@ -23,13 +23,14 @@ Background work runs **inside the agent's own run**, on a worker thread:
   person sent (not scheduled, helper, smoke, factory-built or voice turns, and only where a result can be posted). The
   default guidance tells it to delegate anything beyond a quick answer and reply briefly that it is on it.
 - The task is the same turn again with the task as its message and its own larger step budget (12 model rounds against
-  the chat turn's 6). It starts once the turn's "on it" has been delivered, and its answer is posted to the conversation
+  the chat turn's 6; a run nobody is chatting with has 40). It starts once the turn's "on it" has been delivered, and its answer is posted to the conversation
   the request came from (Discord channel, Buzz room/thread, console turn, or DM).
 - Meanwhile the run keeps reading its mailbox, so the agent can answer quick questions, report what is still running,
   or take another request. A task never starts tasks. At most `maxConcurrent` (default 2) run and `maxQueued` (default
   3) wait; beyond that the tool refuses and the agent says so.
 - Same run, so the same run token, policy, roles, gatekeeper egress and budget: every model call is the run's, ledgered
-  and budget-checked by the factory as before. Same payload (caller, audience, room), so the same privacy gate: a
+  and budget-checked by the factory as before. The runtime marks a task's model calls as background work, so the owner's
+  model for that work serves them when one is chosen (M2, GAP-552) and the ledger shows them as `background`. Same payload (caller, audience, room), so the same privacy gate: a
   personal assistant's protected data never goes to a group, from a task or otherwise.
 - The run result lists each task's summary, state, timing and whether it was delivered, never its content.
 - Memory is shared between the chat and its tasks one call at a time (`SerializedMind`); model and skill calls run in

@@ -156,7 +156,7 @@ run "remaining_consumers_resolve_to_factory_network" {
 
   assert {
     condition = alltrue([
-      aws_lb_target_group.control.vpc_id == "vpc-example0",
+      aws_lb_target_group.control[0].vpc_id == "vpc-example0",
       aws_efs_mount_target.ledger[0].subnet_id == "subnet-service0",
       aws_security_group.egress_host[0].vpc_id == "vpc-example0",
       aws_security_group.egress_edge[0].vpc_id == "vpc-example0",
@@ -201,7 +201,7 @@ run "alb_ecs_and_egress_user_data_resolve_through_locals" {
   }
 
   assert {
-    condition     = aws_lb.factory.subnets == toset(["subnet-edge0", "subnet-edge1"]) && local.edge_subnet_ids == tolist(["subnet-edge0", "subnet-edge1"])
+    condition     = aws_lb.factory[0].subnets == toset(["subnet-edge0", "subnet-edge1"]) && local.edge_subnet_ids == tolist(["subnet-edge0", "subnet-edge1"])
     error_message = "ALB subnets must resolve to the edge tier local"
   }
   assert {

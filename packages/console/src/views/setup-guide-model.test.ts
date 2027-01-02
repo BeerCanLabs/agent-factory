@@ -2,6 +2,7 @@
 // setup-guide-model.ts and are tested here; SetupGuide.tsx only draws them.
 import { FIRST_RUN_IDS, FIRST_RUN_ORDER } from '@beercanlabs/factory-contract/first-run-order';
 import { describe, it } from 'node:test';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 import assert from 'node:assert/strict';
 import {
   STALE_AFTER_MS,
@@ -14,9 +15,13 @@ import {
   builderOffers,
   deployFailure,
   HANDOFF_LIMIT,
+  guideActiveStepId,
+  requiredSetupComplete,
   type AdmitDeployApi,
   type AdmitDeployProgress,
   modelStepState,
+  staffAttention,
+  staffHealthNote,
   type GuideProbe,
 } from './setup-guide-model.js';
 
@@ -109,7 +114,7 @@ describe('E5-S10 AC1: after a passing model test one action admits the manager, 
     assert.deepEqual(out, { kind: 'done', agentId: 'a1' });
   });
   it('a refused admission (409 model_route_not_ready) names the cause and sends the person back to step 1', () => {
-    for (const [cause, re] of [['no_default_model', /add a model/], ['model_not_probed', /test call/], ['model_probe_failed', /fix the model route/]] as const) {
+    for (const [cause, re] of [['no_default_model', /add a model/], ['model_not_probed', /test call/], ['model_probe_failed', /check the model(&#x27;|')?s provider connection/]] as const) {
       const f = admitFailure(err(409, { error: 'model_route_not_ready', cause, message: `cause ${cause}` }));
       assert.match(f.message, new RegExp(cause));
       assert.match(f.next, re);
@@ -195,9 +200,16 @@ describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup 
     const o = builderOffers(['agent-builder']);
     assert.deepEqual(o.map((b) => [b.name, b.admitted]), [['Agent Builder', true], ['Skill Builder', false]]);
   });
-  it('the limit text names the missing popup', () => {
-    assert.match(HANDOFF_LIMIT, /popup/);
-    assert.match(HANDOFF_LIMIT, /not built/);
+  it('GAP-399: a builder still waiting for deploy is not ready to start', () => {
+    const o = builderOffers([
+      { id: 'agent-builder', state: 'PENDING_DEPLOY' },
+      { id: 'skill-builder', state: 'SLEEPING' },
+    ]);
+    assert.deepEqual(o.map((b) => [b.id, b.admitted]), [['agent-builder', false], ['skill-builder', true]]);
+  });
+  it('the hand-off line tells the adopter to open Chat with the Agent Builder', () => {
+    assert.match(HANDOFF_LIMIT, /Chat with the Agent Builder/);
+    assert.doesNotMatch(HANDOFF_LIMIT, /#974|not built yet|popup/);
   });
 });
 
@@ -219,8 +231,48 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     assert.ok(none.every((x) => !x.done), 'nothing is claimed done when nothing is known');
     const some = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true } });
     assert.deepEqual(some.map((x) => x.done), [true, true, false, false, false, false]);
-    assert.equal(guideSummary(some).text, '2 of 6 done. Next: Add the Agent Builder.');
+    assert.equal(guideSummary(some).text, 'Step 3 of 4. Next: Add the Agent Builder.');
+    assert.equal(guideActiveStepId(some), 'agent-builder');
     const all = guideSteps(passed, { admitted: true, done: Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])) });
-    assert.equal(guideSummary(all).text, 'All 6 steps are done.');
+    assert.equal(guideSummary(all).text, '4 of 4 required steps complete.');
+    // GAP-449: deploying the first agent is required too.
+    assert.equal(requiredSetupComplete(Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true]))), false);
+    assert.equal(requiredSetupComplete({ ...Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])), 'deploy-agent': true }), true);
+    assert.equal(requiredSetupComplete({ models: true, 'manager-model': true }), false);
+  });
+  it('GAP-408: opening setup finishes without the optional channel steps', () => {
+    const steps = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true } });
+    assert.equal(steps.find((s) => s.id === 'channels')?.optional, true);
+    assert.equal(steps.find((s) => s.id === 'link-ids')?.optional, true);
+    assert.equal(steps.find((s) => s.id === 'channels')?.done, false);
+    assert.equal(guideSummary(steps).next, null);
+    assert.equal(guideSummary(steps).text, '4 of 4 required steps complete.');
+    const afterBuilder = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true } });
+    assert.equal(guideSummary(afterBuilder).next, 'Hand off to the Agent Builder');
+  });
+});
+
+describe('#1332 house-staff health', () => {
+  it('lists house staff in ERROR or quarantined by the watchdog, in guide order, and ignores bare ids, operator pauses and healthy rows', () => {
+    const fleet = [{ id: 'skill-builder', state: 'ERROR' }, 'agent-builder', { id: ADMITTED_AGENT_ID, state: 'ISOLATED', pausedBy: 'watchdog' as const }, { id: 'finley', state: 'PAUSED', pausedBy: 'operator' as const }, { id: 'other', state: 'ERROR' }];
+    assert.deepEqual(staffAttention(fleet).map((a) => `${a.id}:${a.state}`), [`${ADMITTED_AGENT_ID}:quarantined`, 'skill-builder:ERROR'], 'an operator pause is not attention');
+  });
+  it('the summary leads with attention and never claims all steps done', () => {
+    const steps = ['models', 'manager-model', 'agent-builder', 'hand-off'].map((id) => ({ id: id as never, title: id, done: true }));
+    const s = guideSummary(steps, [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }]);
+    assert.equal(s.attention, true);
+    assert.equal(s.text, 'Setup needs attention. Agent Builder (needs attention) is not healthy. Open Triage to see why. 4 of 4 required steps were completed.');
+    assert.equal(guideSummary(steps).text, '4 of 4 required steps complete.');
+    const unknown = guideSummary(steps, [], true);
+    assert.equal(unknown.attention, true, 'a failed fleet read never reads as done');
+    assert.match(unknown.text, /^Staff health unknown\. The fleet could not be loaded/);
+    assert.equal(staffHealthNote([], false), null);
+    assert.equal(staffHealthNote([], true)?.kind, 'unknown');
+  });
+  it('builder offers carry the attention state', () => {
+    const offers = builderOffers([{ id: 'agent-builder', state: 'ERROR' }, { id: 'skill-builder', state: 'SLEEPING' }]);
+    assert.equal(offers[0].attentionState, 'ERROR');
+    assert.equal(offers[0].admitted, false);
+    assert.equal(offers[1].attentionState, undefined);
   });
 });

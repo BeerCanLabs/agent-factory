@@ -8,11 +8,10 @@
  * conversation (`GET /api/v1/agents/:id/replies`), and are retained for at least 30 days after being read.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type http from 'node:http';
-import { redactSecrets } from '@beercanlabs/factory-ledger';
+import { StateFile, redactSecrets } from '@beercanlabs/factory-ledger';
 import { SYSTEM, activeRun } from '@beercanlabs/factory-property-manager';
+import { effectiveAgentModels, type AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { authenticateRun, catalogEntryOf, defaultModelOf, json, readJson, requirePrivilege, resultFootnote, type FactoryState } from './app.js';
 import { DmError, resolveDmRecipient } from './dm-surfaces.js';
 import { aliasesFor } from './owner-contacts.js';
@@ -35,7 +34,6 @@ export type ConsoleDmRecord = {
 };
 
 let consoleSeq = 0;
-let tmpSeq = 0;
 
 /** Monotonic sequence shared across console replies and console DMs, surviving restarts via loaded floor + wall clock. */
 export function nextConsoleSeq(min = 0): number {
@@ -48,24 +46,25 @@ export function bumpConsoleSeq(seq: number): void {
 }
 
 export class ConsoleDmStore {
-  private readonly filePath?: string;
+  private readonly file?: StateFile<{ version: 1; dms: unknown[] }>;
   private readonly now: () => number;
   private readonly retentionMs: number;
   private items: ConsoleDmRecord[] = [];
 
   constructor(filePath?: string, opts?: { now?: () => number; retentionMs?: number }) {
-    this.filePath = filePath;
     this.now = opts?.now ?? (() => Date.now());
     this.retentionMs = opts?.retentionMs ?? CONSOLE_DM_RETENTION_MS;
-    if (this.filePath && existsSync(this.filePath)) {
-      this.load();
-    }
+    if (!filePath) return;
+    this.file = new StateFile(filePath, {
+      parse: (raw) => {
+        if (!Array.isArray((raw as { dms?: unknown } | null)?.dms)) throw new Error('not a message list');
+        return raw as { version: 1; dms: unknown[] };
+      },
+    });
+    this.load(this.file.read()?.dms ?? []);
   }
 
-  private load(): void {
-    const raw = readFileSync(this.filePath!, 'utf8');
-    const parsed = JSON.parse(raw) as { dms?: unknown };
-    const list = Array.isArray(parsed?.dms) ? parsed.dms : [];
+  private load(list: unknown[]): void {
     const loaded: ConsoleDmRecord[] = [];
     for (const item of list) {
       if (!item || typeof item !== 'object') continue;
@@ -95,7 +94,12 @@ export class ConsoleDmStore {
       }
     }
     this.items = loaded;
-    if (this.pruneExpired()) this.persist();
+    if (this.pruneExpired() && !this.damaged) this.persist();
+  }
+
+  /** R2: reading goes on from the previous copy, but nothing is marked read or added. */
+  private get damaged(): boolean {
+    return this.file?.damaged !== undefined;
   }
 
   private pruneExpired(): boolean {
@@ -110,14 +114,11 @@ export class ConsoleDmStore {
   }
 
   private persist(): void {
-    if (!this.filePath) return;
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.tmp-${process.pid}-${++tmpSeq}`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, dms: this.items }, null, 2), 'utf8');
-    renameSync(tmp, this.filePath);
+    this.file?.write({ version: 1, dms: this.items });
   }
 
   append(entry: { agentId: string; actor: string; runId: string; content: string; footnote?: string; at?: string }): ConsoleDmRecord {
+    this.file?.assertWritable();
     this.pruneExpired();
     const record: ConsoleDmRecord = {
       agentId: entry.agentId,
@@ -150,6 +151,7 @@ export class ConsoleDmStore {
     const matched = this.items
       .filter((r) => r.agentId === agentId && aliases.has(r.actor) && r.seq > after)
       .sort((a, b) => a.seq - b.seq);
+    if (this.damaged) return matched.map((r) => ({ ...r }));
     let dirty = this.pruneExpired();
     const readAt = new Date(this.now()).toISOString();
     for (const r of matched) {
@@ -164,9 +166,10 @@ export class ConsoleDmStore {
   }
 
   purgeAgent(agentId: string): void {
-    const before = this.items.length;
+    if (!this.items.some((r) => r.agentId === agentId)) return;
+    this.file?.assertWritable();
     this.items = this.items.filter((r) => r.agentId !== agentId);
-    if (this.items.length !== before) this.persist();
+    this.persist();
   }
 
   snapshot(): ConsoleDmRecord[] {
@@ -222,13 +225,27 @@ export const CONSOLE_UNREACHABLE_MS = 60_000;
 /** Agent states that cannot take a turn: nothing is deployed, or it has been stopped or retired. A SLEEPING agent wakes on a turn. */
 const NOT_RUNNABLE_STATES = new Set(['DRAFT', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'PAUSED', 'ISOLATED', 'ERROR', 'RETIRED_PENDING_PURGE', 'PURGED']);
 
+/**
+ * The catalog name the factory will serve for this agent (M2). A policy that lists models serves
+ * `currentModel`, else `primaryModel`, else `models[0]`. The agent record's `model` may be the
+ * provider id (for example a Bedrock inference profile), which is not a catalog name.
+ */
+function consoleServedModel(state: FactoryState, agent: { model?: string }, policy: AgentPolicy | undefined): string | undefined {
+  if (policy && Array.isArray(policy.models)) {
+    const current = effectiveAgentModels(policy, defaultModelOf(state)).currentModel;
+    return typeof current === 'string' && current ? current : undefined;
+  }
+  const model = policy?.currentModel ?? agent.model ?? defaultModelOf(state);
+  return typeof model === 'string' && model ? model : undefined;
+}
+
 /** The causes known before any wait: no agent to take the turn, or no model route for it. Undefined when both are fine. */
 export function consoleSendCause(state: FactoryState, agentId: string): 'no_agent_running' | 'no_model_route' | undefined {
   const agent = state.agents.get(agentId);
   if (!agent) return undefined;
   if (NOT_RUNNABLE_STATES.has(String(agent.state)) && !activeRun(state, agentId)) return 'no_agent_running';
   const policy = state.policies?.has(agentId) ? state.policies.get(agentId) : undefined;
-  const model = policy?.currentModel ?? (agent as { model?: string }).model ?? defaultModelOf(state);
+  const model = consoleServedModel(state, agent as { model?: string }, policy);
   if (!model || !catalogEntryOf(state, model)) return 'no_model_route';
   return undefined;
 }

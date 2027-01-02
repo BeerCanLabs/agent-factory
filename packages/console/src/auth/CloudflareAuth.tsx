@@ -35,21 +35,11 @@ export const AuthContext = createContext<AuthContextType>({
 
 export type ConsoleRole = 'viewer' | 'operator' | 'admin';
 
-export function resolveActiveRole(
-  roles: readonly string[],
-  prev: ConsoleRole,
-  preserveExisting: boolean,
-): ConsoleRole {
-  const first = roles[0];
-  const fallback: ConsoleRole = roles.includes('admin')
-    ? 'admin'
-    : first === 'operator' || first === 'admin'
-      ? first
-      : 'viewer';
-  if (!preserveExisting) return fallback;
-  if (roles.includes('admin')) return prev;
-  if (roles.includes(prev) || (prev === 'viewer' && roles.length > 0)) return prev;
-  return fallback;
+/** Console permissions follow the roles the factory granted. There is no view-as override. */
+export function consoleRoleOf(roles: readonly string[]): ConsoleRole {
+  if (roles.includes('admin')) return 'admin';
+  if (roles.includes('operator')) return 'operator';
+  return 'viewer';
 }
 
 export interface IdentityApplyTarget {
@@ -116,7 +106,6 @@ export function createIdentityLoader(
 
 export const CloudflareAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser>(ANONYMOUS);
-  const [activeRole, setActiveRole] = useState<ConsoleRole>('viewer');
   const [isLoading, setIsLoading] = useState(true);
   const [whoami, setWhoami] = useState<Whoami | undefined>(undefined);
   const [actAs, setActAsState] = useState<string | null>(() => (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(ACT_AS_KEY) : null));
@@ -128,22 +117,17 @@ export const CloudflareAuthProvider: React.FC<{ children: React.ReactNode }> = (
   };
 
   useEffect(() => {
-    let hasLoaded = false;
     const loader = createIdentityLoader(
       fetch,
       () => sessionStorage.getItem(ACT_AS_KEY),
       {
-        onIdentity: (nextUser, nextWho, roles) => {
+        onIdentity: (nextUser, nextWho) => {
           setUser(nextUser);
           setWhoami(nextWho);
-          setActiveRole((prev) => resolveActiveRole(roles, prev, hasLoaded));
-          hasLoaded = true;
         },
         onCleared: () => {
-          hasLoaded = false;
           setUser(ANONYMOUS);
           setWhoami(undefined);
-          setActiveRole('viewer');
         },
         onSettled: () => setIsLoading(false),
         onError: (err) => console.warn('Could not fetch /api/auth/me; showing nothing until the factory answers:', err),
@@ -167,6 +151,8 @@ export const CloudflareAuthProvider: React.FC<{ children: React.ReactNode }> = (
     };
   }, []);
 
+  const activeRole = consoleRoleOf(user.roles);
+
   const hasRole = (required: 'viewer' | 'operator' | 'admin') => {
     if (!user.roles.length) return false; // S9: no role, no button
     if (activeRole === 'admin') return true;
@@ -176,7 +162,7 @@ export const CloudflareAuthProvider: React.FC<{ children: React.ReactNode }> = (
   };
 
   return (
-    <AuthContext.Provider value={{ user, activeRole, setActiveRole, isLoading, hasRole, whoami, actAs, setActAs }}>
+    <AuthContext.Provider value={{ user, activeRole, setActiveRole: () => {}, isLoading, hasRole, whoami, actAs, setActAs }}>
       {children}
     </AuthContext.Provider>
   );

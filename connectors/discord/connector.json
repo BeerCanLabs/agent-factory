@@ -1,0 +1,24 @@
+{
+  "id": "discord",
+  "name": "Discord",
+  "description": "Talk to an agent in Discord and let the agent post through the Discord egress route. The ingress adapter already ships sleeping; this package adds the Discord system.",
+  "status": "ready",
+  "skill": "skill",
+  "ingress": "discord",
+  "systems": [
+    {
+      "id": "discord",
+      "name": "Discord",
+      "kind": "http",
+      "upstream": "https://discord.com/api/v10",
+      "credential": { "secret": "{agent}_DISCORD_BOT_TOKEN", "header": "authorization", "format": "Bot {}" },
+      "stripSignInLinks": true,
+      "maxContentChars": 2000
+    }
+  ],
+  "setup": [
+    "Create the agent's Discord bot and paste the bot token on the Credentials page, or use Discord app setup.",
+    "Declare a Discord surface on the agent so gatekeeper-ingress can wake it.",
+    "Grant the agent the discord route. Adding this package does not grant any agent that route."
+  ]
+}

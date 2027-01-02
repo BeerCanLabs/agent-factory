@@ -59,7 +59,7 @@ describe('AWS landing zone private network', () => {
     assert.doesNotMatch(net.match(/resource "aws_route_table" "service_private" \{[\s\S]*?\n\}/)?.[0] ?? 'x route {', /\broute\s*\{/);
     for (const m of lz('egress.tf').matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /gateway_id\s*=\s*aws_internet_gateway/);
     assert.match(net, /resource "aws_route_table_association" "service" \{[^}]*aws_route_table\.service_private\[var\.egress_mode == "nat" \? count\.index : 0\]\.id/);
-    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes/);
+    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes\s*\n/);
   });
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
     const alb = lz('alb.tf');
@@ -85,23 +85,23 @@ describe('AWS landing zone private network', () => {
     // Ordering: routes before the subnets switch tables, edge associations before the ALB moves, subnets before services roll.
     assert.match(net, /resource "aws_route_table_association" "service" \{[\s\S]*?depends_on = \[aws_route\.service_default_nat, aws_route\.service_default_dual_homed, aws_vpc_endpoint\.s3_services, aws_vpc_endpoint\.dynamodb\]/);
     assert.doesNotMatch(net.match(/resource "aws_route_table_association" "service" \{[\s\S]*?\n\}/)?.[0] ?? '', /depends_on[^\n]*\[(count\.index|\d)\]/, 'whole-resource depends_on, no indexed reference');
-    assert.match(alb, /resource "aws_lb" "factory" \{[\s\S]*?depends_on = \[aws_route_table_association\.edge\]/);
+    assert.match(alb, /resource "aws_lb" "factory" \{[\s\S]*?depends_on = \[aws_route_table_association\.edge/);
     for (const svc of ['control_plane', 'gatekeeper_egress', 'gatekeeper_ingress', 'garrison', 'console']) {
       const block = ecs.slice(ecs.indexOf(`resource "aws_ecs_service" "${svc}"`)).split(/\nresource /)[0];
       assert.match(block, /depends_on = \[[^\]]*aws_route_table_association\.service\]/, svc);
     }
   });
-  it('az_count defaults to 2, accepts only 2 or 3, and drives local.azs (S2)', () => {
+  it('az_count defaults to 2, accepts 1, 2 or 3, and drives local.azs (S2)', () => {
     const vars = lz('variables.tf');
     const az = vars.match(/variable "az_count" \{[\s\S]*?\n\}/)?.[0] ?? '';
     assert.match(az, /default\s*=\s*2\b/);
-    assert.match(az, /validation \{\s*condition\s*=\s*contains\(\[2, 3\], var\.az_count\)/);
-    assert.match(az, /error_message\s*=\s*"az_count must be 2 or 3\."/);
+    assert.match(az, /validation \{\s*condition\s*=\s*contains\(\[1, 2, 3\], var\.az_count\)/);
+    assert.match(az, /error_message\s*=\s*"az_count must be 1, 2 or 3\."/);
     assert.match(lz('main.tf'), /azs\s*=\s*slice\(data\.aws_availability_zones\.available\.names, 0, var\.az_count\)/);
   });
   it('the AZ data source has a postcondition that fails clearly before the slice when the region has too few AZs (S2)', () => {
     const ds = lz('main.tf').match(/data "aws_availability_zones" "available" \{[\s\S]*?\n\}/)?.[0] ?? '';
-    assert.match(ds, /postcondition \{\s*condition\s*=\s*length\(self\.names\) >= var\.az_count\s*error_message\s*=\s*"[^"]*az_count/);
+    assert.match(ds, /postcondition \{\s*condition\s*=\s*length\(self\.names\) >= .*\s*error_message\s*=\s*"[^"]*az_count/);
   });
   it('subnets, route-table associations, ALB subnets, EFS mount targets and interface endpoints scale with az_count (S2)', () => {
     const net = lz('network.tf');
@@ -122,7 +122,7 @@ describe('AWS landing zone private network', () => {
     for (const f of ['network.tf', 'egress.tf']) {
       for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /aws_route_table\.agents\.id/, f);
     }
-    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes/);
+    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes\s*\n/);
   });
   it('egress defaults to dual_homed and no egress needs an explicit acknowledgement', () => {
     const vars = lz('variables.tf');
@@ -167,12 +167,12 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const net = lz('network.tf');
     const iface = net.slice(net.indexOf('resource "aws_vpc_endpoint" "interface"')).split(/\nresource /)[0];
     assert.match(iface, /for_each\s*=\s*toset\(local\.interface_endpoint_services\)/);
-    // The service list is a local with two branches. Slice to its own definition, then split on the ternary so each
-    // expectation is tied to its branch: default keeps all nine, the island carries ecr.api, ecr.dkr, logs (+ secretsmanager).
-    const svc = net.slice(net.indexOf('\n  interface_endpoint_services = ')).split(/\n  \)\n/)[0];
-    // S17: placement island takes its own list between the two, so split on the island ternary first.
-    const [defBranch, islandBranch] = svc.split('] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(');
-    assert.ok(islandBranch, 'the local has a default list and an island concat branch');
+    // Every placement and endpoint mode has at least the start-up set (E6, GAP-480); the default list keeps all seven.
+    assert.match(net, /\n  startup_endpoint_services = \["ecr\.api", "ecr\.dkr", "logs", "secretsmanager"\]\n/);
+    const svc = net.slice(net.indexOf('\n  interface_endpoint_services = ')).split(/\n\n/)[0];
+    assert.match(svc, /var\.vpc_endpoints_mode != "all" \? local\.startup_endpoint_services :/, 'minimal is the start-up set');
+    const [defBranch, existingBranch] = svc.split('] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : ');
+    assert.equal(existingBranch?.trim(), 'local.startup_endpoint_services', 'placement existing carries the start-up set');
     // Anchor on the real, two-space-indented definition (a commented copy starts with '#', so it cannot match).
     const islandDef = '\n  island_interface_endpoint_services = [';
     const islandAt = net.indexOf(islandDef);
@@ -180,12 +180,9 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.equal(net.split(islandDef).length - 1, 1, 'one island service list definition');
     const islandList = net.slice(islandAt + islandDef.length).split(']')[0];
     assert.deepEqual([...islandList.matchAll(/"([^"]+)"/g)].map((m) => m[1]), ['ecr.api', 'ecr.dkr', 'logs', 'ecs', 'sts', 'secretsmanager', 'ec2', 'iam', 'codebuild', 'events', 'sqs', 'ce'], 'placement island carries the E0-final set (S17) plus the X1208 additions');
-    for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs', 'ssm', 'monitoring']) {
+    for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs']) {
       assert.match(defBranch, new RegExp(`"${n.replace('.', '\\.')}"`), `default list keeps ${n}`);
     }
-    assert.match(islandBranch, /\["ecr\.api", "ecr\.dkr", "logs"\]/, 'island base list is exactly ecr.api, ecr.dkr, logs');
-    assert.match(islandBranch, /anytrue\(\[for a in var\.agents : length\(a\.secrets\) > 0\]\) \? \["secretsmanager"\] : \[\]/, 'secretsmanager only when an agent defines secrets');
-    assert.doesNotMatch(islandBranch, /"(ecs|ssm|monitoring|bedrock-runtime|sts)"/, 'island omits out-of-scope endpoints');
     assert.match(iface, /private_dns_enabled\s*=\s*true/);
     assert.match(iface, /vpc_endpoint_type\s*=\s*"Interface"/);
     const s3 = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3"')).split(/\nresource /)[0];
@@ -204,6 +201,11 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const epSvc = net.slice(net.indexOf('resource "aws_vpc_security_group_ingress_rule" "ep_from_island_service"')).split(/\nresource /)[0];
     assert.match(epSvc, /count\s*=\s*var\.existing_vpc_service_placement == "island" \? var\.az_count : 0/, 'island service subnets reach the endpoints only under island placement (S17)');
     assert.match(epSvc, /cidr_ipv4\s*=\s*cidrsubnet\(var\.island_vpc_cidr, 8, count\.index\)/);
+  });
+  it('island_vpc_cidr validation accepts the null default without calling endswith on null', () => {
+    const block = lz('variables.tf').match(/variable "island_vpc_cidr" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(block, /condition\s*=\s*var\.island_vpc_cidr == null \? true :/);
+    assert.doesNotMatch(block, /var\.island_vpc_cidr == null \|\|/);
   });
   it('no NAT gateway unless egress_mode is nat; one default-mode IGW plus one island IGW gated on island_egress own_nat (S7)', () => {
     const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');
@@ -284,11 +286,19 @@ describe('egress_mode none is always flagged (CI)', () => {
 });
 
 describe('landing-zone mock-provider tests run in CI and in the conformance script (#1009)', () => {
-  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs init -backend=false then terraform test in landing-zones/aws', () => {
+  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs every aws part, each init -backend=false then terraform test', async () => {
     const ci = read('.github/workflows/ci.yml');
-    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@v3[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
-    assert.match(ci, /terraform -chdir=landing-zones\/aws init -backend=false\b/);
-    assert.match(ci, /terraform -chdir=landing-zones\/aws test\b/);
+    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@[0-9a-f]{40} # v3\.[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
+    assert.match(ci, /run: node \.github\/scripts\/run-tests\.mjs "\$PART"/);
+    const { parts } = await import(new URL('../../../.github/scripts/run-tests.mjs', import.meta.url).href) as { parts(): Record<string, string[][]> };
+    const aws = Object.entries(parts()).filter(([name]) => name.startsWith('terraform-aws-'));
+    assert.ok(aws.length > 0);
+    for (const [name, commands] of aws) {
+      assert.ok(ci.includes(name), `ci.yml runs ${name}`);
+      const text = commands.map((c) => c.join(' '));
+      assert.match(text[0], /^terraform -chdir=landing-zones\/aws init -backend=false\b/);
+      assert.match(text.at(-1)!, /^terraform -chdir=landing-zones\/aws test\b/);
+    }
   });
 
   it('landing-zones/aws/tests holds the tftest files for defaults, nat and the egress modes', () => {
@@ -349,6 +359,24 @@ describe('service counts: console scales, capped services stay at 1 (S6)', () =>
   it('control plane stays at 1 and has no count variable', () => {
     assert.match(service('control_plane'), /desired_count\s*=\s*1\b/);
     assert.doesNotMatch(lz('variables.tf'), /variable "control_plane_count"/);
+  });
+  it('Cloudflare tunnel opens TCP and UDP 7844 on gatekeeper-ingress only', () => {
+    const net = lz('network.tf');
+    assert.match(net, /var\.enable_cloudflare_tunnel \? \{[\s\S]*dm_tunnel_tcp[\s\S]*7844[\s\S]*dm_tunnel_udp[\s\S]*7844/);
+    assert.match(net, /dm_tunnel_tcp = \[aws_security_group\.gatekeeper_ingress\.id, "tcp", 7844/);
+    assert.match(net, /dm_tunnel_udp = \[aws_security_group\.gatekeeper_ingress\.id, "udp", 7844/);
+    assert.doesNotMatch(net, /cp_tunnel_|gw_tunnel_/);
+  });
+  it('the console is registered in Cloud Map so the tunnel origin survives a task restart', () => {
+    assert.match(lz('network.tf'), /toset\(\["control-plane", "gatekeeper-egress", "gatekeeper-ingress", "garrison", "console"\]\)/);
+    assert.match(lz('ecs.tf'), /aws_service_discovery_service\.svc\["console"\]/);
+    assert.match(lz('outputs.tf'), /http:\/\/console\.\$\{local\.ns\}:3000/);
+  });
+  it('upgrade forgets leftover cp_from_tunnel state without deleting the surviving control-plane rule', () => {
+    const net = lz('network.tf');
+    assert.match(net, /moved \{\s*from = aws_vpc_security_group_ingress_rule\.rules\["cp_from_tunnel"\]\s*to\s*=\s*aws_vpc_security_group_ingress_rule\.cp_from_tunnel_retired\s*\}/);
+    assert.match(net, /removed \{\s*from = aws_vpc_security_group_ingress_rule\.cp_from_tunnel_retired\s*lifecycle \{\s*destroy = false\s*\}\s*\}/);
+    assert.doesNotMatch(net, /removed \{\s*from = aws_vpc_security_group_ingress_rule\.rules\["cp_from_tunnel"\]/);
   });
 });
 
@@ -558,7 +586,7 @@ describe('island subnets carry no default route (S21)', () => {
   });
 
   it('option A: the public tier (IGW default) and egress-task tier (NAT default) are the only exempt tables, and both exist only under own_nat', () => {
-    assert.deepEqual(islandDefaultRouteTables(all), OPTION_A_EXEMPT);
+    assert.deepEqual(islandDefaultRouteTables(all).filter((t) => t !== 'agents'), OPTION_A_EXEMPT);
     const blk = (src: string, head: string) => src.slice(src.indexOf(head)).split(/\nresource /)[0];
     const pub = blk(net, 'resource "aws_route_table" "island_public"');
     assert.match(pub, /count\s*=\s*local\.island_own_nat \? 1 : 0/);

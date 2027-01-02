@@ -1,12 +1,12 @@
 export { PRIVACY_DATA_CATEGORIES } from './approvals.js';
 export type { Approval, ApprovalState, ChangeRequest, ChannelAsk, DecisionHold, HeldRequest, PrivacyDataCategory } from './approvals.js';
 export { ApprovalStore, CHANNEL_ASK_TTL_MS } from './approvals.js';
-export type { ApprovalOutcome, ApprovalRequest, HoldOutcome, HoldRequest } from './wire.js';
+export type { ApprovalOutcome, ApprovalRequest, HoldOutcome, HoldRequest, SecretCheckout, SecretCheckoutOutcome } from './wire.js';
 export { HELD_BODY_LIMIT, HELD_HEADERS, HELD_STORED_BODY_LIMIT } from './wire.js';
 export type { DescribedHold, ParsedHold } from './hold.js';
 export { describeHeldRequest, heldCopyOf, heldToolName, parseHoldRequest } from './hold.js';
-export type { CanonicalRouteRequest, HoldCheck, HoldDecision, HoldRule, SkillActionHoldRule, ToolApprovalCheck, ToolApprovalDecision } from './decisions.js';
-export { canonicalizeRouteRequest, checkHold, checkToolApproval, findHeldSkillAction, matchSkillActionPath } from './decisions.js';
+export type { CanonicalRouteRequest, HoldCheck, HoldDecision, HoldRule, DeclaredAction, SkillActionHoldRule, ToolApprovalCheck, ToolApprovalDecision } from './decisions.js';
+export { canonicalizeRouteRequest, checkHold, checkToolApproval, findHeldSkillAction, gatedSecretOf, isDeclaredAction, isGrantedAction, matchSkillActionPath, methodOverrideOf, namesRestliMethod, pathShape, shownHeaders } from './decisions.js';
 export type { DerivedRole, Privilege } from './privileges.js';
 export { PRIVILEGES, AGENT_SCOPED, SKILL_SCOPED, SKILL_CONTENT_OWNER_READONLY_PRIVILEGES } from './privileges.js';
 export type { AuthorizeRequest, AuthorizeResource, AuthorizeResult } from './authorize.js';
@@ -72,6 +72,7 @@ export {
   SERVICE_PRINCIPAL_ID,
   deriveSlugFromEmail,
   docBackendFromUri,
+  isDamagedDocument,
   isValidUserPrincipalId,
   normalizeDomain,
   normalizeEmail,

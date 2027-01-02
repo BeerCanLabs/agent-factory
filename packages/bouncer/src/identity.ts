@@ -1,5 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import type { Principal, Role } from '@beercanlabs/factory-auth';
 import { authorize } from './authorize.js';
 import { normalizeBuzzPubkey } from './buzz-id.js';
@@ -232,21 +232,22 @@ export function sanitizeAgentRoles(
 export class IdentityLinkStore {
   private readonly items = new Map<string, IdentityLink>();
 
-  constructor(private readonly dir?: string) {
+  private readonly dir?: StateDir<IdentityLink>;
+
+  constructor(dir?: string) {
     if (!dir) return;
     mkdirSync(dir, { recursive: true });
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith('.json')) continue;
-      try {
-        const l = JSON.parse(readFileSync(join(dir, name), 'utf8')) as IdentityLink;
-        if (l.agentRoles) {
-          l.agentRoles = sanitizeAgentRoles(l.agentRoles);
-        }
-        this.items.set(key(l.provider, l.id), l);
-      } catch (err) {
-        // A truncated or hand-edited file must not stop the factory. Skipping it grants nothing (fail closed).
-        console.error(`[bouncer] identity link file ${name} skipped: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    // R2: a truncated or hand-edited file must not stop the factory. With no previous copy it grants nothing.
+    this.dir = new StateDir<IdentityLink>(dir, {
+      parse: (raw) => {
+        const l = raw as IdentityLink | null;
+        if (typeof l?.provider !== 'string' || typeof l.id !== 'string' || typeof l.actor !== 'string') throw new Error('not an identity link');
+        return l;
+      },
+    });
+    for (const l of this.dir.load().values()) {
+      if (l.agentRoles) l.agentRoles = sanitizeAgentRoles(l.agentRoles);
+      this.items.set(key(l.provider, l.id), l);
     }
   }
 
@@ -319,16 +320,12 @@ export class IdentityLinkStore {
     const current = this.items.get(key(provider, id));
     if (!current) return undefined;
     this.items.delete(key(provider, id));
-    if (this.dir) rmSync(join(this.dir, `${file(current)}.json`), { force: true });
+    this.dir?.remove(file(current));
     return { ...current };
   }
 
   private save(l: IdentityLink) {
-    if (!this.dir) return;
-    const path = join(this.dir, `${file(l)}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(l));
-    renameSync(tmp, path);
+    this.dir?.write(file(l), l);
   }
 }
 

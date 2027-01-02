@@ -101,6 +101,7 @@ describe('SK1 SK2 skill registry: register, admit, approve per version, catalog 
       callbacks: { allowHosts: [] } as unknown as FactoryState['callbacks'],
       runTokens: { issue: async () => '', verify: async () => undefined } as unknown as FactoryState['runTokens'],
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
     } as FactoryState;
     state.configs = await VersionedConfigStore.open(memoryBackend());
     await state.configs.put({ agentId: 'operator-agent', source: {}, skills: [], policy: null, owners: ['token:operator'] }, { updatedBy: 'test', reason: 'owners' });
@@ -413,6 +414,7 @@ describe('A5 raw application/gzip package upload intake, A8 role gating, and pac
       callbacks: { allowHosts: [] } as unknown as FactoryState['callbacks'],
       runTokens: { issue: async () => '', verify: async () => undefined } as unknown as FactoryState['runTokens'],
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
     } as FactoryState;
     state.configs = await VersionedConfigStore.open(memoryBackend());
     await state.configs.put({ agentId: 'operator-agent', source: {}, skills: [], policy: null, owners: ['token:operator'] }, { updatedBy: 'test', reason: 'owners' });
@@ -619,26 +621,37 @@ describe('A5 raw application/gzip package upload intake, A8 role gating, and pac
       unsuppServer.close();
     }
 
-    // 2. AWS CodeBuild checker supports packages in Sub-slice 2d; GCP CloudBuild remains false (honest 501) until GCP landing zone slice (Finding G1)
+    // 2. Both cloud checkers check packages: each landing zone has a package store its checker may read (GAP-490).
     const { codeBuildSkillChecker } = await import('./aws/skill-checker.js');
     const { cloudBuildSkillChecker } = await import('./gcp/skill-checker.js');
     assert.equal(codeBuildSkillChecker().supportsPackages, true);
-    assert.equal(cloudBuildSkillChecker().supportsPackages, false);
+    assert.equal(cloudBuildSkillChecker().supportsPackages, true);
 
+    // On Google Cloud an upload is taken, and the check it starts is of that package, from this factory's store.
+    const builds: Array<{ steps: Array<{ env?: string[] }> }> = [];
     const gcpState = {
       ...state,
       agents: new Map(state.agents),
-      skillChecker: cloudBuildSkillChecker(),
+      skillChecker: cloudBuildSkillChecker({
+        projectId: 'acme',
+        serviceAccount: 'checker@acme.iam.gserviceaccount.com',
+        pollMs: 1,
+        handoff: { bucket: 'handoff', folder: () => 'skills/1' } as never,
+        api: {
+          createBuild: async (_project: string, build: (typeof builds)[number]) => (builds.push(build), { id: 'b1' }),
+          getBuild: async () => ({ status: 'FAILURE' }),
+        } as never,
+      }),
     } as FactoryState;
-    loadSkills(gcpState, join(dataDir, 'skills-gcp-unsupp'));
+    loadSkills(gcpState, join(dataDir, 'skills-gcp'));
     const gcpServer = createFactoryServer(gcpState);
     const gcpPort = await listen(gcpServer);
     try {
-      const pkg = makeValidPackage('gcp-unsupp-skill', '1.0.0');
+      const pkg = makeValidPackage('gcp-skill', '1.0.0');
       const res = await call(gcpPort, '/api/v1/registry/skills', 'POST', ADMIN, pkg);
-      assert.equal(res.status, 501);
-      assert.equal(res.body.error, 'package_checks_unsupported');
-      assert.ok(res.body.message.includes('cloudbuild'));
+      assert.equal(res.status, 201);
+      for (let i = 0; i < 100 && !builds.length; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(builds[0]?.steps[0].env?.includes(`PACKAGE_HASH=${createHash('sha256').update(pkg).digest('hex')}`));
     } finally {
       gcpServer.close();
     }
@@ -880,6 +893,7 @@ describe('TSK-277 Sub-slice 3b: Skill ownership, transfer, groups, and package i
       callbacks: { allowHosts: [] } as unknown as FactoryState['callbacks'],
       runTokens: new RunTokens('slice3b-test-run-token-key-0123456789'),
       secretValues: new Set(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
     } as FactoryState;
     state.configs = await VersionedConfigStore.open(memoryBackend());
     await state.configs.put({ agentId: 'alice-agent', source: {}, skills: [], policy: null, owners: ['token:alice'] }, { updatedBy: 'test', reason: 'owners' });
@@ -1312,6 +1326,7 @@ describe('TSK-278 Slice 4: Publishing workflow, adoption rules, retirement, and 
       idleMs: 0,
       idleTimers: new Map(),
       secretValues: new Set<string>(),
+      defaultModel: 'gemini-2.0-flash', // as an admin sets it: nothing falls back to a name in code (M2)
       configs: new VersionedConfigStore(memoryBackend()),
       groups: await GroupStore.open(join(dataDir, 'groups')),
     } as unknown as FactoryState;
@@ -1379,7 +1394,7 @@ describe('TSK-278 Slice 4: Publishing workflow, adoption rules, retirement, and 
     assert.equal(regRes2.body.published, true);
   });
 
-  it('adoption rules: private skills restricted to owner/group; published skills adoptable by all (H7, A7, A12, H10)', async () => {
+  it('SK1 adoption rules: a person approves each version first; then private skills go to owner/group and published skills to all (GAP-465, A12, H10)', async () => {
     // 1. Alice registers private-skill 1.0.0
     const pkg = makeValidPackage('private-skill', '1.0.0');
     const regRes = await call(port, '/api/v1/registry/skills', 'POST', ALICE, pkg);
@@ -1393,6 +1408,15 @@ describe('TSK-278 Slice 4: Publishing workflow, adoption rules, retirement, and 
     const bobAdoptPriv = await call(port, '/api/v1/agents/bob-agent/skills', 'POST', BOB, { skillId: 'private-skill', version: '1.0.0' });
     assert.equal(bobAdoptPriv.status, 403);
     assert.equal(bobAdoptPriv.body.error, 'skill_private');
+
+    // SK1 (GAP-465): checks passed, and pub-skill published, but nobody has approved either version yet.
+    for (const [agent, token, skillId] of [['alice-agent', ALICE, 'private-skill'], ['bob-agent', BOB, 'pub-skill']] as const) {
+      const early = await call(port, `/api/v1/agents/${agent}/skills`, 'POST', token, { skillId, version: '1.0.0' });
+      assert.deepEqual([early.status, early.body.error], [409, 'skill_not_approved'], skillId);
+      const own = await call(port, `/api/v1/registry/skills/${skillId}/versions/1.0.0/approve`, 'POST', ALICE, {});
+      assert.equal(own.status, 403, 'an owner without the right to approve skills cannot approve their own');
+      assert.equal((await call(port, `/api/v1/registry/skills/${skillId}/versions/1.0.0/approve`, 'POST', ADMIN, {})).status, 200);
+    }
 
     // 3. Alice adopts private-skill on alice-agent -> 201 requested, then admin approves -> 200
     const aliceAdopt = await call(port, '/api/v1/agents/alice-agent/skills', 'POST', ALICE, { skillId: 'private-skill', version: '1.0.0' });

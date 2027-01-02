@@ -87,6 +87,11 @@ override_resource {
   values          = { id = "sg-alb0" }
 }
 override_resource {
+  target          = aws_security_group.console
+  override_during = plan
+  values          = { id = "sg-console0" }
+}
+override_resource {
   target          = aws_security_group.control_plane
   override_during = plan
   values          = { id = "sg-control_plane0" }
@@ -100,6 +105,11 @@ override_resource {
   target          = aws_security_group.gatekeeper_ingress
   override_during = plan
   values          = { id = "sg-gatekeeper_ingress0" }
+}
+override_resource {
+  target          = aws_security_group.addons
+  override_during = plan
+  values          = { id = "sg-addons0" }
 }
 override_resource {
   target          = aws_security_group.agents
@@ -240,5 +250,112 @@ run "default_rules_use_security_group_references" {
   assert {
     condition     = alltrue([for k in ["alb", "cp", "gw", "dm"] : contains(keys(aws_vpc_security_group_egress_rule.service), "${k}_vpc")]) && !contains(keys(aws_vpc_security_group_egress_rule.service), "cp_vpc_1")
     error_message = "default mode keeps one *_vpc rule per tier under the original keys"
+  }
+}
+
+# §6.20 AS6 (GAP-540): an add-on is reached from the control-plane group and the gatekeeper-egress group, never the agents'.
+run "default_addons_are_reached_from_the_gatekeeper_egress_never_an_agent" {
+  command = plan
+
+  variables {
+    existing_vpc_id                  = null
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress[0].security_group_id == "sg-addons0" &&
+      aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress[0].referenced_security_group_id == "sg-gatekeeper_egress0" &&
+      aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress[0].cidr_ipv4 == null &&
+      length(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress_cidr) == 0
+    )
+    error_message = "the gatekeeper-egress reaches add-ons by security group reference"
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.addons_from_console[0].referenced_security_group_id == "sg-console0"
+    error_message = "the console's rule is unchanged"
+  }
+  assert {
+    condition     = alltrue([for e in aws_security_group.agents.egress : !contains(coalesce(e.security_groups, []), "sg-addons0")])
+    error_message = "the agents' group has no way to an add-on"
+  }
+}
+
+run "addons_off_opens_nothing" {
+  command = plan
+
+  variables {
+    existing_vpc_id                  = null
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
+    enable_addon_services            = false
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress) == 0 && length(aws_vpc_security_group_ingress_rule.addons_from_gatekeeper_egress_cidr) == 0 && length(local.addon_gatekeeper_env) == 0
+    error_message = "with add-ons off nothing is opened or set"
+  }
+}
+
+run "default_alb_keeps_wake_rule_from_ingress" {
+  command = plan
+
+  variables {
+    existing_vpc_id                  = null
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
+  }
+
+  assert {
+    condition = alltrue([
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_alb"),
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_dm"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_tunnel"),
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].description == "gatekeeper-ingress wake/handoff",
+      aws_vpc_security_group_ingress_rule.rules["cp_from_alb"].referenced_security_group_id == "sg-alb0",
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].referenced_security_group_id == "sg-gatekeeper_ingress0",
+    ])
+    error_message = "with the public ALB, API ingress stays on the ALB and wake/handoff stays on gatekeeper-ingress"
+  }
+}
+
+run "cloudflare_without_alb_has_one_control_plane_rule_from_ingress" {
+  command = plan
+
+  variables {
+    existing_vpc_id                    = null
+    existing_edge_subnet_ids           = []
+    existing_service_subnet_ids        = []
+    existing_service_route_table_ids   = []
+    island_vpc_cidr                    = null
+    enable_public_alb                  = false
+    enable_cloudflare_tunnel           = true
+    enable_waf                         = true
+    cloudflare_tunnel_token_secret_arn = "arn:aws:secretsmanager:us-example-1:123456789012:secret:factory/prod/CLOUDFLARE_TUNNEL_TOKEN-AbCdEf"
+  }
+
+  assert {
+    condition = alltrue([
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_dm"),
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "console_from_tunnel"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_tunnel"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_alb"),
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].from_port == 8088,
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].referenced_security_group_id == "sg-gatekeeper_ingress0",
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].description == "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff",
+      aws_vpc_security_group_ingress_rule.rules["console_from_tunnel"].from_port == 3000,
+      length(distinct([
+        for r in aws_vpc_security_group_ingress_rule.rules :
+        "${r.security_group_id}:${r.from_port}:${coalesce(r.referenced_security_group_id, r.cidr_ipv4)}"
+      ])) == length(aws_vpc_security_group_ingress_rule.rules),
+    ])
+    error_message = "Cloudflare without the public ALB keeps one 8088 rule from gatekeeper-ingress and no duplicate ingress tuples"
   }
 }

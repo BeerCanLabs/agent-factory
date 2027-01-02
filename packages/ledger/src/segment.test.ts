@@ -1,11 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileLedger } from './index.js';
-import { archiveAndStartSegment, readSegment, segmentGenesis, segmentWormUri } from './segment.js';
+import { archiveAndStartSegment, genesisFromLedgerFile, nextRecoverySegment, occupiedSegmentsFromKeys, readSegment, recoverFailedLedger, segmentGenesis, segmentWormUri, writeRestoredSegment } from './segment.js';
+import { listLedgerWormKeys } from './checkpoints.js';
 
 describe('ledger segments (LG2: archive, never repair)', () => {
   const damaged = () => {
@@ -65,5 +66,58 @@ describe('ledger segments (LG2: archive, never repair)', () => {
     const rec = { segment: 2 } as never;
     assert.equal(segmentWormUri('s3://b/ledger', rec), 's3://b/ledger/segment-2');
     assert.equal(segmentWormUri('s3://b/ledger', undefined), 's3://b/ledger');
+  });
+
+  it('does not reuse a segment whose write-once prefix already holds checkpoints', async () => {
+    assert.deepEqual(occupiedSegmentsFromKeys(['ledger/ckpt-1.jsonl', 'ledger/segment-2/ckpt-000000000001-' + 'a'.repeat(64) + '.jsonl']), [2]);
+    assert.equal(nextRecoverySegment(1, [2]), 3);
+    assert.equal(nextRecoverySegment(2, [2]), 3);
+    const { path } = damaged();
+    const rec = archiveAndStartSegment(path, { failedAtSeq: 3, failure: 'seq gap', reason: 'reuse guard' }, undefined, 3);
+    assert.equal(rec.segment, 3);
+    const dir = mkdtempSync(join(tmpdir(), 'worm-'));
+    mkdirSync(join(dir, 'segment-2'));
+    writeFileSync(join(dir, 'segment-2', 'ckpt-000000000001-' + 'b'.repeat(64) + '.jsonl'), '{}\n');
+    const keys = await listLedgerWormKeys(`file://${dir}`);
+    assert.deepEqual(occupiedSegmentsFromKeys(keys), [2]);
+  });
+
+  it('recovers a later integrity failure even when a stale recover seq is still set, and never deletes locked checkpoints', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stale-recover-'));
+    const path = join(dir, 'ledger.jsonl');
+    const worm = join(dir, 'worm');
+    mkdirSync(join(worm, 'segment-2'), { recursive: true });
+    const locked = join(worm, 'segment-2', 'ckpt-000000000089-' + 'd'.repeat(64) + '.jsonl');
+    writeFileSync(locked, '{"toSeq":89}\n');
+    const ledger = new FileLedger(path);
+    for (let i = 1; i <= 40; i++) ledger.append({ agentId: 'a', type: 'action', action: `ROW${i}` });
+    writeFileSync(path, readFileSync(path, 'utf8').split('\n').slice(0, 31).join('\n') + '\n');
+    const check = new FileLedger(path).verify([{ toSeq: 89, hash: 'e'.repeat(64) }]);
+    assert.equal(check.ok, false);
+    assert.equal(check.ok === false && check.firstBadSeq, 32);
+    const staleSeq = '1';
+    assert.notEqual(staleSeq, String(check.ok === false && check.firstBadSeq));
+    const rec = recoverFailedLedger(path, { failedAtSeq: 32, failure: check.ok === false ? check.reason : '' }, [2]);
+    assert.equal(rec.segment, 3);
+    assert.equal(rec.previous.failedAtSeq, 32);
+    assert.match(rec.previous.reason, /automatic recovery/);
+    assert.equal(existsSync(locked), true, 'locked checkpoint objects stay in place');
+    assert.equal(readFileSync(locked, 'utf8'), '{"toSeq":89}\n');
+    const next = new FileLedger(path, { genesis: rec.genesis });
+    next.append({ agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', payloadSha256: rec.genesis });
+    assert.equal(next.verify([]).ok, true);
+  });
+
+  it('restores a missing segment record from the hydrated chain without rewriting checkpoints', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'restore-'));
+    const path = join(dir, 'ledger.jsonl');
+    const genesis = 'c'.repeat(64);
+    const ledger = new FileLedger(path, { genesis });
+    ledger.append({ agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', payloadSha256: genesis });
+    assert.equal(genesisFromLedgerFile(path), genesis);
+    const rec = writeRestoredSegment(path, 2, genesis);
+    assert.equal(rec.segment, 2);
+    assert.deepEqual(readSegment(path), rec);
+    assert.equal(new FileLedger(path, { genesis }).verify([]).ok, true);
   });
 });

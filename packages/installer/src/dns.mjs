@@ -137,12 +137,17 @@ export function clouddns(project) {
   };
 }
 
-/** Records the deployment needs: auth/api -> the load balancer (proxied on Cloudflare), plus cert validation CNAMEs. */
-export function desiredRecords({ provider, endpoints, lbDns, lbZoneId, validation = [] }) {
+/** Records the deployment needs: auth/api -> the load balancer or the Cloudflare tunnel, plus cert validation CNAMEs. */
+export function desiredRecords({ provider, endpoints, lbDns, lbZoneId, tunnelDns, validation = [] }) {
   const out = [];
+  const target = tunnelDns || lbDns;
   // console: only the console host the installer routes itself (config.mjs installerConsoleHost), else undefined.
   for (const h of [endpoints.auth, endpoints.api, endpoints.console].filter(Boolean)) {
-    if (!lbDns) continue;
+    if (!target) continue;
+    if (tunnelDns) {
+      out.push({ name: h, type: 'CNAME', content: tunnelDns, ...(provider === 'cloudflare' ? { proxied: true } : {}) });
+      continue;
+    }
     // A Route 53 ALIAS needs the load balancer's canonical hosted zone id; refuse instead of writing an invalid record.
     if (provider === 'route53' && !lbZoneId) throw new Error(`Route 53 ALIAS for ${h} needs the load balancer's canonical hosted zone id (lbZoneId); none was given`);
     out.push(provider === 'route53' ? { name: h, type: 'ALIAS', content: lbDns, aliasZoneId: lbZoneId } : { name: h, type: 'CNAME', content: lbDns, ...(provider === 'cloudflare' ? { proxied: true } : {}) });

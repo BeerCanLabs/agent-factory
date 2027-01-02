@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { proposeEndpoints, renameEndpoints, validateEndpoints, isFqdn, zoneFor } from '../src/endpoints.mjs';
 import { detectProvider, diffRecords, desiredRecords, syncDns, cloudflare } from '../src/dns.mjs';
+import { tunnelCnameTarget, tunnelIdFromToken } from '../src/cloudflare-edge.mjs';
 
 test('proposes api./auth./factory. (or garrison.) and renames any of them', () => {
   assert.deepEqual(proposeEndpoints('Example.org'), { api: 'api.example.org', auth: 'auth.example.org', console: 'factory.example.org' });
@@ -83,6 +84,23 @@ test('Route 53 ALIAS refuses a missing load balancer zone id and names the recor
   const withConsole = desiredRecords({ provider: 'cloudflare', endpoints: { ...endpoints, console: 'factory.example.com' }, lbDns: 'lb.example.net' });
   assert.deepEqual(withConsole.map((d) => d.name), ['auth.example.com', 'api.example.com', 'factory.example.com']);
   assert.equal(desiredRecords({ provider: 'cloudflare', endpoints: { ...endpoints, console: undefined }, lbDns: 'lb.example.net' }).length, 2);
+});
+
+test('tunnel DNS points factory, auth, and api at the tunnel, not a load balancer', () => {
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const token = Buffer.from(JSON.stringify({ a: 'acct', t: id, s: 'not-a-real-secret' })).toString('base64');
+  assert.equal(tunnelIdFromToken(token), id);
+  assert.equal(tunnelCnameTarget(id), `${id}.cfargotunnel.com`);
+  assert.equal(tunnelIdFromToken('plan-only-placeholder'), '');
+  assert.equal(JSON.stringify(tunnelIdFromToken(token)).includes('not-a-real-secret'), false);
+  const endpoints = { auth: 'auth.example.com', api: 'api.example.com', console: 'factory.example.com' };
+  const desired = desiredRecords({ provider: 'manual', endpoints, tunnelDns: `${id}.cfargotunnel.com`, lbDns: 'lb.example.net' });
+  assert.deepEqual(desired.map((d) => `${d.type} ${d.name} -> ${d.content}`), [
+    `CNAME auth.example.com -> ${id}.cfargotunnel.com`,
+    `CNAME api.example.com -> ${id}.cfargotunnel.com`,
+    `CNAME factory.example.com -> ${id}.cfargotunnel.com`,
+  ]);
+  assert.equal(desired.some((d) => /elb|load balancer/i.test(d.content)), false);
 });
 
 test('a DNS sync failure names the zone and the records being synced', async () => {

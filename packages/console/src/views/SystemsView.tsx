@@ -1,3 +1,5 @@
+import { failed, friendlyText } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Server,
@@ -15,7 +17,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
-import type { SystemSummary, SystemDefinition, SystemStatus } from '../api/types.js';
+import type { AgentRecord, ConnectorPackageView, SystemSummary, SystemDefinition, SystemStatus } from '../api/types.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { Dialog } from '../components/Dialog.js';
 import type { SystemTemplateView } from '../api/types.js';
@@ -32,6 +34,21 @@ import {
   toAddRequest,
   type AddFromTemplateForm,
 } from './systems-model.js';
+import {
+  CONNECTORS_HEADING,
+  CONNECTORS_INTRO,
+  CONNECTOR_ADD_LABEL,
+  CONNECTOR_ADDED_LABEL,
+  CONNECTOR_AVAILABLE_LABEL,
+  CONNECTOR_GRANT_LABEL,
+  addConnectorBody,
+  connectorAdded,
+  grantRoutesFor,
+  grantableAgents,
+  policyWithGrantedRoutes,
+} from './connectors-model.js';
+import { screenTitle } from '../copy/screen-names.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; icon: React.ReactNode }> = {
   approved: {
@@ -73,7 +90,7 @@ export async function submitAdd(
     await onSave(req);
     return { ok: true, form: afterSave(form) };
   } catch (err: any) {
-    return { ok: false, error: addErrorText(err?.message ?? '', form.value.trim()) };
+    return { ok: false, error: addErrorText(friendlyText(failed('add the system', err)), form.value.trim()) };
   }
 }
 
@@ -113,7 +130,7 @@ export const AddFromTemplateDialog: React.FC<{
       }
     >
       <form id="add-from-template-form" onSubmit={save} className="space-y-4">
-        {error && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{error}</div>}
+        <ErrorBanner error={error} />
         {offered.length === 0 && <div role="status" className="text-xs text-amber-700 dark:text-amber-300">{NO_TEMPLATES_TEXT}</div>}
         <div>
           <label htmlFor="template-pick" className="block text-xs font-medium mb-1">Template</label>
@@ -139,6 +156,131 @@ export const AddFromTemplateDialog: React.FC<{
   );
 };
 
+export const GrantConnectorDialog: React.FC<{
+  pkg: ConnectorPackageView;
+  routes: string[];
+  agents: AgentRecord[];
+  onGrant: (agentId: string) => Promise<void>;
+  onClose: () => void;
+}> = ({ pkg, routes, agents, onGrant, onClose }) => {
+  const [agentId, setAgentId] = useState(agents[0]?.id ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!agentId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onGrant(agentId);
+      onClose();
+    } catch (err: any) {
+      setError(failed('give the agent this connection', err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title={`${CONNECTOR_GRANT_LABEL}: ${pkg.name}`}
+      onClose={onClose}
+      busy={busy}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={busy} className="px-4 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg">Cancel</button>
+          <button type="submit" form="grant-connector-form" disabled={!agentId || busy || routes.length === 0} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium disabled:opacity-50">
+            {busy ? 'Granting...' : 'Grant routes'}
+          </button>
+        </>
+      }
+    >
+      <form id="grant-connector-form" onSubmit={save} className="space-y-4">
+        <ErrorBanner error={error} />
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          This grants {pkg.name} routes on the chosen agent. It does not store an API key or OAuth client. Those stay on Credentials after you add them yourself.
+        </p>
+        <div>
+          <div className="text-xs font-medium mb-1">Routes</div>
+          <div className="font-mono text-xs text-slate-700 dark:text-slate-200">{routes.join(', ') || 'None'}</div>
+        </div>
+        <div>
+          <label htmlFor="grant-connector-agent" className="block text-xs font-medium mb-1">Agent</label>
+          <select id="grant-connector-agent" value={agentId} onChange={(e) => setAgentId(e.target.value)} className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-sm">
+            {agents.length === 0 && <option value="">No owner-built agent yet</option>}
+            {agents.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}
+          </select>
+        </div>
+      </form>
+    </Dialog>
+  );
+};
+
+/** Optional packages from GET /api/v1/connectors. A fresh install lists them as available, not added. */
+export const ConnectorPackagesPanel: React.FC<{
+  connectors: ConnectorPackageView[];
+  systems: SystemSummary[];
+  isAdmin: boolean;
+  busyId?: string | null;
+  onAdd: (id: string) => void;
+  onGrant: (pkg: ConnectorPackageView) => void;
+}> = ({ connectors, systems, isAdmin, busyId, onAdd, onGrant }) => (
+  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
+    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+      <h2 className="text-sm font-bold text-slate-900 dark:text-white">{CONNECTORS_HEADING}</h2>
+      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{CONNECTORS_INTRO}</p>
+    </div>
+    {connectors.length === 0 ? (
+      <div className="px-4 py-6 text-sm text-slate-500">No optional connector packages are available.</div>
+    ) : (
+      <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+        {connectors.map((pkg) => {
+          const added = connectorAdded(pkg, systems);
+          return (
+            <li key={pkg.id} className="px-4 py-3 flex flex-col md:flex-row md:items-center gap-3" data-connector={pkg.id}>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">{pkg.name}</span>
+                  <span className="text-[11px] font-mono text-slate-500">{pkg.id}</span>
+                  <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${added ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
+                    {added ? CONNECTOR_ADDED_LABEL : CONNECTOR_AVAILABLE_LABEL}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{pkg.description}</p>
+                {added && pkg.setup.length > 0 && (
+                  <p className="text-[11px] text-slate-500 mt-1">{pkg.setup[pkg.setup.length - 1]}</p>
+                )}
+              </div>
+              {isAdmin && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {!added && (
+                    <button
+                      type="button"
+                      onClick={() => onAdd(pkg.id)}
+                      disabled={busyId === pkg.id}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium disabled:opacity-50"
+                    >
+                      {busyId === pkg.id ? 'Adding...' : CONNECTOR_ADD_LABEL}
+                    </button>
+                  )}
+                  {added && (
+                    <button
+                      type="button"
+                      onClick={() => onGrant(pkg)}
+                      className="px-3 py-1.5 border border-indigo-600 text-indigo-700 dark:text-indigo-300 rounded-lg text-xs font-medium"
+                    >
+                      {CONNECTOR_GRANT_LABEL}
+                    </button>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    )}
+  </div>
+);
+
 /** The Systems body for a list: the empty state offers Add from template. */
 export const SystemsEmptyState: React.FC<{ onAdd: () => void }> = ({ onAdd }) => (
   <div className="py-8 text-center text-slate-500">
@@ -156,9 +298,16 @@ export const SystemsView: React.FC = () => {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [isProposeOpen, setIsProposeOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  // TSK-522 (d6): approve and reject failures show on the page, never in a browser alert.
+  const [pageError, setPageError] = useState<unknown>(null);
   const [templates, setTemplates] = useState<SystemTemplateView[]>([]);
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [connectors, setConnectors] = useState<ConnectorPackageView[]>([]);
+  const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [connectorBusy, setConnectorBusy] = useState<string | null>(null);
+  const [grantPkg, setGrantPkg] = useState<ConnectorPackageView | null>(null);
+  const [connectorError, setConnectorError] = useState<unknown>(null);
 
   // Proposal form state
   const [formId, setFormId] = useState('');
@@ -194,9 +343,12 @@ export const SystemsView: React.FC = () => {
       setLoading(true);
       const list = await factoryApi.listSystems();
       setSystems(list);
+      setPageError(null);
       setTemplates(await loadTemplatesFor(isAdmin, () => factoryApi.listSystemTemplates()));
+      setConnectors(await factoryApi.listConnectors().catch(() => []));
+      setAgents(isAdmin ? grantableAgents(await factoryApi.listAgents().catch(() => [])) : []);
     } catch (err) {
-      console.error('Failed to load systems:', err);
+      setPageError(failed('load the connected systems', err));
     } finally {
       setLoading(false);
     }
@@ -341,7 +493,8 @@ export const SystemsView: React.FC = () => {
     if (maxContent.trim()) {
       const n = Number(maxContent);
       if (!Number.isInteger(n) || n <= 0) {
-        alert('Maximum message length must be a positive whole number of characters (Discord: 2000), or empty for no limit.');
+        setActionError('Maximum message length must be a positive whole number of characters (Discord: 2000), or empty for no limit.');
+        setSubmitting(false);
         return;
       }
       payload.maxContentChars = n;
@@ -372,7 +525,7 @@ export const SystemsView: React.FC = () => {
       setIsProposeOpen(false);
       await loadData();
     } catch (err: any) {
-      setActionError(err.message || 'Failed to propose system');
+      setActionError(failed('propose the system', err));
     } finally {
       setSubmitting(false);
     }
@@ -383,7 +536,7 @@ export const SystemsView: React.FC = () => {
       await factoryApi.approveSystem(id, version);
       await loadData();
     } catch (err: any) {
-      alert(`Approval failed: ${err.message}`);
+      setPageError(failed('approve the system', err));
     }
   };
 
@@ -392,7 +545,7 @@ export const SystemsView: React.FC = () => {
       await factoryApi.rejectSystem(id, version, 'Rejected by admin');
       await loadData();
     } catch (err: any) {
-      alert(`Rejection failed: ${err.message}`);
+      setPageError(failed('reject the system', err));
     }
   };
 
@@ -402,18 +555,47 @@ export const SystemsView: React.FC = () => {
     await loadData();
   };
 
+  const addConnector = async (id: string) => {
+    setConnectorBusy(id);
+    setConnectorError(null);
+    try {
+      await factoryApi.addConnector(id, addConnectorBody(id));
+      await loadData();
+    } catch (err: any) {
+      setConnectorError(failed('add the connector package', err));
+    } finally {
+      setConnectorBusy(null);
+    }
+  };
+
+  const grantConnector = async (agentId: string) => {
+    if (!grantPkg) return;
+    const routes = grantRoutesFor(grantPkg, systems);
+    await factoryApi.changePolicy(agentId, (policy) => policyWithGrantedRoutes(policy, routes));
+    await loadData();
+  };
+
   return (
     <div className="space-y-6">
       {isAddOpen && <AddFromTemplateDialog templates={templates} onSave={addFromTemplate} onClose={() => setIsAddOpen(false)} />}
+      {grantPkg && (
+        <GrantConnectorDialog
+          pkg={grantPkg}
+          routes={grantRoutesFor(grantPkg, systems)}
+          agents={agents}
+          onGrant={grantConnector}
+          onClose={() => setGrantPkg(null)}
+        />
+      )}
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <Server className="w-6 h-6 text-indigo-500" />
-            External Systems Catalog
+            {screenTitle('systems')}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Systems as factory data (§6.3.1 E10). Defined once, approved by admin, resolved by gatekeeper-egress with zero deploy.
+            The outside services agents can reach. An admin adds and approves each one; agents start using it without a redeploy.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -442,6 +624,23 @@ export const SystemsView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <ErrorBanner error={pageError} onDismiss={() => setPageError(null)} />
+      <ErrorBanner error={connectorError} />
+      <Disclosure
+        label="Optional connector packages"
+        count={connectors.length}
+        defaultOpen={connectors.some((pkg) => !connectorAdded(pkg, systems))}
+      >
+      <ConnectorPackagesPanel
+        connectors={connectors}
+        systems={systems}
+        isAdmin={isAdmin}
+        busyId={connectorBusy}
+        onAdd={(id) => void addConnector(id)}
+        onGrant={setGrantPkg}
+      />
+      </Disclosure>
 
       {/* Systems List */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
@@ -524,7 +723,7 @@ export const SystemsView: React.FC = () => {
                         {active?.hold ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                             <ShieldAlert className="w-3 h-3" />
-                            E9 Hold ({active.hold.methods.join(',')})
+                            Asks a person first ({active.hold.methods.join(',')})
                           </span>
                         ) : (
                           <span className="text-slate-400">Direct</span>
@@ -539,7 +738,7 @@ export const SystemsView: React.FC = () => {
                         {active?.stripSignInLinks && (
                           <div>
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-800">
-                              K4 Strip Links
+                              Hides sign-in links
                             </span>
                           </div>
                         )}
@@ -654,11 +853,7 @@ export const SystemsView: React.FC = () => {
         >
           <form id="propose-system-form" onSubmit={handleProposeSubmit} className="space-y-4">
 
-            {actionError && (
-              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">
-                {actionError}
-              </div>
-            )}
+            <ErrorBanner error={actionError} />
 
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -722,7 +917,7 @@ export const SystemsView: React.FC = () => {
             </div>
 
             <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">Credential Injected by Gatekeeper</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">How agents sign in to this service</label>
               <div className="flex gap-4 mb-3">
                 <label className="flex items-center gap-1.5 text-xs cursor-pointer">
                   <input
@@ -749,7 +944,7 @@ export const SystemsView: React.FC = () => {
                     checked={credKind === 'connection'}
                     onChange={() => setCredKind('connection')}
                   />
-                  Keymaster OAuth Connection
+                  Sign-in connection (OAuth)
                 </label>
               </div>
 
@@ -842,7 +1037,7 @@ export const SystemsView: React.FC = () => {
                   checked={oauthEnabled}
                   onChange={(e) => setOauthEnabled(e.target.checked)}
                 />
-                Define Keymaster OAuth Provider (TSK-067)
+                Set up a sign-in provider (OAuth) for this service
               </label>
 
               {oauthEnabled && (
@@ -896,7 +1091,7 @@ export const SystemsView: React.FC = () => {
                         <label className="block text-[11px] font-medium text-slate-500 mb-1">Client entry name (optional)</label>
                         <input
                           type="text"
-                          placeholder="Leave blank: the Keymaster names it"
+                          placeholder="Leave blank: the factory names it"
                           value={oauthClientSecret}
                           onChange={(e) => setOauthClientSecret(e.target.value)}
                           className="w-full px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded font-mono"
@@ -932,7 +1127,7 @@ export const SystemsView: React.FC = () => {
                         <label className="block text-[11px] font-medium text-slate-500 mb-1">Key entry name (optional)</label>
                         <input
                           type="text"
-                          placeholder="Leave blank: the Keymaster names it"
+                          placeholder="Leave blank: the factory names it"
                           value={oauthKeySecret}
                           onChange={(e) => setOauthKeySecret(e.target.value)}
                           className="w-full px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded font-mono"
@@ -962,7 +1157,7 @@ export const SystemsView: React.FC = () => {
                   checked={holdPost}
                   onChange={(e) => setHoldPost(e.target.checked)}
                 />
-                E9 Hold on write actions (POST, PUT, PATCH, DELETE wait for human review)
+                Ask a person before posting or changing anything (POST, PUT, PATCH and DELETE wait for review)
               </label>
 
               {holdPost && (
@@ -984,7 +1179,7 @@ export const SystemsView: React.FC = () => {
                   checked={stripLinks}
                   onChange={(e) => setStripLinks(e.target.checked)}
                 />
-                K4 Strip Sign-In Links (rewrites third-party OAuth links to factory host)
+                Hide sign-in links in agent replies (sign-in links from the service point to this factory instead)
               </label>
 
               <label className="flex items-center gap-2 text-xs font-medium">
@@ -1017,7 +1212,7 @@ function ProviderClient({ systemId, kind, canEdit }: { systemId: string; kind: '
   const [clientId, setClientId] = useState('');
   const [secret, setSecret] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
     factoryApi.getProviderClient(systemId).then((r) => setPresent(r.present)).catch(() => setPresent(null));
@@ -1032,7 +1227,7 @@ function ProviderClient({ systemId, kind, canEdit }: { systemId: string; kind: '
       setPresent(true);
       setOpen(false);
     } catch (err: any) {
-      setError(err.message || 'Failed to save');
+      setError(failed('save', err));
     } finally {
       // The value leaves the page as soon as it is sent.
       setSecret('');
@@ -1072,7 +1267,7 @@ function ProviderClient({ systemId, kind, canEdit }: { systemId: string; kind: '
             onChange={(e) => setSecret(e.target.value)}
             className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded font-mono"
           />
-          {error && <div className="text-red-600">{error}</div>}
+          <ErrorBanner error={error} />
           <div className="flex gap-2">
             <button type="submit" disabled={busy} className="px-2 py-0.5 rounded bg-indigo-600 text-white disabled:opacity-50">
               {busy ? 'Saving...' : 'Save'}

@@ -9,9 +9,10 @@
  *   POST /api/v1/gatekeeper-egress/subscriptions/token                      gatekeeper-egress only: access token for a model subscription connection (M5(6))
  */
 import http from 'node:http';
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { ConnectionKeymaster, grantSecretName, type Grant } from '@beercanlabs/factory-keymaster';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { ConnectionKeymaster, grantSecretName, type Grant, type OAuthClient, type UserOAuthProvider } from '@beercanlabs/factory-keymaster';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
+import { browserSessionOrigin, knownFactoryOrigins, requestHttpsOrigin } from './browser-origin.js';
 import { isTerminal } from '@beercanlabs/factory-property-manager';
 import { invalidateCredentials } from './credentials.js';
 import { getSubscriptions } from './subscriptions.js';
@@ -33,25 +34,66 @@ export function getConnections(state: FactoryState): ConnectionKeymaster {
   return state.connections;
 }
 
-/** The factory's public origin (e.g. https://factory.example.com); set by the landing zone. Never hard-coded. */
+/** The factory's public origin (e.g. https://api.example.com); set by the landing zone. Never hard-coded. */
 function publicBase(state: FactoryState): string | undefined {
   return state.publicBaseUrl?.replace(/\/$/, '') || undefined;
 }
 
-export function connectUrl(state: FactoryState, agentId: string, provider: string): string | undefined {
+/**
+ * The host a person's browser will send factory_session to. Connect links use this, not the API public base:
+ * the session cookie is host-only, so a link on the API host is opened with no session and consent never starts.
+ */
+function sessionBase(state: FactoryState): string | undefined {
+  return browserSessionOrigin(state);
+}
+
+/** A provider an agent can be connected to by a person's consent. */
+function agentProvider(state: FactoryState, provider: string): UserOAuthProvider | undefined {
   const def = state.systems?.getConnectionProvider(provider);
-  if (!def || def.kind !== 'oauth-user') return undefined;
+  return def?.kind === 'oauth-user' && !def.forAddon ? def : undefined;
+}
+
+export function connectUrl(state: FactoryState, agentId: string, provider: string): string | undefined {
+  if (!agentProvider(state, provider)) return undefined;
   const path = `/api/v1/connections/${encodeURIComponent(agentId)}/${encodeURIComponent(provider)}/start`;
-  const base = publicBase(state);
+  const base = sessionBase(state);
   return base ? `${base}${path}` : path;
 }
 
 const callbackUrl = (base: string, provider: string) => `${base}/api/v1/connections/${provider}/callback`;
 
-/** The agent's credentials page in the console (K5.3), served under the factory's public base URL. */
+/** The agent's credentials page on the host that holds the browser session (K5.3). */
 export function consoleCredentialsUrl(state: FactoryState, agentId: string): string | undefined {
-  const base = publicBase(state);
+  const base = sessionBase(state);
   return base ? `${base}/?view=credentials&agent=${encodeURIComponent(agentId)}` : undefined;
+}
+
+function browserNavigation(req: http.IncomingMessage): boolean {
+  const mode = String(req.headers['sec-fetch-mode'] ?? '').toLowerCase();
+  if (mode === 'navigate' || mode === 'nested-navigate') return true;
+  return String(req.headers.accept ?? '').toLowerCase().includes('text/html');
+}
+
+/**
+ * A browser opened consent start on a factory host that will not receive the session cookie.
+ * Send it to the same path on the session host. A caller that already presented a credential,
+ * and a non-browser client, stay here and get the normal answer. The destination host comes
+ * only from factory configuration.
+ */
+function bounceToSessionHost(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, agentId: string, provider: string, url: URL): boolean {
+  const sessionHost = sessionBase(state);
+  const here = requestHttpsOrigin(req);
+  if (!sessionHost || !here || here === sessionHost) return false;
+  if (!knownFactoryOrigins(state).has(here)) return false;
+  if (req.headers.authorization || /(?:^|;\s*)factory_session=/.test(String(req.headers.cookie ?? ''))) return false;
+  if (!browserNavigation(req)) return false;
+  if (!SLUG.test(agentId) || !SLUG.test(provider)) return false;
+  const dest = new URL(`/api/v1/connections/${encodeURIComponent(agentId)}/${encodeURIComponent(provider)}/start`, sessionHost);
+  const scopes = url.searchParams.get('scopes');
+  if (scopes !== null) dest.searchParams.set('scopes', scopes);
+  res.writeHead(302, { Location: dest.toString(), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  res.end();
+  return true;
 }
 
 /** Why a consent flow cannot start on this factory, or undefined when it can. */
@@ -63,7 +105,7 @@ export function consentUnavailable(state: FactoryState): string | undefined {
 
 // ---- signed consent state ----------------------------------------------------------------------
 
-type ConsentState = { agentId: string; provider: string; scopes: string[]; actor: string; nonce: string; exp: number; owner?: string; ownerType?: 'org' | 'user'; migrate?: boolean };
+type ConsentState = { agentId: string; provider: string; scopes: string[]; actor: string; nonce: string; exp: number; owner?: string; ownerType?: 'org' | 'user'; migrate?: boolean; replace?: boolean; signIn?: { redirectUri: string; request: unknown } };
 
 function stateKey(state: FactoryState): Buffer | undefined {
   const key = state.connectionStateKey ?? state.callbacks.signingKey;
@@ -102,6 +144,126 @@ function redeem(nonce: string, exp: number): boolean {
   return true;
 }
 
+/** The provider's consent page for this client, return address and signed state. */
+function consentPage(def: UserOAuthProvider, client: OAuthClient, redirectUri: string, signed: string, more: Record<string, string>): string {
+  const consent = new URL(def.authUrl);
+  for (const [k, v] of Object.entries({ client_id: client.client_id, redirect_uri: redirectUri, state: signed, ...more, ...def.authParams })) consent.searchParams.set(k, v);
+  return consent.toString();
+}
+
+// ---- a person's sign-in for one request (GAP-572; K1, K2, S1, AS5) -------------------------------
+
+/**
+ * The same consent as above, for a person and not for an agent. They start it in an add-on, the provider sends them back
+ * to that add-on's page on the factory's address, and the add-on hands the code to the factory. The token serves one
+ * request and is then revoked and forgotten: nothing is stored.
+ */
+export type SignIn = ConsentState & { signIn: { redirectUri: string; request: unknown } };
+
+/** The PKCE verifier follows from the factory's key and the state's nonce, so it is neither stored nor sent anywhere. */
+const verifierOf = (key: Buffer, nonce: string) => createHmac('sha256', key).update(`pkce:${nonce}`).digest('base64url');
+
+/** What the person agrees to is in the signed state, so nothing in it can change later. */
+export function startSignIn(
+  state: FactoryState,
+  def: UserOAuthProvider,
+  client: OAuthClient,
+  who: { agentId: string; actor: string },
+  signIn: SignIn['signIn'],
+): { authorizeUrl: string; state: string } | undefined {
+  const key = stateKey(state);
+  if (!key || !def.forAddon) return undefined;
+  const nonce = randomUUID();
+  const signed = signConsentState(key, { ...who, provider: def.provider, scopes: [], nonce, exp: Date.now() + STATE_TTL_MS, signIn });
+  const challenge = createHash('sha256').update(verifierOf(key, nonce)).digest('base64url');
+  return { authorizeUrl: consentPage(def, client, signIn.redirectUri, signed, { code_challenge: challenge, code_challenge_method: 'S256' }), state: signed };
+}
+
+export function readSignIn(state: FactoryState, provider: string, signed: unknown): SignIn | undefined {
+  const key = stateKey(state);
+  const parsed = key && typeof signed === 'string' ? verifyConsentState(key, signed) : undefined;
+  return parsed?.signIn && parsed.provider === provider ? (parsed as SignIn) : undefined;
+}
+
+/** One sign-in that is being used. `end` revokes the token and records it, once. */
+type InUse = { signIn: SignIn; over: Promise<void>; end?: () => Promise<void>; recorded?: boolean };
+const inUse = new WeakMap<FactoryState, Set<InUse>>();
+const stopping = new WeakSet<FactoryState>();
+
+/** False once this process is ending or handing over (LG1). */
+export const takesSignIns = (state: FactoryState): boolean => !stopping.has(state);
+
+/** The rows of one sign-in carry its id: SIGN_IN_TOKEN_ISSUED is closed by _REVOKED or _NOT_REVOKED. */
+function tokenRow(state: FactoryState, it: InUse, what: 'ISSUED' | 'REVOKED' | 'NOT_REVOKED'): void {
+  const { agentId, actor, provider, nonce } = it.signIn;
+  if (what !== 'ISSUED') it.recorded = true;
+  state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: `SIGN_IN_TOKEN_${what}`, actor, provider, requestId: nonce });
+}
+
+/**
+ * Exchanges the code, once, and lends the token to `use`. Whatever happens there, `revoke` ends the token at the
+ * provider and the factory forgets it. A token that could not be ended stays in the redaction set until a restart.
+ */
+export async function withSignIn<T>(
+  state: FactoryState,
+  signIn: SignIn,
+  code: string,
+  use: (token: string) => Promise<T>,
+  revoke: (client: OAuthClient, token: string) => Promise<boolean>,
+): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  const key = stateKey(state);
+  if (stopping.has(state)) return { ok: false, error: 'stopping' };
+  if (!key || !redeem(signIn.nonce, signIn.exp)) return { ok: false, error: 'state_used' };
+  let over!: () => void;
+  const it: InUse = { signIn, over: new Promise((r) => (over = r)) };
+  const all = inUse.get(state) ?? new Set<InUse>();
+  inUse.set(state, all.add(it));
+  try {
+    const km = getConnections(state);
+    const out = await km.exchangeCode(signIn.provider, { code, redirectUri: signIn.signIn.redirectUri, codeVerifier: verifierOf(key, signIn.nonce) });
+    if (!out.ok) return out;
+    const token = out.accessToken!;
+    let ended: Promise<void> | undefined;
+    it.end = () =>
+      (ended ??= (async () => {
+        const client = await km.oauthClient(out.clientRef).catch(() => undefined);
+        const gone = Boolean(client && (await revoke(client, token).catch(() => false)));
+        if (gone) km.forget(token, out.refreshToken);
+        if (!it.recorded) tokenRow(state, it, gone ? 'REVOKED' : 'NOT_REVOKED');
+      })());
+    try {
+      tokenRow(state, it, 'ISSUED');
+      return stopping.has(state) ? { ok: false, error: 'stopping' } : { ok: true, value: await use(token) };
+    } finally {
+      await it.end();
+    }
+  } finally {
+    all.delete(it);
+    over();
+  }
+}
+
+/**
+ * Before this process ends or stops being the writer: takes no more sign-ins, ends the tokens in use, and records each one
+ * it could not end within `ms`. Work that is cut short this way can be done again.
+ */
+export async function endSignIns(state: FactoryState, ms: number): Promise<void> {
+  stopping.add(state);
+  const open = [...(inUse.get(state) ?? [])];
+  let timer: NodeJS.Timeout | undefined;
+  // One whose code is still being exchanged ends itself as soon as it has a token.
+  await Promise.race([Promise.allSettled(open.map((it) => (it.end ? it.end() : it.over))), new Promise((r) => (timer = setTimeout(r, ms)))]);
+  clearTimeout(timer);
+  for (const it of open) {
+    if (it.recorded || !inUse.get(state)!.has(it)) continue;
+    try {
+      tokenRow(state, it, 'NOT_REVOKED');
+    } catch (err) {
+      console.error(`[connections] a sign-in token at ${it.signIn.provider} was not revoked, and that could not be recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
 // ---- helpers -----------------------------------------------------------------------------------
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -122,8 +284,35 @@ function parseScopes(raw: string | null): string[] {
   return raw ? [...new Set(raw.split(/[\s,]+/).filter(Boolean))] : [];
 }
 
-function declaredScopes(state: FactoryState, agentId: string, provider: string): string[] {
-  return state.agents.get(agentId)?.connections?.find((c) => c.provider === provider)?.scopes ?? [];
+/**
+ * Connections an agent needs (K1, K5, SK2): cartridge or repository declarations, plus connections required by
+ * skills the agent has adopted. A skill requirement is a request shown for consent, never a route grant (SK3, E7).
+ */
+export async function effectiveConnections(state: FactoryState, agentId: string): Promise<Array<{ provider: string; scopes: string[] }>> {
+  const byProvider = new Map<string, string[]>();
+  const add = (provider: string, scopes: readonly string[] | undefined) => {
+    const current = byProvider.get(provider) ?? [];
+    for (const scope of scopes ?? []) {
+      if (scope && !current.includes(scope)) current.push(scope);
+    }
+    byProvider.set(provider, current);
+  };
+  for (const c of state.agents.get(agentId)?.connections ?? []) add(c.provider, c.scopes);
+  const adopted = state.configs?.current(agentId)?.skills ?? [];
+  if (adopted.length) {
+    // Loaded at call time so connections.ts does not import the skill registry during startup.
+    const { skillRegistry } = await import('./skills.js');
+    const registry = skillRegistry(state);
+    for (const skill of adopted) {
+      const rec = registry.get(skill.id, skill.version);
+      for (const c of rec?.manifest?.requires?.connections ?? []) add(c.provider, c.scopes);
+    }
+  }
+  return [...byProvider.entries()].map(([provider, scopes]) => ({ provider, scopes }));
+}
+
+async function declaredScopes(state: FactoryState, agentId: string, provider: string): Promise<string[]> {
+  return (await effectiveConnections(state, agentId)).find((c) => c.provider === provider)?.scopes ?? [];
 }
 
 // ---- routes ------------------------------------------------------------------------------------
@@ -150,32 +339,26 @@ export async function handleConnections(state: FactoryState, req: http.IncomingM
 
   const start = path.match(/^\/api\/v1\/connections\/([^/]+)\/([^/]+)\/start$/);
   if (start && req.method === 'GET') {
-    const principal = await requirePrivilege(req, res, state, 'connections.start', { agentId: decodeURIComponent(start[1]) });
-    if (!principal) return true;
     const [agentId, provider] = [decodeURIComponent(start[1]), decodeURIComponent(start[2])];
-    const def = state.systems?.getConnectionProvider(provider);
-    if (!def || def.kind !== 'oauth-user') return json(res, 404, { error: 'unknown_provider', provider }), true;
+    if (bounceToSessionHost(state, req, res, agentId, provider, url)) return true;
+    const principal = await requirePrivilege(req, res, state, 'connections.start', { agentId });
+    if (!principal) return true;
+    const def = agentProvider(state, provider);
+    if (!def) return json(res, 404, { error: 'unknown_provider', provider }), true;
     if (!state.agents.has(agentId)) return json(res, 404, { error: 'not_found' }), true;
+    // The provider redirect_uri stays on the public base. That URL is what the provider was registered with.
+    // The callback does not need the browser session: the signed state is the authorization.
     const base = publicBase(state);
     const key = stateKey(state);
     if (!base || !key) return json(res, 503, { error: 'connections_unconfigured', message: 'FACTORY_PUBLIC_BASE_URL and a factory signing key are required' }), true;
-    const scopes = url.searchParams.has('scopes') ? parseScopes(url.searchParams.get('scopes')) : declaredScopes(state, agentId, provider);
+    const scopes = url.searchParams.has('scopes') ? parseScopes(url.searchParams.get('scopes')) : await declaredScopes(state, agentId, provider);
     if (!scopes.length) return json(res, 400, { error: 'scopes_required', message: `no scopes given and ${agentId} declares none for ${provider}` }), true;
     const client = await getConnections(state).oauthClient(def.clientSecret);
     if (!client) return json(res, 503, { error: 'oauth_client_unconfigured', secret: def.clientSecret }), true;
     const signed = signConsentState(key, { agentId, provider, scopes, actor: principal.actor, nonce: randomUUID(), exp: Date.now() + STATE_TTL_MS });
-    const consent = new URL(def.authUrl);
-    const params: Record<string, string> = {
-      client_id: client.client_id,
-      redirect_uri: callbackUrl(base, provider),
-      response_type: 'code',
-      scope: scopes.join(' '),
-      state: signed,
-      ...def.authParams,
-    };
-    for (const [k, v] of Object.entries(params)) consent.searchParams.set(k, v);
+    const consent = consentPage(def, client, callbackUrl(base, provider), signed, { response_type: 'code', scope: scopes.join(' ') });
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'CONNECTION_CONSENT_STARTED', actor: principal.actor, provider, scopes });
-    res.writeHead(302, { Location: consent.toString(), 'Cache-Control': 'no-store' });
+    res.writeHead(302, { Location: consent, 'Cache-Control': 'no-store' });
     res.end();
     return true;
   }
@@ -194,16 +377,17 @@ export async function handleConnections(state: FactoryState, req: http.IncomingM
     const agentId = decodeURIComponent(list[1]);
     const agent = state.agents.get(agentId);
     if (!agent) return json(res, 404, { error: 'not_found' }), true;
+    const declared = await effectiveConnections(state, agentId);
     const providers = [
       ...new Set([
         ...(state.systems?.getConnectionProviders().map((p) => p.provider) ?? []),
-        ...(agent.connections?.map((c) => c.provider) ?? []),
+        ...declared.map((c) => c.provider),
       ]),
     ];
     const connections = await getConnections(state).listGrants(agentId, providers);
     json(res, 200, {
       agentId,
-      declared: agent.connections ?? [],
+      declared,
       connections: connections.map((c) => {
         const url = connectUrl(state, agentId, c.provider);
         return {
@@ -221,8 +405,8 @@ export async function handleConnections(state: FactoryState, req: http.IncomingM
 async function callback(state: FactoryState, res: http.ServerResponse, provider: string, url: URL) {
   const key = stateKey(state);
   const base = publicBase(state);
-  const def = state.systems?.getConnectionProvider(provider);
-  if (!key || !base || !def || def.kind !== 'oauth-user') return page(res, 404, 'Not found', 'Unknown connection provider.');
+  const def = agentProvider(state, provider);
+  if (!key || !base || !def) return page(res, 404, 'Not found', 'Unknown connection provider.');
   const parsed = verifyConsentState(key, url.searchParams.get('state') ?? '');
   if (!parsed || parsed.provider !== provider) {
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'unknown', type: 'action', action: 'CONNECTION_CALLBACK_REJECTED', actor: 'anonymous', provider });
@@ -268,8 +452,8 @@ const PROVIDER_NAMES: Record<string, string> = { google: 'Google', linkedin: 'Li
 type AuthorizedUser = { client_id?: string; client_secret?: string; refresh_token?: string; scopes?: string[] | string; scope?: string; token_uri?: string };
 
 async function importGrant(state: FactoryState, res: http.ServerResponse, agentId: string, provider: string, body: Record<string, unknown>, actor: string) {
-  const def = state.systems?.getConnectionProvider(provider);
-  if (!def || def.kind !== 'oauth-user') return json(res, 404, { error: 'unknown_provider', provider });
+  const def = agentProvider(state, provider);
+  if (!def) return json(res, 404, { error: 'unknown_provider', provider });
   if (!state.agents.has(agentId) || !SLUG.test(agentId)) return json(res, 404, { error: 'not_found' });
   const secretRef = typeof body.secretRef === 'string' ? body.secretRef : undefined;
   const clientSecretRef = typeof body.clientSecretRef === 'string' ? body.clientSecretRef : undefined;

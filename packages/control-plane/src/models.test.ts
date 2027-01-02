@@ -3,7 +3,8 @@ import { describe, it } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ModelStore } from './models.js';
+import { spawn } from 'node:child_process';
+import { ModelCatalogError, ModelStore } from './models.js';
 
 describe('ModelStore', () => {
   it('bootstraps from seed when storage file does not exist', () => {
@@ -103,6 +104,30 @@ describe('ModelStore', () => {
       const retired = store.retire('gpt-4o');
       assert.equal(retired, true);
       assert.equal(store.listOffered().length, 0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses the same cloud model under a second name and names the entry that has it (GAP-461)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'modelstore-test-'));
+    const file = join(tmp, 'catalog.json');
+    try {
+      const store = new ModelStore(file);
+      const base = { provider: 'bedrock-converse', id: 'us.anthropic.claude-sonnet-5-5', region: 'us-east-1', price: { inputPerMTok: 2, outputPerMTok: 10 } };
+      store.admit({ name: 'claude-sonnet-5-5', ...base });
+      assert.throws(
+        () => store.admit({ name: 'claude-sonnet-5-5-bedrock', ...base }),
+        (e: unknown) => (e as { status?: number; code?: string; message: string }).status === 409 && (e as { code?: string }).code === 'model_already_admitted' && /'claude-sonnet-5-5'/.test((e as Error).message),
+      );
+      assert.equal(store.listOffered().length, 1);
+
+      // Re-admitting under its own name still updates it (for example a new price).
+      const updated = store.admit({ name: 'claude-sonnet-5-5', ...base, price: { inputPerMTok: 3, outputPerMTok: 15 } });
+      assert.deepEqual(updated.price, { inputPerMTok: 3, outputPerMTok: 15 });
+      // The same model id in another region is a different offering.
+      assert.equal(store.admit({ name: 'claude-sonnet-5-5-west', ...base, region: 'us-west-2' }).name, 'claude-sonnet-5-5-west');
+      assert.equal(store.listOffered().length, 2);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -240,3 +265,62 @@ describe('ModelStore bootstrap keeps the provider model id, region and endpoint 
   });
 });
 
+
+describe('R2: the model catalog file (GAP-526)', () => {
+  const price = { inputPerMTok: 1, outputPerMTok: 2 };
+  const fresh = () => join(mkdtempSync(join(tmpdir(), 'catalog-')), 'models.json');
+  const names = (s: ModelStore) => s.listOffered().map((m) => m.name).sort();
+  const quiet = <T>(f: () => T): T => {
+    const real = console.error;
+    console.error = () => {};
+    try {
+      return f();
+    } finally {
+      console.error = real;
+    }
+  };
+
+  it('d7.3: a save that stops at any point leaves the old catalog or the new one', async () => {
+    const file = fresh();
+    new ModelStore(file).admit({ name: 'kept', provider: 'openai', id: 'kept', price });
+    const child = `
+      import { ModelStore } from ${JSON.stringify(new URL('./models.ts', import.meta.url).href)};
+      const s = new ModelStore(${JSON.stringify(file)});
+      console.log('ready');
+      for (let i = 0; ; i++) s.updatePricing('kept', { inputPerMTok: i, outputPerMTok: i });
+    `;
+    for (const after of [0, 3, 7, 13, 21, 34]) {
+      const p = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', child], { stdio: ['ignore', 'pipe', 'inherit'] });
+      await new Promise<void>((r) => p.stdout.once('data', () => r()));
+      await new Promise((r) => setTimeout(r, after));
+      p.kill('SIGKILL');
+      await new Promise((r) => p.once('close', r));
+      const back = new ModelStore(file);
+      assert.deepEqual(names(back), ['kept']);
+      assert.equal(typeof back.getOffered('kept')!.price!.inputPerMTok, 'number');
+    }
+  });
+
+  it('a damaged catalog is kept, its previous copy is served, and changes are refused and undone', () => {
+    const file = fresh();
+    const s = new ModelStore(file);
+    s.admit({ name: 'one', provider: 'openai', id: 'one', price });
+    s.admit({ name: 'two', provider: 'openai', id: 'two', price });
+    for (const damage of ['{"version":3,"models":{"on', 'null', '{"models":[]}', '']) {
+      writeFileSync(file, damage);
+      const read = quiet(() => new ModelStore(file, { seeded: { provider: 'openai' } }));
+      assert.deepEqual(names(read), ['one'], 'the copy before the last save');
+      assert.throws(() => read.admit({ name: 'three', provider: 'openai', id: 'three', price }), (e: ModelCatalogError) => e.status === 503 && e.code === 'model_catalog_damaged');
+      assert.deepEqual(names(read), ['one'], 'a refused change is not served either');
+      assert.equal(readFileSync(file, 'utf8'), damage);
+    }
+  });
+
+  it('a damaged catalog with no previous copy is never replaced by the landing zone\'s list', () => {
+    const file = fresh();
+    writeFileSync(file, '{"version":');
+    const s = quiet(() => new ModelStore(file, { seeded: { provider: 'openai' } }, 'seeded'));
+    assert.deepEqual(names(s), ['seeded']);
+    assert.equal(readFileSync(file, 'utf8'), '{"version":');
+  });
+});

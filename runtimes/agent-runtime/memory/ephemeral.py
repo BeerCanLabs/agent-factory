@@ -14,6 +14,8 @@ Characteristics:
 from datetime import datetime, timezone
 from typing import Any
 
+from .window import first_shown
+
 DEFAULT_MAX_MESSAGES = 20
 DEFAULT_MAX_CHARS = 24000
 
@@ -105,27 +107,16 @@ class EphemeralWhiteboard:
     ) -> tuple[list[dict[str, str]], str | None]:
         """Assemble the active working memory (Whiteboard) for the LLM.
 
-        Applies sliding-window budgeting by message count and character count.
+        Budgets by message count and character count; the window moves in blocks (RT5, `window.py`).
         Returns (history_messages, optional_awareness_banner).
         """
         limit_messages = max_messages if max_messages is not None else self.max_messages
         limit_chars = max_chars if max_chars is not None else self.max_chars
 
         total_messages = len(self._turns)
-        recent_slice = self._turns[-limit_messages:] if limit_messages > 0 else []
-
-        kept: list[dict[str, str]] = []
-        size = 0
-        for item in reversed(recent_slice):
-            formatted = format_turn_content(item["role"], item["content"], item.get("timestamp"))
-            msg = {"role": item["role"], "content": formatted}
-            msg_len = len(formatted)
-            if kept and (size + msg_len) > limit_chars:
-                break
-            kept.append(msg)
-            size += msg_len
-
-        history = list(reversed(kept))
+        formatted = [{"role": t["role"], "content": format_turn_content(t["role"], t["content"], t.get("timestamp"))} for t in self._turns]
+        start = first_shown(total_messages, [len(m["content"]) for m in reversed(formatted)], limit_messages, limit_chars)
+        history = formatted[start:]
         shown_count = len(history)
 
         banner = None

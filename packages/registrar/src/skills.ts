@@ -6,8 +6,9 @@
  * The control plane's side (the registry held per control plane, approval and the ledger rows, the checks it starts, and
  * the routes) is in `packages/control-plane/src/skills.ts`.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { StateDir } from '@beercanlabs/factory-ledger';
 import { parse as parseYaml } from 'yaml';
 import { SKILL_ID, type SkillDataCategory, type SkillDataClass, type SkillManifest, type SkillRequires, type SkillVisibility } from '@beercanlabs/factory-contract';
 import { cleanFailure } from './skill-checks.js';
@@ -192,6 +193,7 @@ export function compareSemver(a: string, b: string): number {
 /** The registry: every version of every skill, in memory, written through to one JSON file per version. */
 export class SkillRegistry {
   private readonly skills = new Map<string, Map<string, SkillVersionRecord>>();
+  private readonly folders = new Map<string, StateDir<SkillVersionRecord>>();
 
   constructor(
     private readonly dir?: string,
@@ -200,23 +202,29 @@ export class SkillRegistry {
     if (!dir || !existsSync(dir)) return;
     for (const id of readdirSync(dir)) {
       if (!SKILL_ID.test(id)) continue;
-      let files: string[];
       try {
-        files = readdirSync(join(dir, id));
+        for (const rec of this.folder(id).load().values()) this.put(rec);
       } catch {
-        continue;
-      }
-      for (const file of files) {
-        if (!file.endsWith('.json')) continue;
-        try {
-          const rec = JSON.parse(readFileSync(join(dir, id, file), 'utf8')) as SkillVersionRecord;
-          if (rec.id !== id || `${rec.version}.json` !== file) throw new Error('record does not match its file name');
-          this.put(rec);
-        } catch (err) {
-          this.warn(`skipping unreadable skill record ${join(dir, id, file)}:`, err);
-        }
+        // Not a directory.
       }
     }
+  }
+
+  /** One skill's versions. It is kept, because it knows which of them are damaged (R2). */
+  private folder(id: string): StateDir<SkillVersionRecord> {
+    let folder = this.folders.get(id);
+    if (!folder) {
+      folder = new StateDir<SkillVersionRecord>(join(this.dir!, id), {
+        report: (m) => this.warn(m, undefined),
+        parse: (raw, version) => {
+          const rec = raw as SkillVersionRecord | null;
+          if (rec?.id !== id || rec.version !== version) throw new Error('the record does not match its file name');
+          return rec;
+        },
+      });
+      this.folders.set(id, folder);
+    }
+    return folder;
   }
 
   private put(rec: SkillVersionRecord): void {
@@ -227,14 +235,7 @@ export class SkillRegistry {
 
   /** Persists first, then serves: a record the volume does not hold is never reported as registered. */
   save(rec: SkillVersionRecord): void {
-    if (this.dir) {
-      const folder = join(this.dir, rec.id);
-      mkdirSync(folder, { recursive: true });
-      const path = join(folder, `${rec.version}.json`);
-      const tmp = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(rec, null, 2), 'utf8');
-      renameSync(tmp, path);
-    }
+    if (this.dir) this.folder(rec.id).write(rec.version, rec);
     this.put(rec);
   }
 
@@ -253,8 +254,10 @@ export class SkillRegistry {
       return validate ? { saved: false, reason: `version: ${rec.id}@${rec.version} is already registered; versions are immutable, register a new version` } : false;
     }
     if (this.dir) {
-      const folder = join(this.dir, rec.id);
-      const path = join(folder, `${rec.version}.json`);
+      const folder = this.folder(rec.id);
+      // R2: a version that cannot be read at all may be what says who owns the skill and who may see it.
+      for (const v of folder.damaged()) if (!this.skills.get(rec.id)?.has(v)) folder.assertWritable(v);
+      const path = join(folder.dir, `${rec.version}.json`);
       if (existsSync(path)) {
         return validate ? { saved: false, reason: `version: ${rec.id}@${rec.version} is already registered; versions are immutable, register a new version` } : false;
       }
@@ -458,7 +461,7 @@ export class SkillRegistry {
 export function summarizeSkill(registry: SkillRegistry, id: string): SkillSummary | undefined {
   const versions = registry.versions(id);
   if (!versions.length) return undefined;
-  const approved = versions.filter((v) => v.status !== 'rejected' && (v.status === 'approved' || v.tests === 'passed') && !v.retired);
+  const approved = versions.filter((v) => v.status === 'approved' && !v.retired);
   const latestApproved = approved.at(-1);
   const shown = latestApproved ?? versions.at(-1)!;
   const humanOwner = versions.find((v) => v.owner)?.owner;
@@ -501,6 +504,7 @@ export function summarizeSkill(registry: SkillRegistry, id: string): SkillSummar
       repo: v.repo,
       path: v.path,
       commit: v.commit,
+      ...(v.manifest.parallelTools?.length ? { parallelTools: v.manifest.parallelTools } : {}),
       tests: v.tests,
       ...(v.checks ? { checks: v.checks } : {}),
       ...(v.checkRun ? { checkRun: v.checkRun } : {}),
@@ -529,6 +533,8 @@ export type AdoptRefusal = 'not_found' | 'skill_private' | 'skill_retired' | 'sk
 export type AdoptCheck = { ok: true; record: SkillVersionRecord } | { ok: false; error: AdoptRefusal; message: string };
 
 export type AdoptContext = {
+  /** The skill versions this agent already has: it keeps exactly these without a new approval (SK1, GAP-465). */
+  current?: ReadonlyArray<{ id: string; version: string }>;
   agentOwners?: readonly string[];
   userGroups?: readonly string[];
   /**
@@ -540,7 +546,9 @@ export type AdoptContext = {
 
 /**
  * H7, H8, H10, A7, A12, D26: may this agent be given this skill version?
- * Checks guardrails (tests passed or legacy approved, unretired),
+ * SK1 (GAP-465): only a version a person has approved, or the exact version the agent already has. This suspends the part
+ * of H7, H9 and A7 that accepts passed checks alone, until the isolated dry run is in place and the user restores it.
+ * Checks that the version is approved and unretired,
  * and adoption rule (published, owner agent, owner human user controlling personal/team agent, or assigned group member).
  */
 export function canAdopt(
@@ -554,11 +562,15 @@ export function canAdopt(
   if (!rec) return { ok: false, error: 'not_found', message: `skill ${id}@${version} is not registered` };
   if (rec.retired) return { ok: false, error: 'skill_retired', message: `skill ${id} is retired (SK6)` };
 
-  // Guardrails gate (A7): tests passed, or legacy approved status
-  const passed = rec.status !== 'rejected' && (rec.status === 'approved' || rec.tests === 'passed');
-  if (!passed) {
-    return { ok: false, error: 'skill_not_approved', message: `skill ${id}@${version} is ${rec.status}; only a version that passed checks can be adopted (A7)` };
-  }
+  const notApproved: AdoptCheck = {
+    ok: false,
+    error: 'skill_not_approved',
+    message: `skill ${id}@${version} is ${rec.status}; an agent can be given it once its checks have passed and a person has approved it (SK1)`,
+  };
+  if (rec.status === 'rejected' || (rec.status !== 'approved' && rec.tests !== 'passed')) return notApproved;
+  // Eligibility is answered first: whoever may not have this skill is told only that it is private.
+  const kept = ctx?.current?.some((s) => s.id === id && s.version === version) === true;
+  const eligible: AdoptCheck = rec.status === 'approved' || kept ? { ok: true, record: rec } : notApproved;
 
   // Adoption eligibility (A12, H7, H8, H10, D26):
   // 1. Published skill is adoptable by any agent (H8, D26)
@@ -573,22 +585,22 @@ export function canAdopt(
       (rec.status === 'approved'
         ? !effectivePublishCheckOwner || effectivePublishCheckOwner.startsWith('token:admin') || effectivePublishCheckOwner === 'admin'
         : !effectivePublishCheckOwner));
-  if (isPublished) return { ok: true, record: rec };
+  if (isPublished) return eligible;
 
   // 2. Legacy agent-owned private skill (SK1, SK3)
-  if (legacyAgentOwner && legacyAgentOwner === agentId) return { ok: true, record: rec };
+  if (legacyAgentOwner && legacyAgentOwner === agentId) return eligible;
 
   // 3. Human user owner matches one of the agent's authority holders: personal content-owner or team accountable-lead (H7, A12, D26)
   const humanOwner = resolvedOwner !== undefined ? resolvedOwner : rec.owner;
   if (humanOwner && ctx?.agentOwners) {
     const isOwner = ctx.agentOwners.some((o) => o.toLowerCase() === humanOwner.toLowerCase());
-    if (isOwner) return { ok: true, record: rec };
+    if (isOwner) return eligible;
   }
 
   // 4. Assigned to a group the agent's authority holder belongs to (H5, A12)
   if (rec.groupId && ctx?.userGroups) {
     const isGroupMember = ctx.userGroups.some((g) => g.toLowerCase() === rec.groupId!.toLowerCase());
-    if (isGroupMember) return { ok: true, record: rec };
+    if (isGroupMember) return eligible;
   }
 
   return {
@@ -610,13 +622,13 @@ export type AvailableSkill = {
 };
 
 /**
- * The skills an agent could be given now: the latest usable, unretired version of each published skill,
+ * The skills an agent could be given now: the latest approved, unretired version of each published skill,
  * and of each skill adoptable by the agent under A12.
  */
 export function availableTo(registry: SkillRegistry, agentId: string, ctx?: AdoptContext): AvailableSkill[] {
   const out: AvailableSkill[] = [];
   for (const id of registry.ids()) {
-    const latest = registry.versions(id).filter((v) => v.status !== 'rejected' && (v.status === 'approved' || v.tests === 'passed') && !v.retired).at(-1);
+    const latest = registry.versions(id).filter((v) => v.status === 'approved' && !v.retired).at(-1);
     if (!latest || !canAdopt(registry, agentId, id, latest.version, ctx).ok) continue;
     const owner = ownerOf(latest) ?? latest.owner;
     out.push({

@@ -5,26 +5,15 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TEST_AND_SKILLS_STEP_SCRIPT } from './gcp/cloudbuild.js';
+import { SCAN_STEP_SCRIPT } from './gcp/cloudbuild.js';
 import { admissionFailure } from './aws/codebuild.js';
 
 const MARK = '# AM1 / GAP-179';
 
-/** The archetype check as each builder runs it: the GCP step script, and the AWS buildspec (dedented from Terraform). */
-function gcpCheck(): string {
-  const s = TEST_AND_SKILLS_STEP_SCRIPT;
-  const start = s.indexOf(MARK);
-  return s.slice(start, s.indexOf('exit 7; fi', start) + 'exit 7; fi'.length);
-}
-function awsCheck(): string {
-  const tf = readFileSync(fileURLToPath(new URL('../../../landing-zones/aws/codebuild.tf', import.meta.url)), 'utf8');
-  const start = tf.indexOf(MARK);
-  return tf
-    .slice(start, tf.indexOf('exit 7; fi', start) + 'exit 7; fi'.length)
-    .split('\n')
-    .map((l) => l.replace(/^ {8}/, ''))
-    .join('\n');
-}
+/** The archetype check as each builder runs it, in the fetch stage: the script Terraform embeds, and the Cloud Build step. */
+const cut = (text: string) => text.slice(text.indexOf(MARK), text.indexOf('exit 7; fi') + 'exit 7; fi'.length);
+const gcpCheck = () => cut(SCAN_STEP_SCRIPT);
+const awsCheck = () => cut(readFileSync(fileURLToPath(new URL('../../../landing-zones/aws/build-stages/scan-source.sh', import.meta.url)), 'utf8'));
 
 function run(check: string, files: Record<string, string>): number | null {
   const dir = mkdtempSync(join(tmpdir(), 'am1-'));

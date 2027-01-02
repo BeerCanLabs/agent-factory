@@ -115,3 +115,14 @@ test('gap 1: plan-only without a certificate plans with a stand-in ARN; an apply
   assert.equal(toTfvars(r).certificate_arn, undefined);
   assert.equal(toTfvars(rec(), { planOnly: true }).certificate_arn, rec().identity.certificate_arn);
 });
+
+test('AWS plan-only uses stand-in digest-pinned images and does not write them onto the record', () => {
+  const r = rec();
+  delete r.images;
+  const planned = toTfvars(r, { planOnly: true });
+  for (const k of ['control_plane_image', 'gatekeeper_ingress_image', 'gatekeeper_egress_image', 'console_image']) {
+    assert.match(planned[k], /@sha256:[0-9a-f]{64}$/, k);
+  }
+  assert.equal(r.images, undefined);
+  assert.equal(toTfvars(r).control_plane_image, undefined);
+});

@@ -79,6 +79,7 @@ function baseState(dir: string, ledger: MemoryLedger, policies = new PolicyStore
     runTokens: new RunTokens('config-store-test-run-token-key-0123456789'),
     callbacks: { allowedProtocols: ['https:'], allowedHostnames: [], allowPrivateIps: false },
     idleMs: 0,
+    defaultModel: 'test-model',
     idleTimers: new Map(),
   };
 }

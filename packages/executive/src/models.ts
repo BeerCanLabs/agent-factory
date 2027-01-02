@@ -1,6 +1,11 @@
 import type { Price } from '@beercanlabs/factory-budget';
+import { callModel, streamBody } from './stream-assemble.js';
+import { callProvider, refused } from './upstream.js';
+import { geminiParameters } from './gemini-schema.js';
+import { anthropicUsage, converseUsage, geminiUsage, openAiUsage, type ModelUsage } from './usage.js';
 import { awsCredentialsFromEnv, signV4, type AwsCredentials } from './sigv4.js';
-import { applyMaxTokens, modelCapabilities, type ModelCapabilities } from './capabilities.js';
+import { applyMaxTokens, claudeEffort, isEffort, EFFORTS, modelCapabilities, type Effort, type ModelCapabilities } from './capabilities.js';
+import { attachThinking, parseSignedThinking, signedContent, type SignedBlock, type SignedThinking } from './thinking.js';
 
 /**
  * Factory model API (DESIGN_AUTHORITY §6.9 M1–M3): agents send OpenAI Chat Completions requests
@@ -35,6 +40,10 @@ export type CatalogEntry = {
   templateId?: string;
   /** M5(8): optional per-agent daily token cap on `connection`, enforced per agent until midnight UTC. */
   dailyTokenCap?: number;
+  /** M6: served only to an agent with a model access approval for it. */
+  restricted?: boolean;
+  /** M3: how hard the model is asked to think. Unset: the provider's default. The same for every call on the entry. */
+  effort?: Effort;
 };
 export type ModelCatalog = Record<string, CatalogEntry>;
 
@@ -92,8 +101,9 @@ export type ToolCall = {
    * Gemini's thought signature for this call (GAP-213), carried at `extra_content.google.thought_signature` where
    * Google's OpenAI-compatible endpoint places it so agents echoing `tool_calls` return it on the next turn.
    * Signatures are per call: in parallel calls only the first `functionCall` part carries one.
+   * Claude's signed thinking for the whole answer travels in the first call, at `extra_content.anthropic` (GAP-478).
    */
-  extra_content?: { google?: { thought_signature?: string } };
+  extra_content?: { google?: { thought_signature?: string }; anthropic?: SignedThinking };
 };
 
 /**
@@ -148,6 +158,8 @@ export type ChatRequest = {
   tool_choice?: unknown;
   /** Ask the model for a JSON object (native mode when the model has one, otherwise prompt + extract). */
   responseFormat?: 'json' | 'text';
+  /** Set by the factory, never by the agent: ask the provider to cache this prompt, because it is likely to be sent again soon (E5). */
+  cachePrompt?: boolean;
 };
 export type ChatResult = {
   content: string;
@@ -155,9 +167,25 @@ export type ChatResult = {
   reasoning?: string;
   /** OpenAI finish_reason: stop | length | content_filter | tool_calls */
   finishReason: string;
-  usage: { input: number; output: number } | null;
+  /** The provider's own reason, where `finishReason` does not say it: one the factory has no name for, which filter, or `missing`. */
+  stopReason?: string;
+  usage: ModelUsage | null;
   toolCalls?: ToolCall[];
 };
+
+/**
+ * M2: how an answer ended. A reason the factory has no name for still reads as `stop`, as it always did, but is named in
+ * `stopReason`; so is an empty answer that gave none. An empty answer is then never taken for one that was meant to end.
+ */
+export function finishOf(raw: unknown, names: Record<string, string>, answer: { content: string; toolCalls: unknown[] }): Pick<ChatResult, 'finishReason' | 'stopReason'> {
+  if (answer.toolCalls.length > 0) return { finishReason: 'tool_calls' };
+  if (typeof raw !== 'string' || !raw) return { finishReason: 'stop', ...(answer.content.trim() ? {} : { stopReason: 'missing' }) };
+  const known = Object.hasOwn(names, raw) ? names[raw] : undefined;
+  if (known && known !== 'content_filter') return { finishReason: known };
+  // A name only: whatever else a provider puts here goes no further.
+  const named = /^[A-Za-z0-9 _:.-]{1,64}$/.test(raw) ? raw.toLowerCase().replace(/[^a-z0-9]+/g, '_') : 'unreadable';
+  return { finishReason: known ?? 'stop', ...(named === known ? {} : { stopReason: named }) };
+}
 
 /** Visible text of a message, ignoring image parts. */
 export function asText(content: MessageContent | null | undefined): string {
@@ -217,12 +245,16 @@ export class ModelUpstreamError extends Error {
     readonly code: string,
     message: string,
     readonly upstreamStatus?: number,
+    /** Whether the provider may have billed a call that gave no answer, how long it asked to wait before another, why it ended an empty answer, and whether its safety filter stopped the call: such a call is never made at another model. */
+    readonly detail: { mayBeBilled?: boolean; retryAfterMs?: number; stopReason?: string; blocked?: boolean } = {},
   ) {
     super(message);
   }
 }
 
-export type ModelAdapter = { complete(entry: CatalogEntry, req: ChatRequest): Promise<ChatResult> };
+/** `stream` asks the provider for a stream where the adapter has one; the answer is the same. `silenceMs`: how long it may stay silent (M2). */
+export type ModelCallOptions = { signal?: AbortSignal; stream?: { silenceMs?: number } };
+export type ModelAdapter = { complete(entry: CatalogEntry, req: ChatRequest, call?: ModelCallOptions): Promise<ChatResult> };
 
 export function parseModelCatalog(json: string | undefined): ModelCatalog {
   if (!json?.trim()) return {};
@@ -240,6 +272,7 @@ export function parseModelCatalog(json: string | undefined): ModelCatalog {
     if (rawTier !== undefined && !isServiceTier(rawTier)) {
       throw new Error(`FACTORY_MODEL_CATALOG.${name}.serviceTier must be one of ${SERVICE_TIERS.join(', ')}`);
     }
+    if (e.effort !== undefined && !isEffort(e.effort)) throw new Error(`FACTORY_MODEL_CATALOG.${name}.effort must be one of ${EFFORTS.join(', ')}`);
     const rawScope = (e as any).scope;
     const rawOwner = (e as any).ownerPrincipalId;
     const validSubScope =
@@ -260,6 +293,8 @@ export function parseModelCatalog(json: string | undefined): ModelCatalog {
       ...(e.region ? { region: e.region } : {}),
       ...(p ? { price: p } : {}),
       ...(rawTier !== undefined ? { serviceTier: rawTier } : {}),
+      ...((e as any).restricted === true ? { restricted: true } : {}),
+      ...(e.effort ? { effort: e.effort } : {}),
       ...(isSub
         ? {
             credentialMode: 'subscription' as const,
@@ -363,20 +398,70 @@ function parseToolCalls(v: unknown): ToolCall[] | null | undefined {
       id: tc.id,
       type: 'function',
       function: { name: fn.name, arguments: typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {}) },
-      ...withThoughtSignature(thoughtSignatureOf(tc)),
+      ...carriedExtras(tc),
     });
   }
   return out;
 }
 
+/** What a provider asked to have returned with a tool call, as the agent sent it back. */
+function carriedExtras(tc: unknown): Pick<ToolCall, 'extra_content'> {
+  const anthropic = parseSignedThinking((tc as { extra_content?: { anthropic?: unknown } | null }).extra_content?.anthropic);
+  const google = withThoughtSignature(thoughtSignatureOf(tc)).extra_content;
+  return google || anthropic ? { extra_content: { ...google, ...(anthropic ? { anthropic } : {}) } } : {};
+}
+
+/** The place in the messages where the turn now going on began: thinking from before it is no longer needed. */
+function currentTurnStart(messages: ChatMessage[]): number {
+  return messages.map((m) => m.role).lastIndexOf('user');
+}
+
+/** True for a JSON object Bedrock Converse, Anthropic, and Gemini accept as tool input. */
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Tool input as a plain JSON object (`Record<string, unknown>`). Bedrock Converse `ToolUseBlock.input`
+ * rejects a string, `null`, an array, or a primitive (#1403). Empty, missing, invalid, `"null"`, and
+ * non-object values become `{}`. A double-encoded object string (`"\"{}\""`) is unwrapped once.
+ */
+function asToolInputObject(raw: unknown): Record<string, unknown> {
+  let v: unknown = raw;
+  if (typeof v === 'string' || v == null) {
+    const s = typeof v === 'string' ? v.trim() : '';
+    if (!s) return {};
+    try {
+      v = JSON.parse(s) as unknown;
+    } catch {
+      return {};
+    }
+  }
+  if (typeof v === 'string') {
+    const inner = v.trim();
+    if (!inner) return {};
+    try {
+      v = JSON.parse(inner) as unknown;
+    } catch {
+      return {};
+    }
+  }
+  return isPlainObject(v) ? v : {};
+}
+
+/** OpenAI `function.arguments` for a provider tool input: always a JSON object string. */
+function toolArgumentsJson(raw: unknown): string {
+  return JSON.stringify(asToolInputObject(raw));
+}
+
 /** A tool call's arguments as the object providers with structured tool input expect. */
 function toolArgs(tc: ToolCall): Record<string, unknown> {
-  try {
-    const v = JSON.parse(tc.function.arguments || '{}') as unknown;
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : { value: v };
-  } catch {
-    return {};
-  }
+  return asToolInputObject(tc.function.arguments);
+}
+
+/** An effort level as others name it: only OpenAI goes above `high`. */
+export function openAiEffort(effort: Effort, provider: string): string {
+  return effort === 'xhigh' || effort === 'max' ? (provider === 'openai' ? 'xhigh' : 'high') : effort;
 }
 
 /**
@@ -412,6 +497,9 @@ type ConverseBlock = {
   image?: { format: 'png' | 'jpeg' | 'gif' | 'webp'; source: { bytes: string } };
   toolUse?: { toolUseId: string; name: string; input: Record<string, unknown> };
   toolResult?: { toolUseId: string; content: Array<{ text: string }> };
+  guardContent?: { text: { text: string } };
+  cachePoint?: { type: 'default' };
+  reasoningContent?: { reasoningText: { text: string; signature: string } } | { redactedContent: string };
 };
 
 function converseContentBlocks(content: MessageContent, vision: boolean): ConverseBlock[] {
@@ -429,7 +517,7 @@ function converseContentBlocks(content: MessageContent, vision: boolean): Conver
 }
 type ConverseBody = {
   messages: Array<{ role: 'user' | 'assistant'; content: ConverseBlock[] }>;
-  system?: Array<{ text: string }>;
+  system?: Array<{ text: string } | { cachePoint: { type: 'default' } }>;
   inferenceConfig?: { maxTokens?: number; temperature?: number; topP?: number; stopSequences?: string[] };
   toolConfig?: {
     tools: Array<{
@@ -444,6 +532,7 @@ type ConverseBody = {
     toolChoice?: Record<string, unknown>;
   };
   serviceTier?: { type: ServiceTier };
+  additionalModelRequestFields?: Record<string, unknown>;
 };
 
 export { claudeAcceptsSampling, modelCapabilities } from './capabilities.js';
@@ -453,12 +542,51 @@ export type { ModelCapabilities } from './capabilities.js';
  * OpenAI messages → Bedrock Converse request. Consecutive same-role turns merge (Converse requires alternation).
  * `serviceTier` (#557) comes from the catalog entry, never from the agent's request.
  */
-export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: ServiceTier): ConverseBody {
+export type ConverseOptions = {
+  /**
+   * Tag the person's own text (user-role text, never tool results or the agent's earlier answers) as `guardContent`.
+   * An account guardrail that guards messages selectively then checks only the person's input, so the agent's own
+   * earlier replies, resent as history, are not read as a prompt attack. Without a selective guardrail the tags change
+   * nothing: Bedrock evaluates every message. A request carrying an image block is left untagged, so all of it is
+   * evaluated (a model without vision gets the text "[image attached]", which is tagged like any text). Tool results
+   * are not tagged: a Converse guardrail never evaluates `toolResult` content, tagged or not.
+   * Read once when the adapter is built; only the exact string `true` turns it on.
+   */
+  guardUserInput?: boolean;
+  effort?: Effort;
+  /** The model this request is for, as `attachThinking` recorded it. Unset: no thinking is sent back. */
+  thinkingModel?: string;
+};
+
+/**
+ * E5: the turns whose end is marked for caching, or none. The last turn is what the next call resends; the user turn
+ * before it is what the last call marked, so this one finds it. With the system prompt that is three of the four marks
+ * a provider allows. A prompt under the model's minimum is left alone: it would not be cached.
+ */
+function cacheTurns(req: ChatRequest, caps: ModelCapabilities, roles: Array<'user' | 'assistant'>): number[] {
+  if (!req.cachePrompt || caps.cacheMinTokens === undefined) return [];
+  const chars = JSON.stringify([req.messages.map((m) => asText(m.content)), req.tools ?? []]).length;
+  if (chars / 4 < caps.cacheMinTokens) return [];
+  const users = roles.flatMap((r, i) => (r === 'user' ? [i] : []));
+  return users.slice(-2);
+}
+
+/** Wrap user-role text blocks in `guardContent` (see ConverseOptions.guardUserInput). */
+function guardUserText(messages: ConverseBody['messages']): void {
+  if (messages.some((m) => m.role === 'user' && m.content.some((b) => b.image))) return;
+  for (const m of messages) {
+    if (m.role !== 'user') continue;
+    m.content = m.content.map((b) => (typeof b.text === 'string' && Object.keys(b).length === 1 ? { guardContent: { text: { text: b.text } } } : b));
+  }
+}
+
+export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: ServiceTier, opts: ConverseOptions = {}): ConverseBody {
   const caps: ModelCapabilities = modelCapabilities(modelId ?? '');
   const sampling = caps.sampling;
   const system = req.messages.filter((m) => m.role === 'system').map((m) => ({ text: asText(m.content) }));
   const messages: ConverseBody['messages'] = [];
-  for (const m of req.messages) {
+  const turnStart = currentTurnStart(req.messages);
+  for (const [i, m] of req.messages.entries()) {
     if (m.role === 'system') continue;
     const role = m.role === 'assistant' ? 'assistant' : 'user';
     const blocks: ConverseBlock[] = [];
@@ -466,8 +594,19 @@ export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: Ser
       blocks.push({ toolResult: { toolUseId: m.toolCallId, content: [{ text: m.content }] } });
     } else if (m.role === 'assistant' && m.toolCalls?.length) {
       const text = asText(m.content);
-      if (text) blocks.push({ text });
-      for (const tc of m.toolCalls) blocks.push({ toolUse: { toolUseId: tc.id, name: tc.function.name, input: toolArgs(tc) } });
+      const calls = m.toolCalls;
+      const toolUse = (tc: ToolCall): ConverseBlock => ({ toolUse: { toolUseId: tc.id, name: tc.function.name, input: toolArgs(tc) } });
+      const signed = i > turnStart ? signedContent(text, calls, opts.thinkingModel) : undefined;
+      for (const b of signed ?? []) {
+        if (b.type === 'thinking') blocks.push({ reasoningContent: { reasoningText: { text: b.thinking, signature: b.signature } } });
+        else if (b.type === 'redacted_thinking') blocks.push({ reasoningContent: { redactedContent: b.data } });
+        else if (b.type === 'text') blocks.push({ text: b.text });
+        else blocks.push(toolUse(calls.find((tc) => tc.id === b.id)!));
+      }
+      if (!signed) {
+        if (text) blocks.push({ text });
+        blocks.push(...calls.map(toolUse));
+      }
     } else {
       blocks.push(...converseContentBlocks(m.content, caps.vision && m.role === 'user'));
     }
@@ -475,6 +614,10 @@ export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: Ser
     if (last && last.role === role) last.content.push(...blocks);
     else messages.push({ role, content: blocks });
   }
+  if (opts.guardUserInput) guardUserText(messages);
+  const effort = claudeEffort(modelId ?? '', opts.effort);
+  const cached = cacheTurns(req, caps, messages.map((m) => m.role));
+  for (const i of cached) messages[i].content.push({ cachePoint: { type: 'default' } });
   const inferenceConfig = {
     ...(req.maxTokens !== undefined ? { maxTokens: req.maxTokens } : {}),
     ...(sampling && req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -541,10 +684,11 @@ export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: Ser
 
   return {
     messages,
-    ...(system.length ? { system } : {}),
+    ...(system.length ? { system: cached.length && system.some((x) => x.text) ? [...system, { cachePoint: { type: 'default' as const } }] : system } : {}),
     ...(Object.keys(inferenceConfig).length ? { inferenceConfig } : {}),
     ...(toolConfig ? { toolConfig } : {}),
     ...(serviceTier ? { serviceTier: { type: serviceTier } } : {}),
+    ...(effort ? { additionalModelRequestFields: { output_config: { effort } } } : {}),
   };
 }
 
@@ -555,15 +699,16 @@ const FINISH: Record<string, string> = {
   tool_use: 'tool_calls',
   guardrail_intervened: 'content_filter',
   content_filtered: 'content_filter',
+  refusal: 'content_filter',
 };
 
-export function fromConverse(body: unknown): ChatResult {
+export function fromConverse(body: unknown, thinkingModel?: string): ChatResult {
   const b = (body ?? {}) as {
     output?: {
       message?: {
         content?: Array<{
           text?: unknown;
-          reasoningContent?: { reasoningText?: { text?: unknown } } | { text?: unknown };
+          reasoningContent?: { reasoningText?: { text?: unknown; signature?: unknown }; redactedContent?: unknown } | { text?: unknown };
           toolUse?: {
             toolUseId?: string;
             name?: string;
@@ -573,15 +718,22 @@ export function fromConverse(body: unknown): ChatResult {
       };
     };
     stopReason?: string;
-    usage?: { inputTokens?: unknown; outputTokens?: unknown };
+    usage?: unknown;
   };
   const textParts: string[] = [];
   const reasoningParts: string[] = [];
   const toolCalls: ToolCall[] = [];
+  const kept: SignedBlock[] = [];
   for (const c of b.output?.message?.content ?? []) {
-    if (typeof c.text === 'string' && c.text) textParts.push(c.text);
+    if (typeof c.text === 'string' && c.text) {
+      textParts.push(c.text);
+      kept.push({ type: 'text', text: c.text });
+    }
     const reasoning = c.reasoningContent;
     if (reasoning && typeof reasoning === 'object') {
+      const r = reasoning as { reasoningText?: { text?: unknown; signature?: unknown }; redactedContent?: unknown };
+      if (typeof r.reasoningText?.signature === 'string') kept.push({ type: 'thinking', thinking: String(r.reasoningText.text ?? ''), signature: r.reasoningText.signature });
+      else if (typeof r.redactedContent === 'string') kept.push({ type: 'redacted_thinking', data: r.redactedContent });
       const inner = 'reasoningText' in reasoning && reasoning.reasoningText && typeof reasoning.reasoningText === 'object' ? reasoning.reasoningText.text : (reasoning as { text?: unknown }).text;
       if (typeof inner === 'string' && inner) reasoningParts.push(inner);
     }
@@ -592,22 +744,23 @@ export function fromConverse(body: unknown): ChatResult {
         type: 'function',
         function: {
           name: tu.name ?? '',
-          arguments: typeof tu.input === 'string' ? tu.input : JSON.stringify(tu.input ?? {}),
+          arguments: toolArgumentsJson(tu.input),
         },
       });
+      kept.push({ type: 'tool_use', id: toolCalls.at(-1)!.id });
     }
   }
-  const u = b.usage;
-  const usage = u && typeof u.inputTokens === 'number' && typeof u.outputTokens === 'number' ? { input: u.inputTokens, output: u.outputTokens } : null;
+  const usage = converseUsage(b.usage);
+  const calls = attachThinking(toolCalls, kept, thinkingModel);
   const content = textParts.join('');
   const reasoning = reasoningParts.join('\n') || undefined;
-  const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stopReason ?? ''] ?? 'stop');
+  const finish = finishOf(b.stopReason, FINISH, { content, toolCalls });
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
-    finishReason,
+    ...finish,
     usage,
-    ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    ...(calls.length > 0 ? { toolCalls: calls } : {}),
   };
 }
 
@@ -617,14 +770,17 @@ export type BedrockConverseOptions = {
   endpoint?: (region: string) => string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** ConverseOptions.guardUserInput. Default: FACTORY_BEDROCK_GUARD_USER_INPUT=true on the gatekeeper-egress. */
+  guardUserInput?: boolean;
 };
 
 export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter {
   const creds = opts.credentials ?? awsCredentialsFromEnv();
   const endpoint = opts.endpoint ?? ((region: string) => `https://bedrock-runtime.${region}.amazonaws.com`);
   const doFetch = opts.fetch ?? fetch;
+  const guardUserInput = opts.guardUserInput ?? process.env.FACTORY_BEDROCK_GUARD_USER_INPUT === 'true';
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const region = entry.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
       if (!region) throw new ModelUpstreamError(503, 'provider_misconfigured', 'catalog entry has no region');
       let c: AwsCredentials;
@@ -635,26 +791,21 @@ export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter
         throw new ModelUpstreamError(503, 'provider_credentials_unavailable', 'gatekeeper-egress has no cloud credentials');
       }
       const url = new URL(`${endpoint(region).replace(/\/$/, '')}/model/${encodeURIComponent(entry.id)}/converse`);
-      const body = JSON.stringify(toConverse(req, entry.id, entry.serviceTier));
-      const headers = signV4({ method: 'POST', url, headers: { 'content-type': 'application/json', accept: 'application/json' }, body }, c, { region, service: 'bedrock' }, new Date(), { contentSha256Header: true });
-      delete headers['host'];
-      let res: Response;
-      try {
-        res = await doFetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000) });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-      const text = await res.text();
+      const { res, text } = await withSignedThinking(entry, (thinkingModel) => {
+        const body = JSON.stringify(toConverse(req, entry.id, entry.serviceTier, { guardUserInput, effort: entry.effort, thinkingModel }));
+        const headers = signV4({ method: 'POST', url, headers: { 'content-type': 'application/json', accept: 'application/json' }, body }, c, { region, service: 'bedrock' }, new Date(), { contentSha256Header: true });
+        delete headers['host'];
+        return callProvider(url, { method: 'POST', headers, body }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
+      }, req);
       let json: unknown;
       try {
         json = JSON.parse(text);
       } catch {}
       if (!res.ok) {
         const message = String((json as { message?: unknown } | undefined)?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message, json);
       }
-      return fromConverse(json);
+      return fromConverse(json, thinkingModelOf(entry));
     },
   };
 }
@@ -736,6 +887,10 @@ const VERTEX_GEMINI_FINISH: Record<string, string> = {
   BLOCKLIST: 'content_filter',
   PROHIBITED_CONTENT: 'content_filter',
   SPII: 'content_filter',
+  IMAGE_SAFETY: 'content_filter',
+  IMAGE_PROHIBITED_CONTENT: 'content_filter',
+  IMAGE_RECITATION: 'content_filter',
+  MODEL_ARMOR: 'content_filter',
 };
 
 export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
@@ -746,7 +901,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
     ((region: string) => (region === 'global' ? 'https://aiplatform.googleapis.com' : `https://${region}-aiplatform.googleapis.com`));
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const project = opts.project ?? process.env.FACTORY_GCP_PROJECT ?? process.env.FACTORY_SECRETS_GCP_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT;
       const region = entry.region ?? opts.region ?? process.env.FACTORY_GCP_REGION ?? 'us-central1';
       if (!project) throw new ModelUpstreamError(503, 'provider_misconfigured', 'FACTORY_GCP_PROJECT is not configured for Vertex AI');
@@ -816,6 +971,8 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
         ...(req.topP !== undefined ? { topP: req.topP } : {}),
         ...(req.stop ? { stopSequences: req.stop } : {}),
         ...(req.responseFormat === 'json' && caps.jsonMode === 'mime_type' ? { responseMimeType: 'application/json' } : {}),
+        // Thinking levels began with Gemini 3; earlier models take a token budget instead and keep their default.
+        ...(isEffort(entry.effort) && /gemini-([3-9]|\d\d)/.test(entry.id) ? { thinkingConfig: { thinkingLevel: openAiEffort(entry.effort, entry.provider).toUpperCase() } } : {}),
       };
 
       const functionDeclarations: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }> = [];
@@ -829,14 +986,14 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
               functionDeclarations.push({
                 name: fn.name,
                 ...(typeof fn.description === 'string' ? { description: fn.description } : {}),
-                parameters: (fn.parameters && typeof fn.parameters === 'object' ? fn.parameters : { type: 'object', properties: {} }) as Record<string, unknown>,
+                parameters: geminiParameters(fn.parameters),
               });
             }
           } else if (typeof toolObj.name === 'string') {
             functionDeclarations.push({
               name: toolObj.name,
               ...(typeof toolObj.description === 'string' ? { description: toolObj.description } : {}),
-              parameters: (toolObj.parameters && typeof toolObj.parameters === 'object' ? toolObj.parameters : { type: 'object', properties: {} }) as Record<string, unknown>,
+              parameters: geminiParameters(toolObj.parameters),
             });
           }
         }
@@ -870,19 +1027,12 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       };
 
       const url = `${endpoint(region).replace(/\/$/, '')}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/publishers/google/models/${encodeURIComponent(entry.id)}:generateContent`;
-      let res: Response;
-      try {
-        res = await doFetch(url, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-
-      const text = await res.text();
+      const init = {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      };
+      const { res, text } = await callModel('gemini', entry.id, { url, init }, { url: url.replace(/:generateContent$/, ':streamGenerateContent?alt=sse'), init }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -890,8 +1040,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message, errObj);
       }
 
       const b = (json ?? {}) as {
@@ -906,7 +1055,8 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
           };
           finishReason?: string;
         }>;
-        usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown };
+        promptFeedback?: { blockReason?: unknown };
+        usageMetadata?: unknown;
       };
       const first = b.candidates?.[0];
       const textParts: string[] = [];
@@ -924,24 +1074,22 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
             type: 'function',
             function: {
               name: p.functionCall.name,
-              arguments: typeof p.functionCall.args === 'string' ? p.functionCall.args : JSON.stringify(p.functionCall.args ?? {}),
+              arguments: toolArgumentsJson(p.functionCall.args),
             },
             ...withThoughtSignature(sig),
           });
         }
       }
       const content = textParts.join('');
-      const finishReason = toolCalls.length > 0 ? 'tool_calls' : (VERTEX_GEMINI_FINISH[first?.finishReason ?? ''] ?? 'stop');
-      const u = b.usageMetadata;
-      const usage =
-        u && typeof u.promptTokenCount === 'number' && typeof u.candidatesTokenCount === 'number'
-          ? { input: u.promptTokenCount, output: u.candidatesTokenCount }
-          : null;
       const reasoning = reasoningParts.join('\n') || undefined;
+      // A prompt that was blocked usually has no candidate at all, and its reason is somewhere else.
+      const blocked = toolCalls.length === 0 && Boolean(b.promptFeedback?.blockReason);
+      const finish = blocked ? { finishReason: 'content_filter', stopReason: 'prompt_blocked' } : finishOf(first?.finishReason, VERTEX_GEMINI_FINISH, { content, toolCalls });
+      const usage = geminiUsage(b.usageMetadata, Boolean(content || reasoning || toolCalls.length));
       return {
         content,
         ...(reasoning ? { reasoning } : {}),
-        finishReason,
+        ...finish,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };
@@ -953,10 +1101,35 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
 // vertex-anthropic & anthropic (Claude Messages API on Vertex AI or direct api.anthropic.com)
 
 /**
+ * M3: sends a request with this turn's signed thinking. The provider refuses thinking whose conversation has changed
+ * since (before it answers, so nothing is billed); then the same request goes once more without it.
+ */
+async function withSignedThinking(entry: CatalogEntry, send: (thinkingModel: string | undefined) => Promise<{ res: Response; text: string }>, req: ChatRequest): Promise<{ res: Response; text: string }> {
+  const model = thinkingModelOf(entry);
+  const first = await send(model);
+  const carried = req.messages.some((m) => m.role === 'assistant' && m.toolCalls?.[0]?.extra_content?.anthropic?.model === model);
+  if (first.res.status !== 400 || !carried || !/thinking|reasoning/i.test(first.text)) return first;
+  console.warn(`[gatekeeper-egress] ${entry.provider} ${entry.id} refused this turn's earlier thinking; sent again without it`);
+  return send(undefined);
+}
+
+/** Thinking is good only for the model, at the provider, that wrote it. */
+function thinkingModelOf(entry: CatalogEntry): string {
+  return `${entry.provider}:${entry.id}`;
+}
+
+/** The same content with its last block marked for the provider's five-minute cache. */
+function withCacheMark<T extends object>(content: string | T[]): string | Array<T | { type: 'text'; text: string }> {
+  const blocks = typeof content === 'string' ? (content ? [{ type: 'text' as const, text: content }] : []) : content;
+  const last = blocks.at(-1);
+  return last ? ([...blocks.slice(0, -1), { ...last, cache_control: { type: 'ephemeral' } }] as Array<T | { type: 'text'; text: string }>) : content;
+}
+
+/**
  * `modelId` drops sampling parameters (GAP-171) and forced tool choice (GAP-175) the model rejects; without it they pass
  * through unchanged.
  */
-export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
+export function toAnthropicMessages(req: ChatRequest, modelId?: string, opts: { effort?: Effort; thinkingModel?: string } = {}) {
   const caps: ModelCapabilities = modelCapabilities(modelId ?? '');
   const sampling = caps.sampling;
   const system = req.messages.filter((m) => m.role === 'system').map((m) => asText(m.content)).join('\n\n');
@@ -964,9 +1137,12 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
     | { type: 'text'; text: string }
     | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } }
     | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
-    | { type: 'tool_result'; tool_use_id: string; content: string };
+    | { type: 'tool_result'; tool_use_id: string; content: string }
+    | { type: 'thinking'; thinking: string; signature: string }
+    | { type: 'redacted_thinking'; data: string };
   const turns: Array<{ role: 'user' | 'assistant'; blocks: Block[] }> = [];
-  for (const m of req.messages) {
+  const turnStart = currentTurnStart(req.messages);
+  for (const [i, m] of req.messages.entries()) {
     if (m.role === 'system') continue;
     const role = m.role === 'assistant' ? 'assistant' : 'user';
     const blocks: Block[] = [];
@@ -974,8 +1150,14 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
       blocks.push({ type: 'tool_result', tool_use_id: m.toolCallId, content: m.content });
     } else if (m.role === 'assistant' && m.toolCalls?.length) {
       const text = asText(m.content);
-      if (text) blocks.push({ type: 'text', text });
-      for (const tc of m.toolCalls) blocks.push({ type: 'tool_use', id: tc.id, name: tc.function.name, input: toolArgs(tc) });
+      const calls = m.toolCalls;
+      const toolUse = (tc: ToolCall): Block => ({ type: 'tool_use', id: tc.id, name: tc.function.name, input: toolArgs(tc) });
+      const signed = i > turnStart ? signedContent(text, calls, opts.thinkingModel) : undefined;
+      if (signed) blocks.push(...signed.map((b): Block => (b.type === 'tool_use' ? toolUse(calls.find((tc) => tc.id === b.id)!) : b)));
+      else {
+        if (text) blocks.push({ type: 'text', text });
+        blocks.push(...calls.map(toolUse));
+      }
     } else {
       const materialized = toProviderContent(m.content, caps.vision && m.role === 'user');
       if (typeof materialized === 'string') {
@@ -997,11 +1179,11 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
     else turns.push({ role, blocks });
   }
   // Text-only turns stay plain strings; turns with tool blocks keep their blocks (empty text blocks are rejected).
-  const messages = turns.map(({ role, blocks }) =>
-    blocks.every((b) => b.type === 'text')
-      ? { role, content: blocks.map((b) => (b as { text: string }).text).join('\n') }
-      : { role, content: blocks.filter((b) => b.type !== 'text' || b.text) },
-  );
+  const cached = cacheTurns(req, caps, turns.map((t) => t.role));
+  const messages = turns.map(({ role, blocks }, i) => {
+    const content = blocks.every((b) => b.type === 'text') ? blocks.map((b) => (b as { text: string }).text).join('\n') : blocks.filter((b) => b.type !== 'text' || b.text);
+    return { role, content: cached.includes(i) ? withCacheMark(content) : content };
+  });
 
   const tools: Array<{ name: string; description?: string; input_schema: Record<string, unknown> }> = [];
   if (req.tool_choice !== 'none' && Array.isArray(req.tools)) {
@@ -1027,6 +1209,7 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
     }
   }
 
+  const effort = claudeEffort(modelId ?? '', opts.effort);
   let tool_choice: Record<string, unknown> | undefined;
   if (req.tool_choice !== 'none' && tools.length > 0 && req.tool_choice !== undefined) {
     if (req.tool_choice === 'auto') {
@@ -1048,25 +1231,30 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
   return {
     max_tokens: req.maxTokens ?? applyMaxTokens(modelId ?? ''),
     messages,
-    ...(system ? { system } : {}),
+    ...(system ? { system: cached.length ? withCacheMark(system) : system } : {}),
     ...(sampling && req.temperature !== undefined ? { temperature: req.temperature } : {}),
     ...(sampling && req.topP !== undefined ? { top_p: req.topP } : {}),
     ...(req.stop ? { stop_sequences: req.stop } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(tool_choice ? { tool_choice } : {}),
+    ...(effort ? { output_config: { effort } } : {}),
   };
 }
 
-export function fromAnthropicMessages(body: unknown): ChatResult {
+export function fromAnthropicMessages(body: unknown, thinkingModel?: string): ChatResult {
   const b = (body ?? {}) as {
-    content?: Array<{ type?: string; text?: unknown; thinking?: unknown; id?: string; name?: string; input?: unknown }>;
+    content?: Array<{ type?: string; text?: unknown; thinking?: unknown; signature?: unknown; data?: unknown; id?: string; name?: string; input?: unknown }>;
     stop_reason?: string;
     usage?: Record<string, unknown>;
   };
   const textParts: string[] = [];
   const reasoningParts: string[] = [];
   const toolCalls: ToolCall[] = [];
+  const kept: SignedBlock[] = [];
   for (const c of b.content ?? []) {
+    if (c.type === 'thinking' && typeof c.signature === 'string') kept.push({ type: 'thinking', thinking: typeof c.thinking === 'string' ? c.thinking : '', signature: c.signature });
+    else if (c.type === 'redacted_thinking' && typeof c.data === 'string') kept.push({ type: 'redacted_thinking', data: c.data });
+    else if (c.type === 'text' && typeof c.text === 'string' && c.text) kept.push({ type: 'text', text: c.text });
     if (c.type === 'text' && typeof c.text === 'string') {
       textParts.push(c.text);
     } else if ((c.type === 'thinking' || c.type === 'redacted_thinking') && typeof c.thinking === 'string' && c.thinking) {
@@ -1077,24 +1265,23 @@ export function fromAnthropicMessages(body: unknown): ChatResult {
         type: 'function',
         function: {
           name: c.name,
-          arguments: typeof c.input === 'string' ? c.input : JSON.stringify(c.input ?? {}),
+          arguments: toolArgumentsJson(c.input),
         },
       });
+      kept.push({ type: 'tool_use', id: toolCalls.at(-1)!.id });
     }
   }
   const content = textParts.join('');
-  const u = b.usage;
-  const inTok = u && typeof u['input_tokens'] === 'number' ? (u['input_tokens'] as number) : undefined;
-  const outTok = u && typeof u['output_tokens'] === 'number' ? (u['output_tokens'] as number) : undefined;
-  const usage = inTok !== undefined && outTok !== undefined ? { input: inTok, output: outTok } : null;
-  const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stop_reason ?? ''] ?? 'stop');
+  const usage = anthropicUsage(b.usage);
+  const calls = attachThinking(toolCalls, kept, thinkingModel);
+  const finish = finishOf(b.stop_reason, FINISH, { content, toolCalls });
   const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
     ...(reasoning ? { reasoning } : {}),
-    finishReason,
+    ...finish,
     usage,
-    ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    ...(calls.length > 0 ? { toolCalls: calls } : {}),
   };
 }
 
@@ -1106,7 +1293,7 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
     ((region: string) => (region === 'global' ? 'https://aiplatform.googleapis.com' : `https://${region}-aiplatform.googleapis.com`));
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const project = opts.project ?? process.env.FACTORY_GCP_PROJECT ?? process.env.FACTORY_SECRETS_GCP_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT;
       const region = entry.region ?? opts.region ?? process.env.FACTORY_GCP_REGION ?? 'us-east5';
       if (!project) throw new ModelUpstreamError(503, 'provider_misconfigured', 'FACTORY_GCP_PROJECT is not configured for Vertex AI');
@@ -1119,21 +1306,15 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
         throw new ModelUpstreamError(503, 'provider_credentials_unavailable', 'gatekeeper-egress has no cloud credentials');
       }
 
-      const payload = { anthropic_version: 'vertex-2023-10-16', ...toAnthropicMessages(req, entry.id) };
       const url = `${endpoint(region).replace(/\/$/, '')}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/publishers/anthropic/models/${encodeURIComponent(entry.id)}:rawPredict`;
-      let res: Response;
-      try {
-        res = await doFetch(url, {
+      const { res, text } = await withSignedThinking(entry, (thinkingModel) => {
+        const init = {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-
-      const text = await res.text();
+          body: JSON.stringify({ anthropic_version: 'vertex-2023-10-16', ...toAnthropicMessages(req, entry.id, { effort: entry.effort, thinkingModel }) }),
+        };
+        return callModel('anthropic', entry.id, { url, init }, { url: url.replace(/:rawPredict$/, ':streamRawPredict'), init: streamBody(init) }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
+      }, req);
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1141,10 +1322,9 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message, errObj);
       }
-      return fromAnthropicMessages(json);
+      return fromAnthropicMessages(json, thinkingModelOf(entry));
     },
   };
 }
@@ -1194,14 +1374,13 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
   const defaultBase = (opts.endpoint ?? 'https://api.anthropic.com').replace(/\/$/, '');
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       // A registered Anthropic-compatible vendor's models carry its endpoint (GAP-182).
       const base = (entry.endpoint ?? defaultBase).replace(/\/$/, '');
       const key = await resolveApiKey(opts, entry, 'ANTHROPIC_API_KEY', doFetch, `${base}/v1/messages`);
-      const payload = { model: entry.id, ...toAnthropicMessages(req, entry.id) };
-      let res: Response;
-      try {
-        res = await doFetch(`${base}/v1/messages`, {
+      const url = `${base}/v1/messages`;
+      const { res, text } = await withSignedThinking(entry, (thinkingModel) => {
+        const init: RequestInit = {
           method: 'POST',
           // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
           redirect: 'error',
@@ -1210,13 +1389,10 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
             'anthropic-version': '2023-06-01',
             'content-type': 'application/json',
           },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-      const text = await res.text();
+          body: JSON.stringify({ model: entry.id, ...toAnthropicMessages(req, entry.id, { effort: entry.effort, thinkingModel }) }),
+        };
+        return callModel('anthropic', entry.id, { url, init }, { url, init: streamBody(init) }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
+      }, req);
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1224,10 +1400,9 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message, errObj);
       }
-      return fromAnthropicMessages(json);
+      return fromAnthropicMessages(json, thinkingModelOf(entry));
     },
   };
 }
@@ -1261,13 +1436,23 @@ export function openAiMessageContent(message: { content?: unknown; reasoning_con
   return { content: textParts.join(''), ...(reasoning ? { reasoning } : {}) };
 }
 
+/** OpenAI's words, and what those who copy its format say instead. Compared in small letters. */
+const OPENAI_FINISH: Record<string, string> = {
+  ...Object.fromEntries(['stop', 'end_turn', 'stop_sequence', 'eos', 'eos_token', 'end', 'completed'].map((w) => [w, 'stop'])),
+  length: 'length',
+  tool_calls: 'tool_calls',
+  function_call: 'tool_calls',
+  ...Object.fromEntries([...Object.entries(FINISH), ...Object.entries(VERTEX_GEMINI_FINISH)].filter(([, v]) => v === 'content_filter').map(([w]) => [w.toLowerCase(), 'content_filter'])),
+  content_filter: 'content_filter',
+};
+
 export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter {
   const doFetch = opts.fetch ?? fetch;
   const defaultBase = (opts.endpoint ?? 'https://api.openai.com').replace(/\/$/, '');
   const chatPath = opts.chatPath ?? '/v1/chat/completions';
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const base = (entry.endpoint ?? defaultBase).replace(/\/$/, '');
       const chatUrl = `${base}${chatPath.startsWith('/') ? chatPath : `/${chatPath}`}`;
       const key = await resolveApiKey(opts, entry, 'OPENAI_API_KEY', doFetch, chatUrl);
@@ -1282,24 +1467,19 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
         ...(req.tools !== undefined ? { tools: req.tools } : {}),
         ...(req.tool_choice !== undefined ? { tool_choice: req.tool_choice } : {}),
         ...(req.responseFormat === 'json' && caps.jsonMode === 'response_format' ? { response_format: { type: 'json_object' } } : {}),
+        ...(isEffort(entry.effort) ? { reasoning_effort: openAiEffort(entry.effort, entry.provider) } : {}),
       };
-      let res: Response;
-      try {
-        res = await doFetch(chatUrl, {
-          method: 'POST',
-          // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
-          redirect: 'error',
-          headers: {
-            Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-      const text = await res.text();
+      const init: RequestInit = {
+        method: 'POST',
+        // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
+        redirect: 'error',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      };
+      const { res, text } = await callModel('openai', entry.id, { url: chatUrl, init }, { url: chatUrl, init: streamBody(init, { stream_options: { include_usage: true } }) }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal, stream: call?.stream });
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1307,8 +1487,7 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message, errObj);
       }
       const b = (json ?? {}) as {
         choices?: Array<{
@@ -1347,15 +1526,16 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
           }
         }
       }
-      const finishReason = toolCalls.length > 0 ? 'tool_calls' : (typeof first?.finish_reason === 'string' ? first.finish_reason : 'stop');
-      const u = b.usage;
-      const inTok = u && typeof u['prompt_tokens'] === 'number' ? (u['prompt_tokens'] as number) : undefined;
-      const outTok = u && typeof u['completion_tokens'] === 'number' ? (u['completion_tokens'] as number) : undefined;
-      const usage = inTok !== undefined && outTok !== undefined ? { input: inTok, output: outTok } : null;
+      const word = typeof first?.finish_reason === 'string' ? first.finish_reason.trim().toLowerCase() : undefined;
+      // Some add the reason to the word: `content_filter: SAFETY`.
+      const named = finishOf(word?.startsWith('content_filter') ? 'content_filter' : word, OPENAI_FINISH, { content, toolCalls });
+      // A word the factory does not know is passed on as it always was; an empty answer is judged by `stopReason`.
+      const finish = { ...named, ...(named.finishReason === 'stop' && named.stopReason && named.stopReason !== 'missing' ? { finishReason: first!.finish_reason! } : {}) };
+      const usage = openAiUsage(b.usage);
       return {
         content,
         ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}),
-        finishReason,
+        ...finish,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };

@@ -11,9 +11,8 @@
  * with spend not yet reported. The `budget-update` run itself is not charged to the plan: `spent_usd` is what the
  * runs woken on the plan cost. Every model call is still charged to its agent as before; this only adds the per-plan sum.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { SYSTEM, activeRun, createRun, deliverToMailbox, isTerminal, type Run } from '@beercanlabs/factory-property-manager';
+import { StateFile } from '@beercanlabs/factory-ledger';
+import { SYSTEM, activeRun, createRun, deliverToMailbox, isTerminal, laneOf, runsSideBySide, type Run } from '@beercanlabs/factory-property-manager';
 import type { FactoryState } from './app.js';
 
 /** A plan's account: the plan PR the conductor's `budget-update` names. */
@@ -31,18 +30,28 @@ type Doc = { accounts: Record<string, Account>; runs: Record<string, string> };
 
 export class SpendAccountStore {
   private doc: Doc = { accounts: {}, runs: {} };
-  constructor(private readonly file?: string) {
-    if (!file) return;
-    try {
-      const raw = JSON.parse(readFileSync(file, 'utf8')) as Doc;
-      if (raw && typeof raw.accounts === 'object' && typeof raw.runs === 'object') this.doc = raw;
-    } catch {
-      this.doc = { accounts: {}, runs: {} };
-    }
+  private readonly file?: StateFile<Doc>;
+  constructor(path?: string) {
+    if (!path) return;
+    this.file = new StateFile<Doc>(path, {
+      sync: false,
+      parse: (raw) => {
+        const d = raw as Doc | null;
+        if (!d?.accounts || typeof d.accounts !== 'object' || !d.runs || typeof d.runs !== 'object') throw new Error('it has no accounts and runs');
+        return d;
+      },
+    });
+    this.doc = this.file.read() ?? this.doc;
+  }
+
+  /** R2: throws when the accounts are damaged. Asked before a run starts that would be charged to one. */
+  assertWritable(): void {
+    this.file?.assertWritable();
   }
 
   /** Charges `runId` to `owner`'s account for `plan`. */
   bind(runId: string, plan: string, owner: string): void {
+    this.assertWritable();
     const key = accountKey(owner, plan);
     this.doc.accounts[key] ??= { owner, plan, spentUsd: 0, reportedUsd: 0, updatedAt: new Date().toISOString() };
     this.doc.runs[runId] = key;
@@ -73,6 +82,7 @@ export class SpendAccountStore {
   charge(key: string, usd: number, stepUsd: number): boolean {
     const a = this.doc.accounts[key];
     if (!a || !(usd > 0)) return false;
+    this.assertWritable();
     const before = Math.floor(a.spentUsd / stepUsd);
     a.spentUsd = Math.round((a.spentUsd + usd) * 1e6) / 1e6;
     a.updatedAt = new Date().toISOString();
@@ -84,17 +94,14 @@ export class SpendAccountStore {
   takeReport(key: string): number | undefined {
     const a = this.doc.accounts[key];
     if (!a || a.spentUsd <= a.reportedUsd) return undefined;
+    this.assertWritable();
     a.reportedUsd = a.spentUsd;
     this.save();
     return a.spentUsd;
   }
 
   private save(): void {
-    if (!this.file) return;
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.doc), 'utf8');
-    renameSync(tmp, this.file);
+    this.file?.write(this.doc);
   }
 }
 
@@ -112,6 +119,7 @@ export function accountForWake(
   requested: unknown,
 ): { plan: string; owner: string } | { error: string; status: 400 | 403 } | undefined {
   const inherited = storeOf(state).accountOf(waker.parentRunId ?? waker.runId);
+  if (inherited || requested) storeOf(state).assertWritable();
   if (requested === undefined || requested === null) return inherited;
   if (typeof requested !== 'string' || !PLAN_ACCOUNT.test(requested)) return { error: 'spendAccount must be plan:<owner>/<repo>#<pr>', status: 400 };
   if (inherited && inherited.owner !== waker.agentId) {
@@ -130,7 +138,7 @@ export async function chargeAccount(state: FactoryState, run: Run | undefined, c
   if (!run || !(costUsd > 0)) return;
   const acct = storeOf(state).accountOf(run.parentRunId ?? run.runId);
   if (!acct) return;
-  if (storeOf(state).charge(acct.key, costUsd, stepOf(state))) await reportAccount(state, acct.key);
+  if (storeOf(state).charge(acct.key, costUsd, stepOf(state))) await reportAccount(state, acct.key, run.teamId);
 }
 
 /**
@@ -147,11 +155,11 @@ export function settleOnEnd(state: FactoryState): (run: { runId: string; state: 
 /** A charged run ended: report what its plan has cost if that changed. */
 export async function settleRun(state: FactoryState, run: { runId: string }): Promise<void> {
   const acct = storeOf(state).accountOf(run.runId);
-  if (acct) await reportAccount(state, acct.key);
+  if (acct) await reportAccount(state, acct.key, state.runs.get(run.runId)?.teamId);
 }
 
 /** Wakes the account's owner with `budget-update`: into its live run's mailbox, or as a new run. */
-async function reportAccount(state: FactoryState, key: string): Promise<void> {
+async function reportAccount(state: FactoryState, key: string, teamId?: string): Promise<void> {
   const store = storeOf(state);
   const a = store.get(key);
   const m = a?.plan.match(PLAN_ACCOUNT);
@@ -164,11 +172,14 @@ async function reportAccount(state: FactoryState, key: string): Promise<void> {
     message: `Plan ${m[1]}#${m[2]} has cost $${spent.toFixed(2)} so far. Handle the event: ${JSON.stringify(event)}.`,
   };
   let delivered: 'mailbox' | 'run' | 'not_delivered' = 'not_delivered';
-  if (activeRun(state, a.owner)) {
-    deliverToMailbox(state, a.owner, input);
+  // RT9: the plan's work was one team's all along, and so is the news of it. News of one plan is heard in order.
+  const lane = runsSideBySide(state.policies, a.owner) ? laneOf(teamId, `plan:${a.plan}`) : undefined;
+  const live = activeRun(state, a.owner, lane);
+  if (live && live.teamId === teamId) {
+    deliverToMailbox(state, a.owner, input, live, { job: true });
     delivered = 'mailbox';
   } else {
-    const out = await createRun(state, a.owner, { actor: SYSTEM.policy, trigger: 'spend', input });
+    const out = await createRun(state, a.owner, { actor: SYSTEM.policy, trigger: 'spend', input, ...(teamId ? { teamId } : {}), ...(lane ? { lane } : {}) });
     if (out.status < 300) delivered = 'run';
   }
   state.ledger.append({

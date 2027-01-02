@@ -8,7 +8,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
@@ -28,6 +28,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { createFactoryServer, type FactoryState } from './app.js';
+import { recoverInterruptedDeploys } from './apply.js';
 import { IdentityLinkStore } from './identity-links.js';
 import { loadSkills, skillRegistry } from './skills.js';
 import { configOf } from './config-store.js';
@@ -380,9 +381,14 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     const preStayVersions = (await state.configs!.history('repo-stay')).length;
     computeRegistered.length = 0;
 
+    let cutOff: AgentRecord | undefined;
     // Configure state.smokeHandler to fail smoke during conversion
     state.smokeHandler = async ({ agent }) => {
       if (agent.id === 'repo-stay') {
+        // AS7: while the conversion waits, an add-on adds its team and an admin changes the limit.
+        state.policies.set('repo-stay', { ...state.policies.get('repo-stay'), teams: ['fleet-shop'], tokensPerMinute: 7 });
+        registryOf(state).save(agent);
+        cutOff = JSON.parse(readFileSync(join(state.registryDir!, 'repo-stay.json'), 'utf8'));
         return { ok: false, error: 'simulated activation smoke failure for repo-stay' };
       }
       return { ok: true };
@@ -398,6 +404,7 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
       });
 
       assert.equal(res.status, 502);
+      assert.deepEqual(state.policies.get('repo-stay'), { routes: ['knowledge'], models: ['gemini-2.0-flash'], teams: ['fleet-shop'], tokensPerMinute: 7 }, 'only its own change is taken back');
 
       // Verify AGENT_SMOKE_FAILED was recorded
       const smokeFailed = ledger.query().find((e) => e.agentId === 'repo-stay' && e.action === 'AGENT_SMOKE_FAILED');
@@ -417,6 +424,14 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
       assert.equal(stayAgent.offeredVersion, '1.2.0');
       assert.equal(stayAgent.releaseNotes, 'repo-stay release notes stay on a failed conversion');
       assert.equal(stayAgent.updateAvailable, true);
+
+      // A restart during that smoke check finds the repository agent again, and registers its image again.
+      recoverInterruptedDeploys({ agents: new Map([['repo-stay', cutOff!]]), ledger: new MemoryLedger() } as unknown as FactoryState, { reapply: false });
+      assert.deepEqual(
+        [cutOff!.createdFrom, cutOff!.repo, cutOff!.commit, cutOff!.deployedCommit, cutOff!.artifact, cutOff!.state, cutOff!.computeUncertain, 'pendingConfig' in cutOff!],
+        [undefined, 'https://github.com/BeerCanLabs/repo-stay', REPO_COMMIT, REPO_COMMIT, 'repo-image:v1', 'SLEEPING', true, false],
+      );
+      assert.deepEqual([stayAgent.lastGood, stayAgent.computeUncertain], [undefined, undefined]);
 
       // Verify compute registration rolled back to previous artifact
       const lastCompute = computeRegistered.filter((c) => c.agentId === 'repo-stay').at(-1);
@@ -572,7 +587,7 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     assert.ok(entries.some((e) => e.action === 'AGENT_DEPLOYED'));
   });
 
-  it('allows owner/admin converting agent to adopt unapproved own-use spec: 1 package with tests: passed, refuses non-owner (H7, A7, A12)', async () => {
+  it('SK1 converting an agent gives it an own-use package only once a person has approved the version, and never a non-owner (GAP-465, A12)', async () => {
     const reg = skillRegistry(state);
     reg.save({
       id: 'own-use-skill',
@@ -618,11 +633,15 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     registryOf(state).save(repoAlienAgent);
     state.policies.set('repo-alien', { routes: ['models'], models: ['gemini-2.0-flash'] });
 
-    const alienRes = await call('/api/v1/agents/repo-alien/convert', 'POST', ADMIN, {
+    const convertAlien = () => call('/api/v1/agents/repo-alien/convert', 'POST', ADMIN, {
       soul: 'Alien soul',
       memory: { archetype: 'personal-assistant' },
       skills: [{ id: 'own-use-skill', version: '1.0.0' }],
     });
+    assert.equal((await convertAlien()).status, 403, 'a non-owner is told only that it is private');
+    const approve = () => reg.save({ ...reg.get('own-use-skill', '1.0.0')!, status: 'approved' });
+    approve();
+    const alienRes = await convertAlien();
     assert.equal(alienRes.status, 403);
     assert.equal(alienRes.body?.error, 'skill_private');
 
@@ -649,13 +668,84 @@ describe('Convert repository agent in place (TSK-283, CF6, L4, AM1, GAP-209)', {
     registryOf(state).save(repoOperatorAgent);
     state.policies.set('repo-operator', { routes: ['models'], models: ['gemini-2.0-flash'] });
 
-    const operatorRes = await call('/api/v1/agents/repo-operator/convert', 'POST', OPERATOR, {
+    const convertOperator = () => call('/api/v1/agents/repo-operator/convert', 'POST', OPERATOR, {
       soul: 'Operator soul',
       memory: { archetype: 'personal-assistant' },
       skills: [{ id: 'own-use-skill', version: '1.0.0' }],
     });
+    reg.save({ ...reg.get('own-use-skill', '1.0.0')!, status: 'pending' });
+    const early = await convertOperator();
+    assert.deepEqual([early.status, early.body?.error], [409, 'skill_unavailable']);
+    approve();
+
+    // A restart during the conversion of an isolated agent leaves it isolated.
+    repoOperatorAgent.state = 'ISOLATED';
+    let cutOff: AgentRecord | undefined;
+    const smokeBefore = state.smokeHandler;
+    state.smokeHandler = async () => {
+      cutOff = JSON.parse(readFileSync(join(state.registryDir!, 'repo-operator.json'), 'utf8'));
+      return { ok: false, error: 'simulated' };
+    };
+    try {
+      assert.equal((await convertOperator()).status, 502);
+    } finally {
+      state.smokeHandler = smokeBefore;
+    }
+    assert.equal(cutOff!.state, 'DEPLOYING');
+    recoverInterruptedDeploys({ agents: new Map([['repo-operator', cutOff!]]), ledger: new MemoryLedger() } as unknown as FactoryState, { reapply: false });
+    assert.deepEqual([cutOff!.state, cutOff!.commit, cutOff!.deployedCommit], ['ISOLATED', REPO_COMMIT, REPO_COMMIT]);
+    assert.equal(state.agents.get('repo-operator')!.state, 'ISOLATED');
+    repoOperatorAgent.state = 'SLEEPING';
+
+    const operatorRes = await convertOperator();
     assert.equal(operatorRes.status, 200, JSON.stringify(operatorRes.body));
     assert.equal(operatorRes.body?.ok, true);
     assert.equal(operatorRes.body?.createdFrom, 'configuration');
+  });
+
+  it('E7 a conversion that fails at the very end takes back the approved actions and the removed models too', async () => {
+    skillRegistry(state).save({
+      id: 'crm-notes',
+      version: '1.0.0',
+      repo: 'https://github.com/BeerCanLabs/test-skills',
+      path: '.',
+      commit: COMMIT_RUNTIME,
+      manifest: {
+        schema: 1, id: 'crm-notes', version: '1.0.0', name: 'CRM notes', description: 'Writes notes',
+        requires: { routes: ['crm'] },
+        actions: [{ id: 'add-note', route: 'crm', method: 'POST', path: '/notes', hold: false }],
+        smoke: { action: 'add-note', input: {} },
+      } as any,
+      status: 'approved', tests: 'passed', registeredBy: 'admin', registeredAt: new Date().toISOString(), published: true,
+    });
+    const late: AgentRecord = {
+      id: 'repo-late', name: 'Late', role: 'Worker', state: 'SLEEPING', provider: 'cloud', artifact: 'repo-image:late', repo: 'https://github.com/BeerCanLabs/repo-late',
+      commit: REPO_COMMIT, deployedCommit: REPO_COMMIT, requires: [], ungated: [], gated: [], triggers: [], memoryPrefix: 'repo-late', dir: '/tmp/repo-late', approvedModels: ['gemini-2.0-flash', 'someone-elses'],
+    };
+    state.agents.set(late.id, late);
+    registryOf(state).save(late);
+    const was = { routes: ['crm'], models: ['gemini-2.0-flash', 'someone-elses'] };
+    state.policies.set(late.id, structuredClone(was));
+    const { modelCatalog } = state;
+    state.modelCatalog = { ...modelCatalog, 'someone-elses': { provider: 'openai', id: 'x', credentialMode: 'subscription', scope: 'personal', ownerPrincipalId: 'user:ada' } } as typeof state.modelCatalog;
+    const append = ledger.append.bind(ledger);
+    let atEnd: any;
+    ledger.append = ((e: Parameters<typeof append>[0]) => {
+      if (e.action === 'AGENT_CONVERTED') {
+        atEnd = state.policies.get('repo-late');
+        throw new Error('the ledger is full');
+      }
+      return append(e);
+    }) as typeof ledger.append;
+    try {
+      const res = await call('/api/v1/agents/repo-late/convert', 'POST', ADMIN, { soul: 'Late', roles: {}, memory: { archetype: 'purpose-built' }, skills: [{ id: 'crm-notes', version: '1.0.0' }] });
+      assert.equal(res.status, 502, JSON.stringify(res.body));
+    } finally {
+      ledger.append = append as typeof ledger.append;
+      state.modelCatalog = modelCatalog;
+    }
+    assert.deepEqual([atEnd?.models, atEnd?.actionGrants?.crm?.actions?.length], [['gemini-2.0-flash'], 1], 'both had been written');
+    assert.deepEqual(state.policies.get('repo-late'), was);
+    assert.deepEqual(state.agents.get('repo-late')!.approvedModels, was.models);
   });
 });

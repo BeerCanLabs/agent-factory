@@ -49,6 +49,19 @@ export function initialCloudSelection(models: CloudModel[], max = 3): Set<string
   return new Set(models.filter((m) => m.access === 'available' && m.suggestedPrice).slice(0, max).map((m) => m.id));
 }
 
+/**
+ * GAP-461: a cloud model the catalog already has (same provider, model id and region) is not offered again, so a second
+ * pass through this step never makes a second entry for the same model under a "-bedrock" or "-vertex" name.
+ */
+export function cloudModelAlreadyAdmitted(
+  m: Pick<CloudModel, 'id' | 'provider' | 'region'>,
+  admitted: Array<{ id?: string; provider?: string; region?: string; credentialMode?: string }>,
+): boolean {
+  return admitted.some(
+    (a) => a.credentialMode !== 'subscription' && a.provider === m.provider && a.id === m.id && (a.region ?? '') === (m.region ?? ''),
+  );
+}
+
 const PROVIDER_SUFFIX: Record<CloudModel['provider'], string> = {
   'bedrock-converse': 'bedrock',
   'vertex-gemini': 'vertex',

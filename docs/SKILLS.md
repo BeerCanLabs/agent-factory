@@ -53,6 +53,8 @@ smoke:                              # Mandatory smoke test specification (TSK-28
     query: ping
   dryRun: true                      # Required true if action is mutating (POST/PUT/PATCH/DELETE) or has hold: true
 
+# parallelTools: [find_event]       # Optional: tool names that may run at the same time (read-only skills only, see below)
+
 source:                             # Optional provenance metadata (untrusted informational record)
   repo: https://github.com/BeerCanLabs/skills
   commit: 0123456789abcdef0123456789abcdef01234567
@@ -60,6 +62,37 @@ source:                             # Optional provenance metadata (untrusted in
 
 > [!NOTE]
 > Under `spec: 1`, the manifest **drops** `visibility` and `owner` (A22). Ownership is bound at upload time to the authenticated user, and visibility is determined by publishing status and group assignment.
+
+### What declaring an action does (E11)
+
+An agent may take only the actions a policy owner approved for it, and only a declared action can be approved. List every
+action the skill takes at a system, reads included, with the narrowest path that covers it.
+
+- **Approval.** Approving a skill for an agent also approves the actions it lists, at the systems the agent's policy
+  already allows. Allowing a system later approves what is listed there at that time. An action added in a new version is
+  approved with that version. An agent's own code lists its actions under `egress.actions` in `cartridge.yaml`.
+- **Everything else is refused** with `403 action_not_declared` or `403 action_not_granted`, and is recorded.
+  `GET /api/v1/egress/undeclared-actions` and the console's Security screen list the last 7 days.
+- **Hold.** `hold: true` makes a person approve each such request (E9). An admin can add a hold to one action for one
+  agent, or take an approved action away, on the agent's Rules tab or with `PUT /api/v1/agents/:id/action-grants`. The
+  change applies to the next request, without a redeploy. A hold the skill declares cannot be taken off.
+- **Not covered here:** model calls (E5), MCP tools (the policy's `tools`), chat posts through a `buzz` route, and add-on
+  services (AS6) have their own rules, and so do the factory's own agents.
+
+On the first start with this version, an agent that already existed keeps the declared actions at the systems its policy
+allows. Anything it does that nothing declares is refused from then on.
+
+### Tools that may run at the same time (`parallelTools`, RT8)
+
+When a model asks for several lookups in one turn, the runtime runs them one after another. A skill that only reads can opt in to running them together: name the tools in `parallelTools`, by the `name` that `tools()` gives them.
+
+- Every action the skill declares must be `GET` or `HEAD`, and it must declare at least one. Otherwise the version is refused.
+- Every named tool must exist. The factory's checks load the skill and refuse a name that `tools()` does not return.
+- The person who approves the version sees the list, in the console and in the version record (`manifest.parallelTools`).
+- Results come back in the order the model asked. A tool that is not named still runs alone.
+- Each named handler runs in its own thread, so it must not change shared state.
+
+Without the field, nothing runs together.
 
 ---
 
@@ -165,14 +198,14 @@ Admins can create groups and assign roles to them. When an owner assigns a skill
 For example, members of a group with the built-in `skill-owner` role can add versions, retire, and manage assignments for any skill assigned to that group.
 
 ### Guardrails Gate & Own-Use Adoption (H7, A7)
-Once a skill version passes the factory's automated checks, it is **immediately available for adoption** by any agent owned by the skill's owner or members of assigned groups. No manual admin approval is needed for own use.
+A skill version can be given to an agent once the factory's automated checks have passed **and a person with the right to approve skills has approved it** (`POST /api/v1/registry/skills/:id/versions/:version/approve`). This holds for the skill owner's own agents too. An approved version can be adopted by any agent owned by the skill's owner or members of assigned groups. An agent keeps a version it already has. This is in force until the factory's isolated dry run is in place (DESIGN_AUTHORITY.md §6.14 SK1).
 
 ### Publishing Workflow (H8, H9)
 To make a skill available to the entire fleet (all agent owners):
 1. The skill owner or a group member requests publication (`POST /api/v1/skills/:id/publish`).
 2. A factory admin reviews the skill status (`GET /api/v1/skills/:id`) and code (using read-only inspection `GET /api/v1/skills/:id/versions/:version/package/files`) and approves publication (`POST /api/v1/skills/:id/publish/decide` with `{ "decision": "approve" }`).
 3. Once published, the skill is visible in the public catalog, and any agent owner can adopt it.
-4. New versions uploaded by the owner for a published skill flow automatically without requiring repeated admin approvals.
+4. New versions uploaded by the owner for a published skill are published automatically, but each one waits for a person's approval before it is offered to agents (SK1). Publishing a skill does not approve its versions.
 
 ---
 

@@ -8,9 +8,28 @@ import { CloudWatchLogsClient, GetLogEventsCommand } from "@aws-sdk/client-cloud
 import { SecretsManagerClient, DescribeSecretCommand } from "@aws-sdk/client-secrets-manager";
 import { RunLogsUnavailableError, type RunLogPage } from "../runtime.js";
 import { agentContainerSecrets } from "./gatekeeper-held.js";
+import { WORKSPACE_LAUNCH, workspaceSize } from "../workspace-size.js";
+import { pinnedEcrImage, type EcrSend } from "./image-digest.js";
 
 /** Container name in the agent task definition. The awslogs stream is `agent-<agentId>/<this>/<taskId>`. */
 export const AGENT_CONTAINER_NAME = "agent-container";
+
+/**
+ * An agent's `/tmp`, where its memory directory is, is held in memory (BR1), so the task needs room for both. FACTORY_AGENT_TMP_MIB
+ * raises it for a factory whose agents keep large notebooks; the task's memory follows, leaving the agent itself 256 MiB or more.
+ */
+export function agentTaskSize(env: NodeJS.ProcessEnv = process.env): { tmpMiB: number; memory: string } {
+  const raw = env.FACTORY_AGENT_TMP_MIB?.trim();
+  const tmpMiB = raw ? Number(raw) : 256;
+  const memory = [512, 1024, 2048].find((m) => m >= tmpMiB + 256); // what Fargate allows with 256 CPU units
+  if (!Number.isInteger(tmpMiB) || tmpMiB < 64 || !memory) throw new Error(`FACTORY_AGENT_TMP_MIB must be a whole number from 64 to 1792, not ${raw}`);
+  return { tmpMiB, memory: String(memory) };
+}
+
+/** The user agents run as, as in the Docker runtime. */
+const AGENT_USER = "1000:1000";
+// Fargate cannot add a capability, so a workspace's container drops every default one but SETUID and SETGID (RT10, BR1).
+const WORKSPACE_DROPS = ["AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"];
 
 const ecsClient = new ECSClient({});
 const smClient = new SecretsManagerClient({});
@@ -46,6 +65,7 @@ export function agentEnvironment(mindBucket: string, memoryPrefix: string, launc
     { name: "FACTORY_MIND_BUCKET", value: mindBucket },
     { name: "MEMORY_STORE_URI", value: `s3://${mindBucket}` },
     { name: "MEMORY_PREFIX", value: memoryPrefix },
+    { name: "MEMORY_DIR", value: "/tmp/mind" },
   ];
   const taken = new Set(fixed.map((e) => e.name));
   return [...fixed, ...Object.entries(launchEnv).filter(([name]) => !taken.has(name)).map(([name, value]) => ({ name, value }))];
@@ -55,7 +75,7 @@ export function agentEnvironment(mindBucket: string, memoryPrefix: string, launc
  * Registers an ECS Fargate Task Definition for a Factory agent.
  * 
  * @param agentId - The unique identifier for the agent
- * @param imageUri - The container image URI
+ * @param imageUri - The container image, by digest or by a tag in ECR (resolved to its digest)
  * @param secrets - Array of AWS Secrets Manager secret names or ARNs (gatekeeper-held ones are dropped, S1)
  * @param taskRoleArn - ARN for the task role
  * @param execRoleArn - ARN for the task execution role
@@ -68,11 +88,16 @@ export async function registerAgentTaskDefinition(
   execRoleArn: string,
   memoryPrefix: string = agentId,
   launchEnv: Record<string, string> = {},
+  deps: { client?: Pick<ECSClient, 'send'>; ecr?: EcrSend; workspace?: boolean } = {},
 ) {
   // Landing-zone settings (never hard-coded here): where minds live and where logs go.
   const mindBucket = process.env.FACTORY_MIND_BUCKET;
   const logGroup = process.env.FACTORY_LOG_GROUP;
   if (!mindBucket || !logGroup) throw new Error('FACTORY_MIND_BUCKET and FACTORY_LOG_GROUP must be set to register agent compute');
+  const room = deps.workspace ? workspaceSize() : undefined; // RT10
+  const size = room ? { tmpMiB: room.tmpMiB, memory: String(room.memoryMiB) } : agentTaskSize();
+  // L4: the task definition names the image by digest, so what a wake runs is what was registered.
+  const image = await pinnedEcrImage(imageUri, { ecr: deps.ecr });
   // S1: gatekeeper-held secrets (e.g. NOTION_API_KEY) are injected at egress by the gatekeeper-egress, never into the container.
   const resolvedSecrets = await Promise.all(
     agentContainerSecrets(secrets).map(async (secretNameOrArn, i) => {
@@ -93,16 +118,27 @@ export async function registerAgentTaskDefinition(
     family: `agent-${agentId}`,
     networkMode: "awsvpc",
     requiresCompatibilities: ["FARGATE"],
-    cpu: "256", // default minimal cpu
-    memory: "512", // default minimal memory
+    cpu: room ? String(room.cpuUnits) : "256", // default minimal cpu
+    memory: size.memory,
     taskRoleArn,
     executionRoleArn: execRoleArn,
     containerDefinitions: [
       {
         name: AGENT_CONTAINER_NAME,
-        image: imageUri,
+        image,
         essential: true,
         secrets: resolvedSecrets,
+        // BR1: the same confinement the Docker runtime applies. The image already names a user other than root (L3); this
+        // one is fixed, so the task does not depend on it. The agent writes only to /tmp, where its memory directory is.
+        user: room ? WORKSPACE_LAUNCH.user : AGENT_USER,
+        ...(room ? { entryPoint: [...WORKSPACE_LAUNCH.entrypoint], command: [...WORKSPACE_LAUNCH.command] } : {}),
+        readonlyRootFilesystem: true,
+        linuxParameters: {
+          capabilities: { drop: room ? WORKSPACE_DROPS : ["ALL"] },
+          initProcessEnabled: true,
+          tmpfs: [{ containerPath: "/tmp", size: size.tmpMiB, mountOptions: ["rw", "nosuid", "nodev", "mode=1777"] }],
+        },
+        stopTimeout: 120, // the most Fargate allows
         // The shim (packages/hydrate) pulls the mind into MEMORY_DIR before the worker starts and pushes it after.
         environment: agentEnvironment(mindBucket, memoryPrefix, launchEnv),
         logConfiguration: {
@@ -117,7 +153,7 @@ export async function registerAgentTaskDefinition(
     ],
   });
 
-  const response = await ecsClient.send(command);
+  const response = await (deps.client ?? ecsClient).send(command);
   return response.taskDefinition;
 }
 

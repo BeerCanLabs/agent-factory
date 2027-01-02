@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign as rsaSign } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -442,12 +442,33 @@ describe('PrincipalStore & multi-email canonical principals (S1 #350)', () => {
         rmSync(missingCurrentDir, { recursive: true, force: true });
       }
 
-      // Tampering with the COMMITTED snapshot (8.json) triggers sha256 mismatch -> open/reload throws and marks store unhealthy (R8)
+      // A COMMITTED snapshot (8.json) that does not match its hash: the version before it is served, the file is kept and
+      // changes are refused (R2). Nothing the changed file says is served.
       const snap8 = JSON.parse(readFileSync(join(dir, '8.json'), 'utf8'));
       snap8.data.principals[0].emails.push('forged@example.com');
-      writeFileSync(join(dir, '8.json'), JSON.stringify(snap8));
+      const text8 = JSON.stringify(snap8);
+      writeFileSync(join(dir, '8.json'), text8);
+      const errors = mock.method(console, 'error', () => {});
+      try {
+        const previous = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir));
+        assert.equal(previous.findByEmail('forged@example.com'), undefined);
+        assert.ok(previous.findByEmail('committed6@example.com'));
+        await assert.rejects(() => previous.addEmail('user:dale', 'more@example.com', 'user:dale'), /changes are refused/);
+        assert.equal(previous.healthy, true, 'what is served is unchanged by a refused change');
+        assert.equal(previous.findByEmail('more@example.com'), undefined);
+        assert.equal(readFileSync(join(dir, '8.json'), 'utf8'), text8);
+        assert.equal(existsSync(join(dir, '9.json')), false);
+        assert.match(String(errors.mock.calls[0].arguments[0]), /sha256 mismatch/);
+      } finally {
+        errors.mock.restore();
+      }
 
+      // With no previous copy it fails closed (R8), unless the caller asks to start unhealthy and serve nothing.
+      rmSync(join(dir, 'current.json.prev'));
       await assert.rejects(() => PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir)), /sha256 mismatch/);
+      const closed = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir), { startDamaged: true });
+      assert.equal(closed.healthy, false);
+      assert.throws(() => closed.findByEmail('dale@sackrider.org'), PrincipalStoreUnavailableError);
       await assert.rejects(() => store2.reload(), /sha256 mismatch/);
       assert.equal(store2.healthy, false);
       assert.throws(() => store2.get('user:dale'), PrincipalStoreUnavailableError);
@@ -460,6 +481,48 @@ describe('PrincipalStore & multi-email canonical principals (S1 #350)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('a reload reads current.json and the version it names, one more when that changed, and everything again after a failed write', async () => {
+    const objects = new Map<string, string>();
+    const calls: string[] = [];
+    const opts = {
+      maxAttempts: 1, retryDelayMs: 0, getAccessToken: async () => 't', apiEndpoint: 'http://gcs',
+      fetch: (async (url: string, init?: RequestInit) => {
+        const u = new URL(url);
+        if (init?.method === 'POST') {
+          const name = u.searchParams.get('name')!;
+          calls.push(`put ${name}`);
+          if (u.searchParams.get('ifGenerationMatch') === '0' && objects.has(name)) return new Response('', { status: 412 });
+          objects.set(name, String(init.body));
+          return Response.json({});
+        }
+        const name = u.pathname.split('/o/')[1];
+        if (name === undefined) return calls.push('list'), Response.json({ items: [...objects.keys()].map((n) => ({ name: n })) });
+        calls.push(`get ${decodeURIComponent(name)}`);
+        const body = objects.get(decodeURIComponent(name));
+        return body === undefined ? new Response('', { status: 404 }) : new Response(body);
+      }) as unknown as typeof fetch,
+    };
+    const open = () => PrincipalStore.open(new GcsDocBackend<PrincipalsDoc>('gs://b/p', opts));
+    const during = async (fn: () => Promise<unknown>) => ((calls.length = 0), await fn(), [...calls]);
+    const ours = await open();
+    await ours.create({ id: 'user:ada', displayName: 'Ada', emails: ['ada@example.com'], by: 'user:admin' });
+    assert.deepEqual(await during(() => ours.reload()), ['get p/current.json', 'get p/1.json']);
+    const theirs = await open();
+    await theirs.create({ id: 'user:bob', displayName: 'Bob', emails: ['bob@example.com'], by: 'user:admin' });
+    assert.deepEqual(await during(() => ours.reload()), ['get p/current.json', 'get p/1.json', 'get p/2.json']);
+    assert.equal(ours.get('user:bob')?.displayName, 'Bob', 'a change made elsewhere is seen on the next reload');
+
+    objects.set('p/3.json', 'left by a write that never finished');
+    await assert.rejects(ours.addEmail('user:ada', 'ada2@example.com', 'user:admin'));
+    assert.ok((await during(() => ours.reload())).includes('list'));
+    await ours.addEmail('user:ada', 'ada2@example.com', 'user:admin');
+    assert.ok(objects.has('p/4.json'));
+
+    objects.set('p/current.json', '{');
+    await assert.rejects(ours.reload(), 'a damaged pointer still fails closed');
+    assert.equal(ours.healthy, false);
   });
 
   it('R2 & R8: S3CliDocBackend uses O(1) s3api list-objects-v2 + get-object, retries transient errors, and fails closed', async () => {

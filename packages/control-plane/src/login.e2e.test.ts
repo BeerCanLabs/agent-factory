@@ -275,6 +275,39 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     }
   });
 
+  it('a sign-in started on the console origin returns there; a callback on another host has no state cookie', async () => {
+    state.loginBaseUrl = 'https://auth.example.test';
+    state.consoleBaseUrl = 'https://console.example.test';
+    state.loginAllowedOrigins = undefined;
+    try {
+      nextUser = { email: 'stephanie@example.com', email_verified: true };
+      const fwd = { 'x-forwarded-host': 'console.example.test' };
+      const start = await get('/api/v1/auth/oidc/start', fwd);
+      assert.equal(start.status, 302);
+      const setCookie = start.headers.get('set-cookie') ?? '';
+      assert.match(setCookie, /^factory_oauth_state=/);
+      assert.equal(/Domain=/i.test(setCookie), false, 'the state cookie is host-only');
+      assert.match(setCookie, /Path=\/api\/v1\/auth/);
+      const auth = new URL(start.headers.get('location')!);
+      assert.equal(auth.searchParams.get('redirect_uri'), 'https://console.example.test/api/v1/auth/oidc/callback');
+      const code = `code-${Math.random().toString(36).slice(2)}`;
+      challenges.set(code, auth.searchParams.get('code_challenge')!);
+      const stateParam = auth.searchParams.get('state')!;
+      const otherHost = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(stateParam)}`, { 'x-forwarded-host': 'auth.example.test' });
+      assert.equal(otherHost.status, 400);
+      assert.match(await otherHost.text(), /Sign-in expired or was not started here/);
+      const sameHost = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(stateParam)}`, { ...fwd, cookie: setCookie.split(';')[0]! });
+      const sameText = await sameHost.text();
+      assert.equal(sameHost.status, 302, sameText);
+      assert.equal(sameHost.headers.get('location'), '/');
+      assert.equal(/Domain=/i.test(sameHost.headers.get('set-cookie') ?? ''), false, 'the session cookie is host-only on the console');
+    } finally {
+      state.loginBaseUrl = undefined;
+      state.consoleBaseUrl = undefined;
+      state.loginAllowedOrigins = undefined;
+    }
+  });
+
   it('parseLoginAllowedOrigins keeps only https origins, once each', () => {
     assert.deepEqual(parseLoginAllowedOrigins(' https://factory.example.test/ ,http://insecure.test,https://factory.example.test,notaurl, https://auth.example.test '), ['https://factory.example.test', 'https://auth.example.test']);
     assert.deepEqual(parseLoginAllowedOrigins(undefined), []);
@@ -344,6 +377,48 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     const again = (await (await fetch(`http://127.0.0.1:${port}/api/v1/auth/cli/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: code3, verifier }) })).json()) as { secret: string; key: { id: string } };
     assert.equal(again.key.id, out.key.id, 'the same cli key is rotated, not duplicated');
     assert.equal((await get('/api/v1/whoami', { authorization: `Bearer ${out.secret}` })).status, 401, 'the old cli secret stops working');
+  });
+
+  it('TSK-522 (d8): a browser never gets JSON from a sign-in failure; an API caller still does', async () => {
+    const browser = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8', 'sec-fetch-mode': 'navigate' };
+    const noJson = (html: string) => assert.doesNotMatch(html, /"error"\s*:|FACTORY_PUBLIC_BASE_URL|idp_unreachable|unknown_idp/);
+
+    const unknown = await get('/api/v1/auth/google/start', browser);
+    assert.equal(unknown.status, 404);
+    assert.match(unknown.headers.get('content-type') ?? '', /^text\/html/);
+    const unknownHtml = await unknown.text();
+    noJson(unknownHtml);
+    assert.match(unknownHtml, /That sign-in option isn&#39;t available on this factory\./);
+    assert.match(unknownHtml, /Sign in with Single sign-on/, 'the configured provider is the way back');
+    assert.deepEqual(await (await get('/api/v1/auth/google/start')).json(), { error: 'unknown_idp' });
+
+    const base = state.publicBaseUrl;
+    (state as { publicBaseUrl?: string }).publicBaseUrl = undefined;
+    try {
+      const unconfigured = await get('/api/v1/auth/oidc/start', browser);
+      assert.equal(unconfigured.status, 503);
+      const html = await unconfigured.text();
+      noJson(html);
+      assert.match(html, /web address has not been set/);
+      assert.match(html, /href="\/login">Try again</);
+      assert.equal(((await (await get('/api/v1/auth/oidc/start')).json()) as { error: string }).error, 'login_unconfigured');
+    } finally {
+      (state as { publicBaseUrl?: string }).publicBaseUrl = base;
+    }
+
+    const fetcher = state.oauthFetch;
+    state.oauthFetch = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+    try {
+      const unreachable = await get('/api/v1/auth/oidc/start', browser);
+      assert.equal(unreachable.status, 502);
+      const html = await unreachable.text();
+      noJson(html);
+      assert.match(html, /couldn&#39;t reach Single sign-on/);
+      assert.match(html, /Try again below, or sign in with a different account\./);
+      assert.equal(((await (await get('/api/v1/auth/oidc/start')).json()) as { error: string }).error, 'idp_unreachable');
+    } finally {
+      state.oauthFetch = fetcher;
+    }
   });
 
   it('S13: a malformed CLI request is ignored, and a stranger gets no key', async () => {

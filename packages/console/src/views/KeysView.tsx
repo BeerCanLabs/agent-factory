@@ -1,21 +1,37 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi, type AccountSession, type KeyView, type OAuthClientAdminView, type OAuthConsentView, type RefreshFamily } from '../api/client.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, oauthClientToggleCopy, oauthClientsAdminIntro, sessionLifetimeCopy, type FactoryIssuerInfo } from './keys-model.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
+import { Disclosure } from '../components/Disclosure.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
 
-/** S9 / TSK-340: your own API keys and connected MCP OAuth apps. */
-export const KeysView: React.FC = () => {
+export type KeysPart = 'sign-in' | 'sessions' | 'api-keys';
+
+/**
+ * S9 / TSK-340: your own API keys and connected MCP OAuth apps. Slice 4 (TSK-528): Security shows one `part` per tab:
+ * `sign-in` (the factory issuer and the apps allowed to sign in, admin), `sessions` (the one session list, for you or,
+ * for an admin, the person in `owner`) and `api-keys` (your keys and connected apps). Without `part` all of it shows.
+ */
+export const KeysView: React.FC<{ part?: KeysPart; owner?: string }> = ({ part, owner }) => {
   const { hasRole } = useAuth();
   const isAdmin = hasRole('admin');
+  const showSignIn = !part || part === 'sign-in';
+  const showSessions = !part || part === 'sessions';
+  const showKeys = !part || part === 'api-keys';
+  // Another person's sessions are an admin's to see; anyone else sees their own.
+  const sessionOwner = isAdmin && owner ? owner : undefined;
   const [keys, setKeys] = useState<KeyView[]>([]);
   const [consents, setConsents] = useState<OAuthConsentView[]>([]);
   const [oauthClients, setOauthClients] = useState<OAuthClientAdminView[]>([]);
   const [secret, setSecret] = useState('');
   const [family, setFamily] = useState('cli');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [revokingClientId, setRevokingClientId] = useState<string | null>(null);
   const [updatingOAuthClientId, setUpdatingOAuthClientId] = useState<string | null>(null);
   const [issuer, setIssuer] = useState<FactoryIssuerInfo>(() =>
@@ -23,6 +39,8 @@ export const KeysView: React.FC = () => {
   );
   const [sessions, setSessions] = useState<AccountSession[]>([]);
   const [families, setFamilies] = useState<RefreshFamily[]>([]);
+  // GAP-425: revoke key, rotate key and revoke refresh family ask first and say what stops working.
+  const [pending, setPending] = useState<{ title: string; confirmLabel: string; consequence: string; act: () => Promise<unknown> } | null>(null);
 
   const load = async () => {
     try {
@@ -30,8 +48,8 @@ export const KeysView: React.FC = () => {
       const [keysRes, consentsRes, sessionRes, familyRes, clientsRes, discovery] = await Promise.all([
         factoryApi.listKeys(),
         factoryApi.listOAuthConsents().catch(() => ({ consents: [] })),
-        factoryApi.listAccountSessions().catch(() => ({ sessions: [] as AccountSession[] })),
-        factoryApi.listRefreshFamilies().catch(() => ({ refreshFamilies: [] as RefreshFamily[] })),
+        factoryApi.listAccountSessions(sessionOwner).catch(() => ({ sessions: [] as AccountSession[] })),
+        factoryApi.listRefreshFamilies(sessionOwner).catch(() => ({ refreshFamilies: [] as RefreshFamily[] })),
         isAdmin
           ? factoryApi.listOAuthClients().catch(() => ({ clients: [] as OAuthClientAdminView[] }))
           : Promise.resolve({ clients: [] as OAuthClientAdminView[] }),
@@ -46,44 +64,44 @@ export const KeysView: React.FC = () => {
       setOauthClients(clientsRes.clients || []);
       setIssuer(factoryIssuerInfo(origin, discovery));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('load your keys', e));
     }
   };
 
-  useEffect(() => void load(), [isAdmin]);
+  useEffect(() => void load(), [isAdmin, sessionOwner]);
 
   const run = async (f: () => Promise<{ secret?: string } | unknown>) => {
-    setError('');
+    setError(null);
     try {
       const out = (await f()) as { secret?: string };
       setSecret(out?.secret ?? '');
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('make the change', e));
     }
   };
 
   const handleRevokeConsent = async (clientId: string) => {
-    setError('');
+    setError(null);
     setRevokingClientId(clientId);
     try {
       await factoryApi.revokeOAuthConsent(clientId);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('disconnect the app', e));
     } finally {
       setRevokingClientId(null);
     }
   };
 
   const handleToggleOAuthClient = async (clientId: string, patch: { firstParty?: boolean; blocked?: boolean }) => {
-    setError('');
+    setError(null);
     setUpdatingOAuthClientId(clientId);
     try {
       await factoryApi.updateOAuthClient(clientId, patch);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('update the app', e));
     } finally {
       setUpdatingOAuthClientId(null);
     }
@@ -91,7 +109,24 @@ export const KeysView: React.FC = () => {
 
   return (
     <div className="space-y-8 text-xs max-w-5xl">
-      <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4">
+      {error ? <ErrorBanner error={error} /> : null}
+      {pending && (
+        <ConfirmDialog
+          title={pending.title}
+          confirmLabel={pending.confirmLabel}
+          onCancel={() => setPending(null)}
+          onConfirm={async () => {
+            const act = pending.act;
+            setPending(null);
+            await run(act);
+          }}
+        >
+          <p>{pending.consequence}</p>
+        </ConfirmDialog>
+      )}
+      {showSignIn && (
+      <Disclosure label="Issuer details" className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4 text-xs">
+        <div className="space-y-3">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Factory issuer</h2>
         <p className="text-slate-500 dark:text-slate-400">{keysAccessTokenCopy().issuer}</p>
         <dl className="grid gap-2 sm:grid-cols-1 font-mono text-[11px]">
@@ -108,10 +143,13 @@ export const KeysView: React.FC = () => {
             <dd className="break-all text-slate-800 dark:text-slate-200">{issuer.jwksUri || '—'}</dd>
           </div>
         </dl>
-      </div>
+        </div>
+      </Disclosure>
+      )}
 
+      {showSessions && (<>
       <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Sign-in sessions</h2>
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{sessionOwner ? `Where ${sessionOwner} is signed in` : 'Where you are signed in'}</h2>
         <p className="text-slate-500 dark:text-slate-400">{sessionLifetimeCopy()}</p>
         <table className="w-full text-left">
           <thead className="text-[11px] font-semibold text-slate-500">
@@ -131,7 +169,7 @@ export const KeysView: React.FC = () => {
                 <td className="px-2 py-2">{s.idp}</td>
                 <td className="px-2 py-2 text-slate-500">{new Date(s.lastSeenAt).toLocaleString()}</td>
                 <td className="px-2 py-2 text-right">
-                  <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeAccountSession(s.sid))}>Revoke</button>
+                  <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeAccountSession(s.sid, sessionOwner))}>Revoke</button>
                 </td>
               </tr>
             ))}
@@ -140,7 +178,7 @@ export const KeysView: React.FC = () => {
       </div>
 
       <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Refresh tokens</h2>
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Stay-signed-in tokens</h2>
         <p className="text-slate-500 dark:text-slate-400">People: 30-day sliding refresh. Devices: 90-day sliding refresh. Revoking a family signs that app out.</p>
         <table className="w-full text-left">
           <thead className="text-[11px] font-semibold text-slate-500">
@@ -160,26 +198,38 @@ export const KeysView: React.FC = () => {
                 <td className="px-2 py-2">{f.holder === 'device' ? 'device (90-day)' : 'person (30-day)'}</td>
                 <td className="px-2 py-2 text-slate-500">{new Date(f.expiresAt).toLocaleString()}</td>
                 <td className="px-2 py-2 text-right">
-                  <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeRefreshFamily(f.familyId))}>Revoke</button>
+                  <button
+                    className={dangerBtn}
+                    onClick={() =>
+                      setPending({
+                        title: `Sign ${f.clientName} out?`,
+                        confirmLabel: 'Revoke',
+                        consequence: `${f.clientName} is signed out and can no longer renew its sign-in. Whoever uses it must sign in again.`,
+                        act: () => factoryApi.revokeRefreshFamily(f.familyId, sessionOwner),
+                      })
+                    }
+                  >
+                    Revoke
+                  </button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      </>)}
 
       {/* API Keys Section */}
+      {showKeys && (
       <div className="space-y-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-900 dark:text-white">Your API keys</h1>
+          {part ? (
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">{screenTitle('keys')}</h2>
+          ) : (
+            <h1 className="text-lg font-semibold text-slate-900 dark:text-white">{screenTitle('keys')}</h1>
+          )}
           <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">{keysAccessTokenCopy().keys}</p>
         </div>
-
-        {error && (
-          <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg text-rose-700 dark:text-rose-400">
-            {error}
-          </div>
-        )}
 
         {secret && (
           <div className="border border-amber-400 bg-amber-50 dark:bg-amber-950/50 rounded-xl p-4 space-y-2">
@@ -250,10 +300,30 @@ export const KeysView: React.FC = () => {
                     <td className="px-3 py-2 text-right space-x-1">
                       {!k.revokedAt && (
                         <>
-                          <button className={btn} onClick={() => run(() => factoryApi.rotateKey(k.id))}>
+                          <button
+                            className={btn}
+                            onClick={() =>
+                              setPending({
+                                title: `Rotate key ${k.id}?`,
+                                confirmLabel: 'Rotate',
+                                consequence: 'The current key stops working now. You get a new key once, here. Anything that uses the old key fails until you give it the new one.',
+                                act: () => factoryApi.rotateKey(k.id),
+                              })
+                            }
+                          >
                             Rotate
                           </button>
-                          <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeKey(k.id))}>
+                          <button
+                            className={dangerBtn}
+                            onClick={() =>
+                              setPending({
+                                title: `Revoke key ${k.id}?`,
+                                confirmLabel: 'Revoke',
+                                consequence: 'This key stops working now and cannot be turned back on. Anything that uses it fails until you give it a new key.',
+                                act: () => factoryApi.revokeKey(k.id),
+                              })
+                            }
+                          >
                             Revoke
                           </button>
                         </>
@@ -266,8 +336,10 @@ export const KeysView: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
 
       {/* Connected apps */}
+      {showKeys && (
       <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">Connected apps</h2>
@@ -330,8 +402,9 @@ export const KeysView: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
 
-      {isAdmin && (
+      {showSignIn && isAdmin && (
         <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">OAuth clients</h2>

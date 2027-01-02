@@ -8,6 +8,7 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
+import { ModelStore } from './models.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -57,6 +58,7 @@ describe('KPF 1: Agent Registry & Lifecycle E2E', { concurrency: false }, () => 
       registryDir: regDir,
       ledger,
       auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }, { name: 'operator', token: OPERATOR, roles: ['operator'] }]),
+      defaultModel: 'test-model',
       version: '0.1.0',
       providers: [envProvider({})],
       runtime,
@@ -203,6 +205,34 @@ describe('KPF 1: Agent Registry & Lifecycle E2E', { concurrency: false }, () => 
     assert.equal(res.status, 403);
   });
 
+  it('M2: with no default model set, registering an agent that names no model is refused and records no agent', async () => {
+    const register = (id: string, over: Record<string, unknown> = {}) =>
+      http_(cpPort, '/api/v1/registry/agents', 'POST', ADMIN, { id, memory: { archetype: 'purpose-built' }, name: id, repo: `https://github.com/beercanlabs/SM-${id}`, ...over });
+    const configured = state.defaultModel;
+    state.defaultModel = undefined;
+    try {
+      const refused = await register('no-model');
+      assert.deepEqual([refused.status, refused.body.error], [409, 'no_default_model'], JSON.stringify(refused.body));
+      assert.match(refused.body.message, /default model/);
+      assert.equal(state.agents.has('no-model'), false);
+      assert.ok(state.ledger.query().some((e) => e.agentId === 'no-model' && e.action === 'AGENT_REGISTRATION_REFUSED:no_default_model'));
+      assert.equal((await register('no-model', { model: '' })).status, 409, 'an empty name is no name');
+      const named = await register('named-model', { model: 'a-named-model' });
+      assert.deepEqual([named.status, state.agents.get('named-model')?.model], [201, 'a-named-model'], JSON.stringify(named.body));
+      // The default an admin set in the catalog counts, whatever the start-up setting was.
+      const store = state.modelStore;
+      state.modelStore = new ModelStore(join(regDir, 'catalog', 'catalog.json'), { 'set-by-admin': { provider: 'openai', id: 'x', price: { inputPerMTok: 1, outputPerMTok: 1 } } }, 'set-by-admin');
+      try {
+        assert.equal((await register('no-model')).status, 201);
+        assert.deepEqual(state.agents.get('no-model')?.approvedModels, ['set-by-admin']);
+      } finally {
+        state.modelStore = store;
+      }
+    } finally {
+      state.defaultModel = configured;
+    }
+  });
+
   it('re-registering an agent keeps the policy its owner set; only a first registration gets the default (GAP-048)', async () => {
     const reg = () => http_(cpPort, '/api/v1/registry/agents', 'POST', ADMIN, { memory: { archetype: 'personal-assistant' }, id: 'sm-rereg-test', name: 'Re-register', repo: 'https://github.com/beercanlabs/SM-rereg-test' });
     state.policies.set('__global__', { routes: ['default-route'], budgetUsd: { perDay: 1 } });
@@ -228,7 +258,8 @@ describe('KPF 1: Agent Registry & Lifecycle E2E', { concurrency: false }, () => 
       // An owner's policy without a budget is kept too, and the agent still waits for one.
       assert.equal((await http_(cpPort, '/api/v1/agents/sm-rereg-test/policy', 'PUT', ADMIN, { routes: ['discord'] })).status, 200);
       assert.equal((await reg()).body.state, 'PENDING_BUDGET');
-      assert.deepEqual(state.policies.get('sm-rereg-test'), { routes: ['discord'] });
+      const { actionGrants: _approved, ...left } = state.policies.get('sm-rereg-test');
+      assert.deepEqual(left, { routes: ['discord'] });
     } finally {
       state.policies.set('__global__', { routes: [] });
     }

@@ -54,7 +54,8 @@ async function liveRun(state: FactoryState, port: number) {
   const woke = await call(port, '/api/v1/agents/rosie/conversation', OPERATOR, { input: { content: 'make the report' }, turnId: 'turn-1', replyTo: { channel: 'console' } });
   assert.equal(woke.status, 202);
   const runId = String(woke.body.runId);
-  state.runs.update(runId, { state: 'WORKING', startedAt: new Date().toISOString() });
+  // Ready already: a run's first sign of life starts its idle window (RT6), whatever the heartbeat says.
+  state.runs.update(runId, { state: 'WORKING', startedAt: new Date().toISOString(), readyAt: new Date().toISOString() });
   return { runId, token: await state.runTokens.mint({ runId, agentId: 'rosie' }) };
 }
 

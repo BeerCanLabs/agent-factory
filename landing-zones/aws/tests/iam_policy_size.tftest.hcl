@@ -109,6 +109,12 @@ override_resource {
 }
 
 override_resource {
+  target          = aws_iam_role.memory_access
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example-memory-access", id = "example-memory-access" }
+}
+
+override_resource {
   target          = aws_iam_role.control_plane
   override_during = plan
   values          = { arn = "arn:aws:iam::123456789012:role/example-control_plane", id = "example-control_plane" }
@@ -118,6 +124,12 @@ override_resource {
   target          = aws_iam_role.execution
   override_during = plan
   values          = { arn = "arn:aws:iam::123456789012:role/example-execution", id = "example-execution" }
+}
+
+override_resource {
+  target          = aws_iam_role.agent_execution
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example-agent_execution", id = "example-agent_execution" }
 }
 
 override_resource {
@@ -184,6 +196,16 @@ run "inline_policies_per_role_fit_the_shared_limit" {
   assert {
     condition     = sum([length(aws_iam_role_policy.execution_secrets.policy)]) <= 10240
     error_message = "Inline policies on the execution role exceed 10240 bytes combined."
+  }
+
+  assert {
+    condition     = sum([length(aws_iam_role_policy.agent_execution_secrets.policy)]) <= 10240
+    error_message = "Inline policies on the agent start-up role exceed 10240 bytes combined."
+  }
+
+  assert {
+    condition     = sum([length(aws_iam_role_policy.memory_access.policy)]) <= 10240
+    error_message = "Inline policies on the memory access role exceed 10240 bytes combined."
   }
 
   assert {

@@ -57,22 +57,47 @@ export function tapLedger<T extends LedgerStore>(ledger: T, hub: EventHub): T {
   return ledger;
 }
 
+/** A run's error as announced; the run record keeps all of it. A bus refuses a message that is too large. */
+const MAX_ERROR = 2000;
+
 export function runEvent(run: RunSnapshot): FactoryEvent {
   return {
     kind: 'run',
     agentId: run.agentId,
-    run: { runId: run.runId, agentId: run.agentId, state: run.state, trigger: run.trigger, updatedAt: run.updatedAt, error: run.error },
+    run: { runId: run.runId, agentId: run.agentId, state: run.state, trigger: run.trigger, updatedAt: run.updatedAt, error: run.error?.slice(0, MAX_ERROR) },
   };
 }
 
-/** Events worth putting on an enterprise bus: run outcomes and blocks, budget alerts, crashes, approval requests. */
+/** Events worth putting on an enterprise bus: run outcomes and blocks, budget alerts, crashes, approval requests, an add-on stopped for adding too many teams (AS7). */
 export function isBusWorthy(e: FactoryEvent): boolean {
   if (e.kind === 'progress') return false;
   if (e.kind === 'run') return !['QUEUED', 'STARTING', 'WORKING'].includes(e.run.state);
-  return e.event.type === 'budget.alert' || e.event.type === 'crash' || e.event.action === 'APPROVAL_REQUESTED';
+  return e.event.type === 'budget.alert' || e.event.type === 'crash' || e.event.action === 'APPROVAL_REQUESTED' || e.event.action === 'ADDON_SETUP_PAUSED';
 }
 
-export type BusSink = { name: string; send(events: FactoryEvent[]): Promise<void> };
+export type BusSink = {
+  name: string;
+  /** Ship the events. Resolves those the bus did not take (none, when it says nothing); rejects when it took none. */
+  send(events: FactoryEvent[]): Promise<FactoryEvent[] | void>;
+};
+
+/** Ship in groups of `size`; a group that fails does not stop the next. Rejects only when every group failed. */
+async function sendGroups(events: FactoryEvent[], size: number, ship: (group: FactoryEvent[]) => Promise<FactoryEvent[] | void>): Promise<FactoryEvent[]> {
+  const failed: FactoryEvent[] = [];
+  let error: unknown;
+  for (let i = 0; i < events.length; i += size) {
+    const group = events.slice(i, i + size);
+    try {
+      failed.push(...((await ship(group)) ?? []));
+    } catch (err) {
+      error = err;
+      failed.push(...group);
+    }
+  }
+  if (error !== undefined && failed.length === events.length) throw error;
+  if (error !== undefined) console.error(`[events] part of a batch failed: ${error instanceof Error ? error.message : String(error)}`);
+  return failed;
+}
 
 /** NDJSON file (Compose, tests). */
 export function fileSink(path: string): BusSink {
@@ -98,16 +123,21 @@ export function eventBridgeSink(bus: string, cli?: AwsCli): BusSink {
   return {
     name: `eventbridge:${bus}`,
     async send(events) {
-      for (let i = 0; i < events.length; i += 10) {
-        const entries = events.slice(i, i + 10).map((e) => ({
+      return sendGroups(events, 10, async (group) => {
+        const entries = group.map((e) => ({
           EventBusName: bus,
           Source: 'agent-factory',
           DetailType: `factory.${e.kind}`,
           Detail: JSON.stringify(e),
         }));
-        const out = JSON.parse((await run(['events', 'put-events', '--entries', JSON.stringify(entries)])) || '{}') as { FailedEntryCount?: number };
-        if (out.FailedEntryCount) throw new Error(`EventBridge rejected ${out.FailedEntryCount} event(s)`);
-      }
+        const out = JSON.parse((await run(['events', 'put-events', '--entries', JSON.stringify(entries)])) || '{}') as { FailedEntryCount?: number; Entries?: Array<{ ErrorCode?: string }> };
+        if (!out.FailedEntryCount) return [];
+        const failed = group.filter((_, i) => out.Entries?.[i]?.ErrorCode);
+        // Not told which: all of them.
+        if (!failed.length) throw new Error(`EventBridge rejected ${out.FailedEntryCount} event(s)`);
+        console.error(`[events] EventBridge rejected ${failed.length} event(s): ${[...new Set(out.Entries!.map((e) => e.ErrorCode).filter(Boolean))].join(', ')}`);
+        return failed;
+      });
     },
   };
 }
@@ -161,8 +191,8 @@ export function pubsubSink(topic: string, options?: PubSubSinkOptions): BusSink 
       if (!events.length) return;
       const fullTopic = resolveTopicPath();
       const token = await tokenFn();
-      for (let i = 0; i < events.length; i += 100) {
-        const messages = events.slice(i, i + 100).map((e) => ({
+      return sendGroups(events, 100, async (group) => {
+        const messages = group.map((e) => ({
           data: Buffer.from(JSON.stringify(e), 'utf8').toString('base64'),
           attributes: {
             source: 'agent-factory',
@@ -181,7 +211,7 @@ export function pubsubSink(topic: string, options?: PubSubSinkOptions): BusSink 
         if (!res.ok) {
           throw new Error(`Pub/Sub publish failed (${res.status})`);
         }
-      }
+      });
     },
   };
 }
@@ -199,30 +229,112 @@ export function busSinkFromEnv(env: NodeJS.ProcessEnv = process.env, cli?: AwsCl
   throw new Error(`FACTORY_EVENT_BUS must be eventbridge:<bus>, pubsub:<topic> or file://<path>, got ${spec}`);
 }
 
-/** Batch bus-worthy events and ship them; failures are retried on the next flush. */
-export function attachBus(hub: EventHub, sink: BusSink, flushMs = 1000): { flush(): Promise<void>; stop(): void } {
-  let pending: FactoryEvent[] = [];
+export type BusOptions = {
+  flushMs?: number;
+  /** How often one event is offered before it is dropped (default 12, about 20 minutes with the waits below). */
+  maxAttempts?: number;
+  /** Told how many events were dropped, for a metric. */
+  onDropped?: (count: number) => void;
+  now?: () => number;
+};
+
+export type Bus = {
+  /** Ship what is due. One at a time: a call during a flush waits for it. */
+  flush(): Promise<void>;
+  /** Stop listening and forget what is waiting. */
+  stop(): void;
+  /** Stop listening and offer everything waiting once more, for at most `ms`. For a normal shutdown. */
+  close(ms?: number): Promise<void>;
+};
+
+const MAX_WAITING = 10_000;
+/** The first retry goes with the next flush; after that the wait doubles, up to five minutes. */
+const waitMs = (attempts: number) => (attempts <= 1 ? 0 : Math.min(300_000, 1000 * 2 ** (attempts - 2)));
+
+/**
+ * Ship bus-worthy events in batches. New events go together; an event the bus did not take is offered again on its own,
+ * so it holds up nothing else, and is dropped with a log line after `maxAttempts`.
+ */
+export function attachBus(hub: EventHub, sink: BusSink, options: number | BusOptions = {}): Bus {
+  const { flushMs = 1000, maxAttempts = 12, onDropped, now = Date.now } = typeof options === 'number' ? { flushMs: options } : options;
+  type Waiting = { event: FactoryEvent; attempts: number; due: number };
+  let waiting: Waiting[] = [];
+  let running: Promise<void> | undefined;
+
+  const drop = (gone: Waiting[], why: string) => {
+    if (!gone.length) return;
+    console.error(`[events] ${sink.name}: dropped ${gone.length} event(s) ${why}: ${[...new Set(gone.map((w) => (w.event.kind === 'run' ? `run ${w.event.run.state}` : w.event.kind)))].join(', ')}`);
+    onDropped?.(gone.length);
+  };
+  const bound = () => drop(waiting.splice(0, Math.max(0, waiting.length - MAX_WAITING)), 'because too many were waiting');
+
   const off = hub.subscribe((e) => {
-    if (isBusWorthy(e)) pending.push(e);
+    if (!isBusWorthy(e)) return;
+    waiting.push({ event: e, attempts: 0, due: 0 });
+    bound();
   });
-  const flush = async () => {
-    if (!pending.length) return;
-    const batch = pending;
-    pending = [];
+
+  const offer = async (group: Waiting[]): Promise<boolean> => {
+    let refused: ReadonlySet<FactoryEvent>;
+    let reached = true;
     try {
-      await sink.send(batch);
+      refused = new Set((await sink.send(group.map((w) => w.event))) ?? []);
     } catch (err) {
-      pending = [...batch, ...pending].slice(-10_000);
+      reached = false;
+      refused = new Set(group.map((w) => w.event));
       console.error(`[events] ${sink.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
+    const again = group.filter((w) => refused.has(w.event));
+    for (const w of again) {
+      w.attempts += 1;
+      w.due = now() + waitMs(w.attempts);
+    }
+    drop(again.filter((w) => w.attempts >= maxAttempts), `after ${maxAttempts} attempts`);
+    waiting = [...again.filter((w) => w.attempts < maxAttempts), ...waiting];
+    bound();
+    return reached;
+  };
+
+  const ship = async (everything: boolean): Promise<void> => {
+    const at = now();
+    const due = waiting.filter((w) => everything || w.due <= at);
+    const dueNow = new Set(due);
+    waiting = waiting.filter((w) => !dueNow.has(w));
+    const fresh = due.filter((w) => w.attempts === 0);
+    const retries = due.filter((w) => w.attempts > 0);
+    if (fresh.length) await offer(fresh);
+    let unreached = 0;
+    while (retries.length) {
+      // The bus is away, not refusing one event: leave the rest for the next flush.
+      if (unreached === 3) {
+        waiting = [...retries, ...waiting];
+        break;
+      }
+      unreached = (await offer([retries.shift()!])) ? 0 : unreached + 1;
+    }
+  };
+
+  const flush = (everything = false): Promise<void> => {
+    if (running) return everything ? running.then(() => flush(true)) : running;
+    if (!waiting.length) return Promise.resolve();
+    running = ship(everything).finally(() => (running = undefined));
+    return running;
   };
   const timer = setInterval(() => void flush(), flushMs);
   timer.unref();
+  const stop = () => {
+    clearInterval(timer);
+    off();
+  };
   return {
-    flush,
-    stop() {
-      clearInterval(timer);
-      off();
+    flush: () => flush(),
+    stop,
+    async close(ms = 5000) {
+      stop();
+      let limit: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([flush(true), new Promise<void>((r) => (limit = setTimeout(r, ms)))]);
+      clearTimeout(limit);
+      drop(waiting.splice(0), 'at shutdown');
     },
   };
 }

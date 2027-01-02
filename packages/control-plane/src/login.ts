@@ -2,8 +2,8 @@
 import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import type { AuthResult } from '@beercanlabs/factory-auth';
-import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { PendingTable, clientAddress, type AuthResult } from '@beercanlabs/factory-auth';
+import { MemoryDocBackend, isDamagedDocument, publicKeyView, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
 import { applyGroupRoles, groupsFromClaim } from './idp-group-mappings.js';
@@ -13,6 +13,9 @@ import { linkWebuiAtSignIn } from './identity-links.js';
 import { finishSetupTest, recordSetupTestFailure, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
 import { META_SCOPE, OIDC_SCOPE } from './provider-requirements.js';
 import { classifyCallbackError, classifyProviderResponse, failure, SignInFailureError, type SignInFailure } from './sign-in-causes.js';
+import { httpsOrigin } from './browser-origin.js';
+import { signInPage } from './sign-in-style.js';
+import { failOrJson, TRY_AGAIN, wantsHtml } from './sign-in-failure.js';
 
 export const SESSION_COOKIE = 'factory_session';
 /** Binds an OAuth state to the browser that started it, so nobody can sign a victim in as themselves (login CSRF). */
@@ -60,7 +63,7 @@ const earliest = (a?: number, b?: number): number | undefined => (a === undefine
  */
 export class SessionStore {
   private readonly sessions = new Map<string, StoredSession>();
-  private readonly pending = new Map<string, Pending>();
+  private readonly pending: PendingTable<Pending>;
   private readonly dirty = new Set<string>();
   private docVersion = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -70,14 +73,20 @@ export class SessionStore {
   constructor(
     private readonly now: () => number = Date.now,
     private readonly backend?: VersionedDocBackend<SessionsDoc>,
-  ) {}
+  ) {
+    this.pending = new PendingTable<Pending>(undefined, undefined, now);
+  }
 
   static async open(
     backend: VersionedDocBackend<SessionsDoc> = new MemoryDocBackend<SessionsDoc>(),
     opts?: { now?: () => number },
   ): Promise<SessionStore> {
     const store = new SessionStore(opts?.now ?? Date.now, backend);
-    await store.reload();
+    // R2: damaged beyond its previous copy, it starts with nobody signed in, and signing in is refused until it is repaired.
+    await store.reload().catch((err) => {
+      if (!isDamagedDocument(err)) throw err;
+      console.error(`[state] sessions cannot be read (${(err as Error).message}); nobody is signed in and no one can sign in until it is repaired`);
+    });
     return store;
   }
 
@@ -298,11 +307,10 @@ export class SessionStore {
   }
 
   /** OAuth state: one-time, short-lived, bound to its IdP and PKCE verifier. */
-  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string, setupTest?: { returnOrigin: string; mode: SetupTestMode }): { state: string; challenge: string } {
-    for (const [k, p] of this.pending) if (p.expiresAt <= this.now()) this.pending.delete(k);
+  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string, setupTest?: { returnOrigin: string; mode: SetupTestMode }, client = 'unknown'): { state: string; challenge: string } {
     const state = b64url(randomBytes(24));
     const verifier = b64url(randomBytes(32));
-    this.pending.set(state, { idp, verifier, expiresAt: this.now() + STATE_TTL_MS, ...(cli ? { cli } : {}), ...(oauthReq ? { oauthReq } : {}), ...(setupTest ? { setupTest } : {}) });
+    this.pending.set(state, { idp, verifier, expiresAt: this.now() + STATE_TTL_MS, ...(cli ? { cli } : {}), ...(oauthReq ? { oauthReq } : {}), ...(setupTest ? { setupTest } : {}) }, client);
     return { state, challenge: b64url(sha256(verifier)) };
   }
   /** #942: whether an OAuth state belongs to a setup test sign-in, without spending it. */
@@ -319,7 +327,7 @@ export class SessionStore {
   /** S13: a one-time code the CLI trades, with the verifier for `challenge`, for its key. */
   cliCode(owner: string, challenge: string): string {
     const code = b64url(randomBytes(24));
-    this.pending.set(code, { idp: 'cli', verifier: challenge, owner, expiresAt: this.now() + CLI_CODE_TTL_MS });
+    this.pending.set(code, { idp: 'cli', verifier: challenge, owner, expiresAt: this.now() + CLI_CODE_TTL_MS }, owner);
     return code;
   }
 }
@@ -368,6 +376,8 @@ export function sameOrigin(state: FactoryState, req: http.IncomingMessage): bool
   const allowed = new Set<string>();
   if (state.publicBaseUrl) allowed.add(safeOrigin(state.publicBaseUrl) ?? '');
   if (state.loginBaseUrl) allowed.add(safeOrigin(state.loginBaseUrl) ?? '');
+  const consoleOrigin = httpsOrigin(state.consoleBaseUrl);
+  if (consoleOrigin) allowed.add(consoleOrigin);
   for (const o of state.loginAllowedOrigins ?? []) allowed.add(o);
   if (req.headers.host) for (const p of ['https', 'http']) allowed.add(`${p}://${req.headers.host}`);
   return allowed.has(String(origin));
@@ -415,9 +425,12 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 export function loginPage(state: FactoryState, error?: string, cli?: CliLogin, oauthReq?: string): string {
   const providers = state.idpConfig?.get().providers ?? [];
   const buttons = providers.length
-    ? providers.map((p) => `<li><a class="b" href="/api/v1/auth/${p.id}/start${esc(authQuery(cli, oauthReq))}">Sign in with ${esc(LABELS[p.id])}</a></li>`).join('')
-    : '<li>No sign-in provider is configured yet.</li>';
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Factory: sign in</title><style>body{font-family:system-ui,sans-serif;max-width:24rem;margin:4rem auto;padding:0 1rem}ul{list-style:none;padding:0}.b{display:block;padding:.7rem 1rem;margin:.5rem 0;border:1px solid #888;border-radius:.4rem;text-decoration:none;color:inherit}.e{color:#b00}</style></head><body><main><h1>Agent Factory</h1>${error ? `<p class="e">${esc(error)}</p>` : ''}<ul>${buttons}</ul></main></body></html>`;
+    ? `<ul class="idps">${providers.map((p) => `<li><a class="btn" href="/api/v1/auth/${p.id}/start${esc(authQuery(cli, oauthReq))}">Sign in with ${esc(LABELS[p.id])}</a></li>`).join('')}</ul>`
+    : '<p>No sign-in provider is configured yet.</p><p>Ask the person who installed this factory to add one, then <a href="/login">try again</a>.</p>';
+  // TSK-522 (d8): a failure says what happened and that the buttons below are the way back (try again or another account).
+  const hint = error && providers.length ? '<p class="hint">Try again below, or sign in with a different account.</p>' : '';
+  const body = `${error ? `<p class="error" role="alert">${esc(error)}</p>${hint}` : ''}<div class="card">${buttons}</div>`;
+  return signInPage({ title: 'Agent Factory: sign in', heading: 'Sign in', subtitle: 'Choose how to sign in to the Agent Factory.', body });
 }
 
 export function sendLoginPage(state: FactoryState, res: http.ServerResponse, status = 200, error?: string, cli?: CliLogin, oauthReq?: string): void {
@@ -541,10 +554,11 @@ export function parseLoginAllowedOrigins(raw: string | undefined): string[] {
 }
 
 /**
- * The origin a sign-in started on, if it is one of the factory's own login hosts (FACTORY_LOGIN_BASE_URL plus
- * FACTORY_LOGIN_ALLOWED_ORIGINS), else the configured login base. The console puts the browser's host in x-forwarded-host.
- * The OAuth state cookie is host-only, so the IdP must send the browser back to the host it left, or the callback
- * arrives without its cookie and fails (the factory. -> factory-dashboard. sign-in bug, 29 Nov 2026).
+ * The origin a sign-in started on, if it is one of the factory's own login hosts (FACTORY_LOGIN_BASE_URL,
+ * FACTORY_CONSOLE_BASE_URL, and FACTORY_LOGIN_ALLOWED_ORIGINS), else the configured login base. The console puts the
+ * browser's host in x-forwarded-host. The OAuth state cookie is host-only, so the IdP must send the browser back to
+ * the host it left, or the callback arrives without its cookie and fails (the factory. -> factory-dashboard. sign-in
+ * bug, 29 Nov 2026, and a console start that returned on the auth host, 21 Dec 2026).
  */
 export function loginOrigin(state: FactoryState, req: http.IncomingMessage): string {
   const base = loginBase(state)!.replace(/\/$/, '');
@@ -554,6 +568,8 @@ export function loginOrigin(state: FactoryState, req: http.IncomingMessage): str
   const candidate = safeOrigin(`https://${host}`);
   const allowed = new Set<string>([safeOrigin(base) ?? '']);
   for (const o of state.loginAllowedOrigins ?? []) allowed.add(o);
+  const consoleOrigin = httpsOrigin(state.consoleBaseUrl);
+  if (consoleOrigin) allowed.add(consoleOrigin);
   return candidate && allowed.has(candidate) ? candidate : base;
 }
 
@@ -636,10 +652,23 @@ export async function handleLoginRoutes(state: FactoryState, req: http.IncomingM
   return false;
 }
 
-async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: string, override?: IdpProvider, test?: { returnOrigin: string; mode: SetupTestMode }): Promise<{ p: IdpProvider; ep: Endpoints } | undefined> {
+/** TSK-522 (d8): a sign-in failure is the login page for a browser (its buttons are the way back) and JSON for anyone else. */
+function failLogin(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, status: number, body: Record<string, unknown>, message: string): void {
+  if (wantsHtml(req)) sendLoginPage(state, res, status, message);
+  else json(res, status, body);
+}
+
+async function resolveIdp(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, override?: IdpProvider, test?: { returnOrigin: string; mode: SetupTestMode }): Promise<{ p: IdpProvider; ep: Endpoints } | undefined> {
   const p = override ?? provider(state, id);
-  if (!p) return void json(res, 404, { error: 'unknown_idp' });
-  if (!loginBase(state)) return void json(res, 503, { error: 'login_unconfigured', message: 'FACTORY_PUBLIC_BASE_URL is required' });
+  if (!p) return void failLogin(state, req, res, 404, { error: 'unknown_idp' }, "That sign-in option isn't available on this factory.");
+  if (!loginBase(state)) {
+    return void failOrJson(req, res, 503, { error: 'login_unconfigured', message: 'FACTORY_PUBLIC_BASE_URL is required' }, {
+      heading: "Sign-in isn't set up yet",
+      message: "This factory's web address has not been set, so sign-in cannot finish.",
+      nextStep: 'Ask the person who installed this factory to finish its setup, then try again.',
+      links: [TRY_AGAIN],
+    });
+  }
   let refused: SignInFailure | undefined;
   const ep = await endpointsFor(state, p).catch((e: unknown) => {
     if (e instanceof SignInFailureError) refused = e.failure;
@@ -647,12 +676,14 @@ async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: str
   });
   if (!ep && refused) {
     if (test) await failSignIn(state, res, p, test, refused, 502, refused.message);
-    else json(res, 502, { error: 'idp_unreachable', cause: refused.cause, ...(refused.host ? { host: refused.host } : {}), message: refused.message });
+    else failLogin(state, req, res, 502, { error: 'idp_unreachable', cause: refused.cause, ...(refused.host ? { host: refused.host } : {}), message: refused.message }, unreachable(p));
     return undefined;
   }
-  if (!ep) return void json(res, 502, { error: 'idp_unreachable' });
+  if (!ep) return void failLogin(state, req, res, 502, { error: 'idp_unreachable' }, unreachable(p));
   return { p, ep };
 }
+
+const unreachable = (p: IdpProvider) => `The factory couldn't reach ${LABELS[p.id] ?? 'the sign-in provider'} to sign you in. Wait a minute and try again; if it keeps failing, tell your factory admin.`;
 
 /** #942: a first-run test sign-in through the pending (not yet live) provider, from a one-use setup link. */
 async function beginSetupTest(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, nonce: string): Promise<boolean> {
@@ -662,11 +693,11 @@ async function beginSetupTest(state: FactoryState, req: http.IncomingMessage, re
 }
 
 async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string, setupTest?: { provider: IdpProvider; returnOrigin: string; mode: SetupTestMode }): Promise<boolean> {
-  const r = await resolveIdp(state, res, id, setupTest?.provider, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined);
+  const r = await resolveIdp(state, req, res, id, setupTest?.provider, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined);
   if (!r) return true;
   const { p, ep } = r;
   {
-    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined);
+    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined, clientAddress(req));
     const u = new URL(ep.authorize);
     u.search = new URLSearchParams({ response_type: 'code', client_id: p.clientId, redirect_uri: callbackUrl(state, req, p.id), scope: ep.scope, state: st, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     res.writeHead(302, { location: u.toString(), 'cache-control': 'no-store', 'set-cookie': `${STATE_COOKIE}=${st}; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=${STATE_TTL_MS / 1000}` });
@@ -682,7 +713,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const testing = st && cookieValue(req, STATE_COOKIE) === st ? sessions(state).peekSetupTest(st) : undefined;
   const override = testing ? await setupPendingProvider(state, id, testing) : undefined;
   if (testing && !override) return sendLoginPage(state, res, 400, 'Setup changed while you were signing in. Start the test again from the setup page.'), true;
-  const r = await resolveIdp(state, res, id, override);
+  const r = await resolveIdp(state, req, res, id, override);
   if (!r) return true;
   const { p, ep } = r;
   const code = q.get('code') ?? '';
@@ -697,7 +728,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   if (p.clientSecretRef) {
     const b = await bindSecrets([p.clientSecretRef], state.providers);
     secret = b.ok ? b.env[p.clientSecretRef] : undefined;
-    if (!secret) return json(res, 503, { error: 'idp_secret_missing' }), true;
+    if (!secret) return failLogin(state, req, res, 503, { error: 'idp_secret_missing' }, `Sign-in with ${LABELS[p.id] ?? 'this provider'} isn't fully set up. Ask your factory admin to finish it, or choose another option.`), true;
   }
   const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl(state, req, p.id), client_id: p.clientId, code_verifier: verifier });
   if (secret) form.set('client_secret', secret);
@@ -724,7 +755,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   // R13: only a verified email counts.
   if (!email || !emailVerified(p.id, info)) return failSignIn(state, res, p, test, failure('email_unverified'), 403, 'Your identity provider did not confirm a verified email.');
   const domain = email.slice(email.indexOf('@') + 1);
-  if (p.allowedDomains?.length && !p.allowedDomains.map((d) => d.toLowerCase()).includes(domain)) return failSignIn(state, res, p, test, failure('email_outside_allowed_domains'), 403, 'This email domain may not sign in here.');
+  if (p.allowedDomains?.length && !p.allowedDomains.map((d) => d.toLowerCase()).includes(domain)) return failSignIn(state, res, p, test, failure('email_outside_allowed_domains'), 403, 'This email domain may not sign in here. Use a different account, or ask your factory admin to allow your domain.');
 
   let afterSetup: string | undefined;
   if (pending?.setupTest) {
@@ -747,7 +778,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   try {
     await sessions(state).flush();
   } catch {
-    return json(res, 503, { error: 'session_store_unavailable', message: 'The sign-in could not be saved' }), true;
+    return failLogin(state, req, res, 503, { error: 'session_store_unavailable', message: 'The sign-in could not be saved' }, "You signed in, but the factory couldn't save your sign-in. Please try again."), true;
   }
   ledger(state, 'SIGN_IN', email, p.id);
   // E6-S3: the session is the proof, so the person's console chat identity is linked with no typing.
@@ -771,7 +802,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   if (pending?.cli) {
     // S13: hand the CLI a one-time code on its loopback; the key itself only travels in the CLI's own POST.
     const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, true);
-    if (!state.keys || !/^user:/.test(who.actor) || !holdsAnyRole(state, who.actor)) return sendLoginPage(state, res, 403, 'You are signed in, but this factory has not granted you access yet.'), true;
+    if (!state.keys || !/^user:/.test(who.actor) || !holdsAnyRole(state, who.actor)) return sendLoginPage(state, res, 403, 'You are signed in, but this factory has not granted you access yet. Ask your factory admin to give you a role, then sign in again.'), true;
     const code = sessions(state).cliCode(who.actor, pending.cli.challenge);
     res.writeHead(302, { location: `http://127.0.0.1:${pending.cli.port}/callback?${new URLSearchParams({ code, state: pending.cli.state })}`, 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
     res.end();

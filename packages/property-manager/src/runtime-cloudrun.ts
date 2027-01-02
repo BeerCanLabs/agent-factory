@@ -1,3 +1,4 @@
+import { jobNameOf } from './gcp/cloudrun.js';
 import { GoogleAuth } from 'google-auth-library';
 import type { Runtime, TaskStatus } from './runtime.js';
 
@@ -20,6 +21,8 @@ export type CloudRunApi = {
     jobName: string,
     containerName: string,
     env: Array<{ name: string; value: string }>,
+    /** Longest the execution may last, when it is not the job's own limit. */
+    timeoutSeconds?: number,
   ): Promise<{ executionName: string }>;
   cancelExecution(executionName: string): Promise<void>;
   getExecution(executionName: string): Promise<CloudRunExecutionDesc | null>;
@@ -40,7 +43,7 @@ export function defaultCloudRunApi(opts: { projectId: string; region: string }):
   }
 
   return {
-    async runJob(jobName, containerName, env) {
+    async runJob(jobName, containerName, env, timeoutSeconds) {
       const t = await token();
       const fullJob = jobName.startsWith('projects/') ? jobName : `${parent}/jobs/${jobName}`;
       const res = await fetch(`https://run.googleapis.com/v2/${fullJob}:run`, {
@@ -51,6 +54,7 @@ export function defaultCloudRunApi(opts: { projectId: string; region: string }):
         },
         body: JSON.stringify({
           overrides: {
+            ...(timeoutSeconds ? { timeout: `${timeoutSeconds}s` } : {}),
             containerOverrides: [
               {
                 name: containerName,
@@ -113,6 +117,9 @@ export function defaultCloudRunApi(opts: { projectId: string; region: string }):
   };
 }
 
+/** RT7: a waiting container may wait for as long as a run token lasts and then do a whole run. */
+const READY_TIMEOUT_SECONDS = 12 * 3600;
+
 /**
  * Agents on GCP run as Cloud Run Job executions started from zero.
  * Secret values are never passed in `runJob` overrides (they are bound from Secret Manager on the
@@ -124,6 +131,9 @@ export function cloudRunRuntime(opts: {
   jobMap: Record<string, string>;
   workerContainer?: string;
   api?: CloudRunApi;
+  /** How long a start refused for quota is tried again (default 60 s, 5 s apart). */
+  startRetryWindowMs?: number;
+  startRetryDelayMs?: number;
 }): Runtime {
   const api = opts.api ?? defaultCloudRunApi({ projectId: opts.projectId, region: opts.region });
   const container = opts.workerContainer ?? 'worker';
@@ -133,6 +143,7 @@ export function cloudRunRuntime(opts: {
 
   return {
     concurrentRuns: true,
+    readyContainers: true,
     running: (id) => runningFor(id).length > 0,
     async start(agent, _secrets, ctx) {
       const deployed = Boolean(agent.deployedCommit);
@@ -140,18 +151,40 @@ export function cloudRunRuntime(opts: {
       const jobName =
         mapped ??
         (deployed || agent.provider === 'cloud' || agent.provider === 'gcp'
-          ? `factory-agent-${agent.id}`
+          ? jobNameOf(agent.computeId ?? agent.id)
           : undefined);
       if (!jobName) throw new Error(`no Cloud Run Job mapped for ${agent.id}`);
 
       const env = Object.entries(ctx.runEnv).map(([name, value]) => ({ name, value }));
-      const { executionName } = await api.runJob(jobName, container, env);
-      running.set(executionName, agent.id);
+      // RT6: only an answer that says nothing was started is tried again. Cloud Run takes no key that would stop a repeat of
+      // a request whose answer was lost from starting a second execution.
+      const until = Date.now() + (opts.startRetryWindowMs ?? 60_000);
+      const delayMs = opts.startRetryDelayMs ?? 5_000;
+      let executionName: string;
+      for (;;) {
+        try {
+          ({ executionName } = await (ctx.ready ? api.runJob(jobName, container, env, READY_TIMEOUT_SECONDS) : api.runJob(jobName, container, env)));
+          break;
+        } catch (err) {
+          const busy = /failed \(429\)/.test(err instanceof Error ? err.message : '');
+          if (busy) ctx.noRoom?.();
+          if (!busy || Date.now() + delayMs > until) throw err;
+          if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
+          await new Promise((r) => setTimeout(r, delayMs));
+          if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
+        }
+      }
+      if (!ctx.ready) running.set(executionName, agent.id);
       return { handle: executionName };
     },
     async stop(agent, handle) {
-      const executionName = handle ?? runningFor(agent.id).pop();
-      if (!executionName) return null;
+      // Without a handle: every execution this process started for the agent.
+      if (!handle) {
+        const all = runningFor(agent.id);
+        for (const one of all) await this.stop(agent, one);
+        return all.length ? 0 : null;
+      }
+      const executionName = handle;
       await api.cancelExecution(executionName);
       running.delete(executionName);
       return 0;

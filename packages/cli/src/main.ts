@@ -31,6 +31,15 @@ const USAGE = `factory ${version}
                                   deploy and run your own factory (factory install --help)
   factory readiness               what is left before the factory works (readiness rows in fix order)
   factory <module> ...            run a command module you configured (absolute path; see below)
+  factory connector list          list optional connector packages (none are enabled on a fresh install)
+  factory connector show <id>     show one connector package
+  factory connector add <id>      add a connector package: approve its systems and register its bundled skill; does not grant agent routes or adopt the skill
+  factory addon setup <name>      show what an add-on may set up, and what it added
+  factory addon approve-setup <name> --prefix <team id prefix> [--new-per-day <teams>] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] [--hook-teams <agent,...>] [--workspace <agent,...>]
+  factory addon resume-setup <name>   Let it add new teams again after it was paused
+                                  (admins) approve once: people signed in through the add-on then add its products themselves,
+                                  on these agents and workflow files only; replaces an earlier approval
+  factory addon withdraw-setup <name>  (admins) stop new additions; what was added keeps working
   factory skill pack <dir>        package a skill directory into a conforming .tar.gz
   factory skill register <dir|package.tar.gz>  pack and register a skill package with the factory
   factory skill adopt <agent> <skill> <version> [--redeploy true|false] [--reason <text>]
@@ -107,6 +116,43 @@ export type MainOptions = {
   store?: CredentialStore;
   streams?: MainStreams;
 };
+
+type AddonApproval = { teamPrefix: string; newTeamsPerDay?: number; agents: Array<{ agent: string; serveTeams: boolean; workflows: string[]; hookTeams?: boolean; workspace?: boolean }> };
+type AddonSetup = { approval: (AddonApproval & { approvedBy: string; approvedAt: string }) | null; newTeams: { perDay: number | null; addedLast24Hours: number; paused: boolean; pausedSince: string | null }; teamsUsed: number };
+
+/** §6.20 AS7: the approval of `factory addon approve-setup`. The factory checks the values; this only refuses what it cannot read. */
+export function parseAddonApproval(argv: string[]): AddonApproval {
+  const given = new Map<string, string>();
+  for (let i = 0; i < argv.length; i += 2) {
+    const [flag, value] = [argv[i]!, argv[i + 1]];
+    if (!['--prefix', '--new-per-day', '--serve', '--jobs', '--hook-teams', '--workspace'].includes(flag)) throw new Error(`unknown option ${flag}; use --prefix, --new-per-day, --serve, --jobs, --hook-teams and --workspace`);
+    if (value === undefined || value.startsWith('--') || given.has(flag)) throw new Error(`${flag} takes one value, once`);
+    given.set(flag, value);
+  }
+  const [prefix, perDay] = [given.get('--prefix'), given.get('--new-per-day')];
+  if (!prefix) throw new Error('--prefix <text> is needed');
+  if (perDay !== undefined && !/^\d+$/.test(perDay)) throw new Error('--new-per-day takes a number');
+  const agents = new Map<string, AddonApproval['agents'][number]>();
+  const of = (agent: string) => agents.get(agent) ?? agents.set(agent, { agent, serveTeams: false, workflows: [] }).get(agent)!;
+  const words = (flag: string) => (given.get(flag) ?? '').split(',').map((w) => w.trim()).filter(Boolean);
+  for (const agent of words('--serve')) of(agent).serveTeams = true;
+  for (const job of words('--jobs')) {
+    const [agent, workflow, more] = job.split('=');
+    if (!agent || !workflow || more !== undefined) throw new Error('--jobs lists <agent>=<workflow file>, separated by commas');
+    of(agent).workflows.push(workflow);
+  }
+  for (const agent of words('--hook-teams')) of(agent).hookTeams = true;
+  for (const agent of words('--workspace')) of(agent).workspace = true;
+  if (!agents.size) throw new Error('name at least one agent with --serve or --jobs');
+  return { teamPrefix: prefix, ...(perDay === undefined ? {} : { newTeamsPerDay: Number(perDay) }), agents: [...agents.values()] };
+}
+
+function addonSetupText(name: string, { approval, newTeams, teamsUsed }: AddonSetup): string {
+  const paused = newTeams.paused ? `Paused since ${newTeams.pausedSince}: it can add no new team. To switch it back on: factory addon resume-setup ${name}\n` : '';
+  if (!approval) return `No approval: ${name} can add nothing. ${teamsUsed} team(s) it added before keep working.\n${paused}`;
+  const lines = approval.agents.map((a) => `  ${a.agent}: ${[a.serveTeams ? 'serves its teams' : '', a.workflows.length ? `starts ${a.workflows.join(', ')} on the default branch` : '', a.hookTeams ? 'its webhook may name one of these teams' : '', a.workspace ? "works on each team's repositories in its workspace" : ''].filter(Boolean).join('; ')}`);
+  return `${name} may add teams whose ids begin with ${approval.teamPrefix} (it has ${teamsUsed}), on these agents:\n${lines.join('\n')}\nApproved by ${approval.approvedBy} at ${approval.approvedAt}.\nNew teams in the last 24 hours: ${newTeams.addedLast24Hours}. More than ${newTeams.perDay} pauses it until an admin switches it back on.\n${paused}`;
+}
 
 /**
  * #519: flags for `factory skill adopt` and `factory skill approve`.
@@ -411,6 +457,80 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     const me = await new FactoryClient({ baseUrl: instance, credential: (refresh) => session.credential(refresh) }).whoami();
     await writeAll(streams.stdout, `${me.actor} (${me.roles.join(', ') || 'no role'}) at ${instance}\n`);
     return 0;
+  }
+
+  if (cmd === 'addon') {
+    const usage = 'usage: factory addon setup <name> | factory addon approve-setup <name> --prefix fleet- [--new-per-day 20] [--serve <agent,...>] [--jobs <agent>=<workflow.yml>,...] [--hook-teams <agent,...>] [--workspace <agent,...>] | factory addon resume-setup <name> | factory addon withdraw-setup <name>';
+    const name = argv[2];
+    const method = ({ setup: 'GET', 'approve-setup': 'PUT', 'resume-setup': 'POST', 'withdraw-setup': 'DELETE' } as Record<string, string>)[arg ?? ''];
+    if (!method || !name || name.startsWith('--')) throw new Error(usage);
+    const body = method === 'PUT' ? parseAddonApproval(argv.slice(3)) : undefined;
+    const instance = await instanceInUse();
+    const kind = await knownMethod(instance, (await loadConfig()).auth, store);
+    if (!kind) throw new Error(`not signed in to ${instance}. Run: factory login --url ${instance}`);
+    const session = makeSession(kind, instance, { store });
+    const client = new FactoryClient({ baseUrl: instance, credential: (refresh) => session.credential(refresh), ...(actAs ? { actAs } : {}) });
+    const r = await client.request(method, `/api/v1/addons/${encodeURIComponent(name)}/setup-approval${method === 'POST' ? '/resume' : ''}`, body);
+    if (r.status !== 200) {
+      streams.stderr.write(`addon ${arg} failed (HTTP ${r.status}): ${JSON.stringify(r.body)}\n`);
+      return 1;
+    }
+    await writeAll(streams.stdout, addonSetupText(name, r.body as AddonSetup));
+    return 0;
+  }
+
+  if (cmd === 'connector') {
+    const sub = arg;
+    const instance = await instanceInUse();
+    const config = await loadConfig();
+    const kind = await knownMethod(instance, config.auth, store);
+    if (!kind) throw new Error(`not signed in to ${instance}. Run: factory login --url ${instance}`);
+    const session = makeSession(kind, instance, { store });
+    const client = new FactoryClient({ baseUrl: instance, credential: (refresh) => session.credential(refresh), ...(actAs ? { actAs } : {}) });
+    if (sub === 'list') {
+      const r = await client.request('GET', '/api/v1/connectors');
+      if (r.status !== 200) {
+        streams.stderr.write(`connector list failed (HTTP ${r.status})\n`);
+        return 1;
+      }
+      const connectors = ((r.body as { connectors?: Array<{ id: string; name: string; description: string }> })?.connectors) ?? [];
+      if (connectors.length === 0) await writeAll(streams.stdout, 'No connector packages are available.\n');
+      for (const c of connectors) await writeAll(streams.stdout, `${c.id}\t${c.name}\t${c.description}\n`);
+      return 0;
+    }
+    if (sub === 'show') {
+      const id = argv[2];
+      if (!id) throw new Error('usage: factory connector show <id>');
+      const r = await client.request('GET', `/api/v1/connectors/${encodeURIComponent(id)}`);
+      if (r.status !== 200) {
+        streams.stderr.write(`connector show failed (HTTP ${r.status})\n`);
+        return 1;
+      }
+      await writeAll(streams.stdout, `${JSON.stringify(r.body, null, 2)}\n`);
+      return 0;
+    }
+    if (sub === 'add') {
+      const id = argv[2];
+      if (!id) throw new Error('usage: factory connector add <id> [--buzz-upstream https://relay.example]');
+      const up = argv.indexOf('--buzz-upstream');
+      const body = up >= 0 && argv[up + 1] ? { buzzUpstream: argv[up + 1] } : {};
+      const r = await client.request('POST', `/api/v1/connectors/${encodeURIComponent(id)}/add`, body);
+      if (r.status !== 201) {
+        streams.stderr.write(`connector add failed (HTTP ${r.status}): ${JSON.stringify(r.body)}\n`);
+        return 1;
+      }
+      await writeAll(streams.stdout, `Added connector ${id}. Systems: ${JSON.stringify((r.body as { added?: string[] }).added ?? [])}. No agent was granted those routes.\n`);
+      const skill = (r.body as { skill?: { id?: string; registered?: boolean; alreadyRegistered?: boolean; error?: string } | null }).skill;
+      if (skill?.registered) {
+        await writeAll(streams.stdout, skill.alreadyRegistered
+          ? `Bundled skill ${skill.id} is already registered. Adopt it on an agent when you choose; adding the package does not adopt it.\n`
+          : `Registered bundled skill ${skill.id}. Adopt it on an agent when you choose; adding the package does not adopt it.\n`);
+      } else if (skill?.error) {
+        await writeAll(streams.stdout, `Bundled skill was not registered (${skill.error}).\n`);
+      }
+      return 0;
+    }
+    throw new Error('usage: factory connector list | factory connector show <id> | factory connector add <id>');
   }
 
   if (cmd === 'skill') {

@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://beercanlabs.ai/schemas/factory-deployment/v1.json",
   "title": "Factory deployment record (schema_version 1)",
-  "description": "One record per deployment. Lives outside git: ~/.config/beercanlabs-factory/deployments/<id>.json (mode 600), optionally mirrored to SSM Parameter Store under /factory/<id>/ in the adopter's account. Secrets appear only as Secrets Manager ARNs.",
+  "description": "One record per deployment. Lives outside git: ~/.config/beercanlabs-factory/deployments/<id>.json (mode 600), optionally mirrored to SSM Parameter Store under /factory/<id>/ in the adopter's account. Secrets appear only as Secrets Manager ARNs. factory install --answers reads a machine-generated payload of this shape (schema_version 1); optional tier, cloudflare_free_edge, waf_provider, and tier_overrides may be omitted.",
   "type": "object",
   "required": ["schema_version", "deployment_id", "cloud", "network", "identity"],
   "properties": {
     "schema_version": { "const": 1 },
     "deployment_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
     "cloud": { "enum": ["aws", "gcp"] },
-    "environment": { "type": "string", "default": "prod" },
+    "environment": { "type": "string", "default": "prod", "description": "Cloud resource name prefix (factory/<environment>/). A new install defaults this to the installation name (deployment_id). An existing record keeps the environment it already stored." },
     "aws": {
       "type": "object",
       "required": ["account_id", "region"],
@@ -49,7 +49,11 @@
         "control_plane_hostnames": { "type": "array", "items": { "type": "string" } },
         "console_hostname": { "type": "string" },
         "garrison_hostname": { "type": "string" },
-        "egress_instance_type": { "type": "string" }
+        "egress_instance_type": { "type": "string" },
+        "cloudflare_tunnel_id": { "type": "string", "description": "Cloudflare Tunnel id used as the public CNAME target (<id>.cfargotunnel.com). Not a secret." },
+        "cloudflare_tunnel_account_id": { "type": "string", "description": "Cloudflare account id for the tunnel. Not a secret." },
+        "cloudflare_tunnel_token_secret_arn": { "type": "string" },
+        "cloudflare_tunnel_api_credential_ref": { "type": "string", "description": "Reference to a Cloudflare API token that can edit tunnel routes (keychain, Secrets Manager, or env:NAME). Never the token value." }
       }
     },
     "identity": {
@@ -103,6 +107,10 @@
     },
     "secrets": { "type": "object", "description": "name -> Secrets Manager ARN. Never values.", "additionalProperties": { "type": "string", "pattern": "^arn:aws:secretsmanager:" } },
     "tfvars": { "type": "object", "description": "Pass-through landing-zone variables (non-secret)." },
-    "preserve": { "type": "object", "description": "Stateful resource ids recorded before a migration; verify checks they are unchanged." }
+    "preserve": { "type": "object", "description": "Stateful resource ids recorded before a migration; verify checks they are unchanged." },
+    "tier": { "enum": ["starter", "standard", "enterprise"] },
+    "cloudflare_free_edge": { "type": "boolean", "default": false },
+    "waf_provider": { "enum": ["none", "cloudflare", "cloud_native"] },
+    "tier_overrides": { "type": "object" }
   }
 }

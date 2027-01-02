@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, chmodSync, cpSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { HOME } from './config.mjs';
 import { run, stream } from './exec.mjs';
@@ -7,6 +8,18 @@ import { awsEnv, stateBucket } from './aws.mjs';
 
 export const MIN_TERRAFORM = '1.10.0';
 export const PINNED_TERRAFORM = '1.10.5';
+
+/**
+ * sha256 of terraform_<version>_<os>_<arch>.zip, from HashiCorp's SHA256SUMS for this version, whose signature was checked
+ * when these were written. Pinned here so a download is not verified by the site it came from (BR4).
+ */
+export const TERRAFORM_SHA256 = {
+  darwin_amd64: '4164db242076c7e99ac6aec67bc42b366925b97267e3883edaca4e4e408b082e',
+  darwin_arm64: '51910553dae21dab7f5f55912129602fd902e68a6b6d84b326a556a3e140b98b',
+  linux_amd64: '0566a24f5332098b15716ebc394be503f4094acba5ba529bf5eb0698ed5e2a90',
+  linux_arm64: '0ca5d6977c7c46bfa4bbe030030b911e897cf0cb72bff5525fb76c10f1c3409a',
+  windows_amd64: '4e2c6b7232aa30026baf9fe575f1bf4006c2a0cbbcdcbd244573dc188b439239',
+};
 
 /** Resource types whose destroy or replace loses data. A plan touching one of these is refused. */
 export const STATEFUL_TYPES = new Set([
@@ -24,36 +37,56 @@ const KEEP_ON_TEARDOWN = /^(aws_s3_bucket|aws_efs_|aws_secretsmanager_|aws_ecr_|
 const ver = (s) => s.split('.').map(Number);
 const geq = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return true; };
 
-/** Terraform on PATH (>= 1.10), else a pinned build downloaded from releases.hashicorp.com and checked against SHA256SUMS. */
-export async function ensureTerraform({ say = console.log } = {}) {
+/** Terraform on PATH (>= 1.10), else a pinned build downloaded from releases.hashicorp.com and checked against TERRAFORM_SHA256. */
+export async function ensureTerraform({ say = console.log, fetchImpl = globalThis.fetch, runImpl = run, platform = process.platform, arch: cpu = process.arch, sha256 = TERRAFORM_SHA256, chmod = chmodSync } = {}) {
   for (const bin of ['terraform', join(HOME, 'bin', 'terraform')]) {
     try {
-      const v = JSON.parse(run(bin, ['version', '-json']).out).terraform_version;
+      const v = JSON.parse(runImpl(bin, ['version', '-json']).out).terraform_version;
       if (geq(v, MIN_TERRAFORM)) return bin;
       say(`terraform ${v} at ${bin} is older than ${MIN_TERRAFORM}`);
     } catch { /* not there */ }
   }
-  const os = process.platform === 'win32' ? 'windows' : process.platform;
-  const arch = process.arch === 'x64' ? 'amd64' : process.arch;
+  const os = platform === 'win32' ? 'windows' : platform;
+  const arch = cpu === 'x64' ? 'amd64' : cpu;
+  const want = sha256[`${os}_${arch}`];
+  if (!want) throw new Error(`no pinned terraform build for ${os}/${arch}; install terraform ${MIN_TERRAFORM} or newer and put it on PATH`);
   const name = `terraform_${PINNED_TERRAFORM}_${os}_${arch}.zip`;
-  const base = `https://releases.hashicorp.com/terraform/${PINNED_TERRAFORM}`;
   say(`installing terraform ${PINNED_TERRAFORM} into ${join(HOME, 'bin')}`);
-  const [zip, sums] = await Promise.all([fetch(`${base}/${name}`), fetch(`${base}/terraform_${PINNED_TERRAFORM}_SHA256SUMS`)]);
-  if (!zip.ok || !sums.ok) throw new Error('could not download terraform');
+  const zip = await fetchImpl(`https://releases.hashicorp.com/terraform/${PINNED_TERRAFORM}/${name}`);
+  if (!zip.ok) throw new Error(`could not download terraform: HTTP ${zip.status}`);
   const buf = Buffer.from(await zip.arrayBuffer());
-  const want = (await sums.text()).split('\n').find((l) => l.endsWith(`  ${name}`))?.split(' ')[0];
-  if (createHash('sha256').update(buf).digest('hex') !== want) throw new Error('terraform download failed its SHA256SUMS check');
+  if (createHash('sha256').update(buf).digest('hex') !== want) throw new Error('terraform download failed its pinned sha256 check');
   mkdirSync(join(HOME, 'bin'), { recursive: true });
   const z = join(HOME, 'bin', name);
   writeFileSync(z, buf);
-  run('unzip', ['-o', '-q', z, 'terraform', '-d', join(HOME, 'bin')]);
+  runImpl('unzip', ['-o', '-q', z, 'terraform', '-d', join(HOME, 'bin')]);
   rmSync(z);
-  const bin = join(HOME, 'bin', process.platform === 'win32' ? 'terraform.exe' : 'terraform');
-  chmodSync(bin, 0o755);
+  const bin = join(HOME, 'bin', platform === 'win32' ? 'terraform.exe' : 'terraform');
+  chmod(bin, 0o755);
   return bin;
 }
 
 export const workDir = (id) => join(HOME, 'work', id);
+
+const MODULE_COPY_FILTER = (p) => !p.includes(`${'/'}.terraform`) && !p.endsWith('.tfstate');
+
+/** Landing-zone module that ships next to this installer checkout, if present. */
+export function bundledModuleDir(cloud = 'aws') {
+  const rel = cloud === 'gcp' ? join('landing-zones', 'gcp') : join('landing-zones', 'aws');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    join(here, '..', '..', '..', rel),
+    join(process.cwd(), rel),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'main.tf'))) return dir;
+  }
+  return undefined;
+}
+
+function copyModule(src, dest) {
+  cpSync(src, dest, { recursive: true, filter: MODULE_COPY_FILTER });
+}
 
 /** Fetch the published module (tarball URL, sha256-checked) or copy a local module dir, into a fresh work dir. */
 export async function fetchModule(rec, { moduleDir } = {}) {
@@ -61,11 +94,18 @@ export async function fetchModule(rec, { moduleDir } = {}) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   if (moduleDir) {
-    cpSync(moduleDir, dir, { recursive: true, filter: (p) => !p.includes(`${'/'}.terraform`) && !p.endsWith('.tfstate') });
+    copyModule(moduleDir, dir);
     return dir;
   }
   const r = rec.release || {};
-  if (!r.module_url) throw new Error('release.module_url is not set (or pass --module-dir)');
+  if (!r.module_url) {
+    const bundled = bundledModuleDir(rec.cloud);
+    if (bundled) {
+      copyModule(bundled, dir);
+      return dir;
+    }
+    throw new Error('No release module is available. Name a published release, pass --module-dir, or run this command from a factory checkout that includes the landing-zone module.');
+  }
   if (!/^https:\/\//.test(r.module_url)) throw new Error('release.module_url must be https');
   const res = await fetch(r.module_url);
   if (!res.ok) throw new Error(`module download failed: ${res.status}`);
@@ -97,10 +137,19 @@ export function writeTfvars(dir, tfvars) {
   return p;
 }
 
-export async function init(tf, rec, dir) {
-  const code = await stream(tf, ['init', '-input=false', '-reconfigure',
-    `-backend-config=bucket=${stateBucket(rec)}`, `-backend-config=key=${rec.aws.state_key || 'agent-factory/landing-zone.tfstate'}`,
-    `-backend-config=region=${rec.aws.region}`, '-backend-config=use_lockfile=true', '-backend-config=encrypt=true'], { cwd: dir, env: tfEnv(rec) });
+/** Force local state for a dry run. `-backend=false` leaves a declared GCS/S3 backend uninitialized, so plan then fails. */
+export function useLocalBackend(moduleDir) {
+  writeFileSync(join(moduleDir, 'backend_override.tf'), 'terraform {\n  backend "local" {}\n}\n');
+}
+
+export async function init(tf, rec, dir, { localState = false } = {}) {
+  if (localState) useLocalBackend(dir);
+  const args = localState
+    ? ['init', '-input=false', '-reconfigure']
+    : ['init', '-input=false', '-reconfigure',
+      `-backend-config=bucket=${stateBucket(rec)}`, `-backend-config=key=${rec.aws.state_key || 'agent-factory/landing-zone.tfstate'}`,
+      `-backend-config=region=${rec.aws.region}`, '-backend-config=use_lockfile=true', '-backend-config=encrypt=true'];
+  const code = await stream(tf, args, { cwd: dir, env: tfEnv(rec), planOnly: localState });
   if (code !== 0) throw new Error('terraform init failed');
 }
 
@@ -124,9 +173,9 @@ export function summarize(planJson) {
 }
 
 /** terraform plan -> plan file; refuses (throws) if any stateful resource would be destroyed or replaced. */
-export async function plan(tf, rec, dir, { extra = [], lock = true, guard = STATEFUL_TYPES } = {}) {
+export async function plan(tf, rec, dir, { extra = [], lock = true, guard = STATEFUL_TYPES, planOnly = false } = {}) {
   const out = join(dir, 'factory.tfplan');
-  const code = await stream(tf, ['plan', '-input=false', `-lock=${lock}`, `-out=${out}`, ...extra], { cwd: dir, env: tfEnv(rec) });
+  const code = await stream(tf, ['plan', '-input=false', `-lock=${lock}`, `-out=${out}`, ...extra], { cwd: dir, env: tfEnv(rec), planOnly });
   if (code !== 0) throw new Error('terraform plan failed');
   const json = JSON.parse(run(tf, ['show', '-json', out], { cwd: dir, env: tfEnv(rec) }).out);
   const bad = statefulDestroys(json, guard);

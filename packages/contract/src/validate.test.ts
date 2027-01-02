@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateCartridge } from './validate.js';
-import { cartridgeSchema, memorySchema, memoryArchetype } from './schema.js';
+import { cartridgeSchema, memorySchema, memoryArchetype, secretName, WEBHOOK_SIGNING_PREFIX } from './schema.js';
 import './system.test.js';
 
 
@@ -552,3 +552,10 @@ describe('D11 / D30 / S2b agent kind (personal vs team)', () => {
   });
 });
 
+
+describe('S1 the names of configured webhook signing secrets are the factory\'s own (GAP-555)', () => {
+  it('nothing may declare one', () => {
+    assert.equal(secretName.safeParse(`${WEBHOOK_SIGNING_PREFIX}NOVA_CI_HOOK`).success, false);
+    for (const name of ['OPS_WEBHOOK_SECRET', 'MY_WEBHOOK_SIGNING_KEY']) assert.equal(secretName.safeParse(name).success, true, name);
+  });
+});

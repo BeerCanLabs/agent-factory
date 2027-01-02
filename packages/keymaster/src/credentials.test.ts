@@ -55,7 +55,7 @@ function opts(over: Partial<AssessOptions> & { have?: string[]; grants?: Record<
 describe('instruction catalog (K5.4)', () => {
   it('has one entry per source system, each AI-drafted and pending human review', () => {
     const ids = INSTRUCTION_CATALOG.map((e) => e.id);
-    for (const id of ['discord', 'github', 'slack', 'notion', 'xai', 'anthropic', 'home-assistant', 'google']) assert.ok(ids.includes(id), id);
+    for (const id of ['discord', 'github', 'slack', 'notion', 'tavily', 'xai', 'anthropic', 'home-assistant', 'google']) assert.ok(ids.includes(id), id);
     assert.equal(new Set(ids).size, ids.length, 'ids are unique');
     for (const e of INSTRUCTION_CATALOG) {
       assert.equal(e.approved, null, `${e.id} ships unapproved`);
@@ -80,6 +80,7 @@ describe('instruction catalog (K5.4)', () => {
     assert.equal(inferSource('DISCORD_BOT_TOKEN'), 'discord');
     assert.equal(inferSource('GITHUB_TOKEN'), 'github');
     assert.equal(inferSource('HA_TOKEN'), 'home-assistant');
+    assert.equal(inferSource('TAVILY_API_KEY'), 'tavily');
     assert.equal(inferSource('SOMETHING_ELSE'), undefined);
   });
 });

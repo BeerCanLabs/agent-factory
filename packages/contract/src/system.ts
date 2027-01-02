@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isAddonHost } from './addon.js';
 
 /**
  * System definition schemas (DESIGN_AUTHORITY.md §6.3.1 E10).
@@ -16,7 +17,8 @@ export const MODEL_PROVIDER_HOST = /(^|\.)(api\.anthropic\.com|api\.openai\.com|
 const systemUpstream = z
   .string()
   .url('upstream must be a valid https URL')
-  .refine((u) => u.startsWith('https://'), 'upstream must be an https URL');
+  .refine((u) => u.startsWith('https://'), 'upstream must be an https URL')
+  .refine((u) => !isAddonHost(hostOf(u) ?? ''), 'an add-on is not a system: agents reach it at /addons/<name> (AS6)');
 
 export const aiProviderConfigSchema = z
   .object({
@@ -87,6 +89,18 @@ export const systemOAuthUserSchema = z
     authParams: z.record(z.string()).optional(),
     refresh: z.boolean().optional(),
     defaultScopes: z.array(z.string().min(1)).optional(),
+    /**
+     * GAP-572: a person signs in here through this add-on, for one request. The token is revoked after it and never
+     * stored, so no agent can connect to this provider.
+     */
+    forAddon: z
+      .object({
+        name: z.string().min(1).max(64),
+        /** The add-on's own agents: the sign-in serves these and no other agent of the factory. */
+        agents: z.array(z.string().min(1).max(64)).min(1).max(20),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -363,7 +377,7 @@ const addIssues = (issues: SystemIssue[], ctx: z.RefinementCtx) => {
 
 export const systemProposalSchema = z
   .object({
-    id: z.string().max(64).regex(SYSTEM_ID, 'system id must be kebab-case (e.g. github, discord, closing-climb)'),
+    id: z.string().max(64).regex(SYSTEM_ID, 'system id must be kebab-case (e.g. github, discord, closing-climb)').refine((id) => id !== 'addons', '"addons" is the route agents reach add-on services on (AS6)'),
     name: z.string().min(1),
     description: z.string().optional(),
     kind: z.enum(['http', 'mcp', 'ai-provider', 'buzz']).default('http'),

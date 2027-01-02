@@ -1,4 +1,5 @@
 import { generateApiKey, hashApiKey, sameHash, type KeyScopes, type Role } from '@beercanlabs/factory-auth';
+import { StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from './principals.js';
 
 /**
@@ -356,6 +357,8 @@ export class ApiKeyStore {
     try {
       await this.backend.write({ version, updatedAt: this.now().toISOString(), updatedBy: by, sha256: snapshotSha256(data), data });
     } catch (err) {
+      // R2: a refused change leaves what is served as it was.
+      if (err instanceof StateFileDamagedError) throw err;
       this.unhealthy = err;
       throw err;
     }

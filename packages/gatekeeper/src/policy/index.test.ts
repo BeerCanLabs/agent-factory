@@ -368,6 +368,10 @@ describe('PolicyStore ephemeral policies (E1.4)', () => {
       store.setEphemeral('juror.helper.1', { routes: ['models'], models: ['m'] });
       assert.deepEqual(store.get('juror.helper.1'), { routes: ['models'], models: ['m'] });
       assert.deepEqual(readdirSync(dir), []);
+      // A change while the helper works (a model retired, for one) is not written either, and it still ends with the run.
+      store.set('juror.helper.1', { routes: ['models'] });
+      assert.deepEqual(store.get('juror.helper.1'), { routes: ['models'] });
+      assert.deepEqual(readdirSync(dir), []);
       store.forgetEphemeral('juror.helper.1');
       assert.equal(store.has('juror.helper.1'), false);
       store.set('kept', { routes: [] });
@@ -454,5 +458,19 @@ describe('GAP-255 policy env', () => {
     const standaloneErr = validateEnv({ SDLC_X: nearLimit });
     assert.ok(standaloneErr);
     assert.match(standaloneErr, /SDLC_X/);
+  });
+});
+
+describe('add-on grants in a policy (§6.20 AS6, GAP-540)', () => {
+  const grant = { fleet: { actions: [{ method: 'GET', path: '/api/products', hold: false }] } };
+  it('keeps a well formed grant and refuses one that is not', () => {
+    const ok = validatePolicy({ routes: ['models'], addons: grant });
+    assert.deepEqual(ok.ok && ok.policy.addons, grant);
+    assert.equal(validatePolicy({ routes: ['models'], addons: { fleet: { actions: [{ method: 'GET', path: '/*', hold: false }] } } }).ok, false);
+    assert.equal(validatePolicy({ routes: ['models'], addons: { fleet: { actions: [{ method: 'GET', path: '/api' }] } } }).ok, false, 'hold must be said');
+  });
+  it('an add-on is never granted as a route or a host', () => {
+    for (const r of ['addons', 'addon:fleet']) assert.equal(validatePolicy({ routes: ['models', r] }).ok, false, r);
+    for (const h of ['factory-addon-fleet', 'factory-addon-fleet.factory.internal', '*.factory-addon-fleet.x']) assert.equal(validatePolicy({ routes: ['models'], hosts: [h] }).ok, false, h);
   });
 });

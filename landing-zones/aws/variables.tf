@@ -15,10 +15,14 @@ variable "aws_region" {
 variable "az_count" {
   type        = number
   default     = 2
-  description = "How many availability zones the factory spans (the first N AZs the region reports). Scales the service, agents and edge subnets, their route-table associations, the ALB subnets, the EFS mount targets and the interface endpoint subnets. 2 is the default; 3 adds a third AZ. Lowering it after apply is unsupported: it destroys the subnets and EFS mount targets of the removed zones."
+  description = "How many availability zones the factory spans (the first N AZs the region reports). Scales the service, agents and edge subnets, their route-table associations, the ALB subnets, the EFS mount targets and the interface endpoint subnets. 2 is the default; 1 is allowed on a new install; 3 adds a third AZ. Lowering it after apply is unsupported: it destroys the subnets and EFS mount targets of the removed zones. See MIGRATION-multi-az.md."
   validation {
-    condition     = contains([2, 3], var.az_count)
-    error_message = "az_count must be 2 or 3."
+    condition     = contains([1, 2, 3], var.az_count)
+    error_message = "az_count must be 1, 2 or 3."
+  }
+  validation {
+    condition     = var.existing_vpc_id == null || var.az_count >= 2
+    error_message = "existing_vpc_id requires az_count of 2 or 3 (an Application Load Balancer needs subnets in at least two Availability Zones)."
   }
 }
 
@@ -354,6 +358,12 @@ variable "config_noncurrent_retention_days" {
   }
 }
 
+variable "bedrock_guard_user_input" {
+  description = "Tag the person's own text in Bedrock Converse requests as guardContent (GAP-419). Pair it with an account guardrail that guards messages selectively, so the guardrail checks the person's input and not the agent's own earlier answers resent as history. With a comprehensive guardrail it changes nothing. Off by default."
+  type        = bool
+  default     = false
+}
+
 variable "trace_prompts" {
   type    = bool
   default = false
@@ -361,7 +371,7 @@ variable "trace_prompts" {
 
 variable "otel_collector_image" {
   type    = string
-  default = "public.ecr.aws/aws-observability/aws-otel-collector:v0.43.3"
+  default = "public.ecr.aws/aws-observability/aws-otel-collector@sha256:8aa9ea5f67b8d318f7d6af24677e3c70f7098bc0631147cb5fa91addbe980b06" # v0.43.3
 }
 
 variable "garrison_image" {
@@ -386,13 +396,13 @@ variable "console_extra_hostnames" {
 }
 
 variable "ledger_recover_seq" {
-  description = "LG2: set only for the deploy that archives a failed ledger; must equal the failing seq the control plane reports."
+  description = "LG2: optional leftover from an earlier recovery. A failed ledger is archived on boot even when this does not match the failing seq."
   type        = string
   default     = ""
 }
 
 variable "ledger_recover_reason" {
-  description = "LG2: why the ledger is being archived (recorded with the new segment). Required with ledger_recover_seq."
+  description = "LG2: optional reason recorded with the new segment. Empty uses an automatic recovery reason."
   type        = string
   default     = ""
 }
@@ -422,6 +432,36 @@ variable "shared_runtime_image" {
   validation {
     condition     = var.shared_runtime_image == "" ? true : can(regex("/factory-agent-runtime:[A-Za-z0-9_.-]+$", var.shared_runtime_image))
     error_message = "shared_runtime_image must be <registry>/factory-agent-runtime:<tag>."
+  }
+}
+
+variable "workspace_image" {
+  description = "RT10: the shared runtime with a workspace (runtimes/workspace), in this deployment's factory-agent-runtime registry, by digest or by a tag. An agent an admin gives a workspace runs it. Empty: no agent can be given one."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.workspace_image == "" ? true : can(regex("/factory-agent-runtime(@sha256:[0-9a-f]{64}|:[A-Za-z0-9_.-]+)$", var.workspace_image))
+    error_message = "workspace_image must be <registry>/factory-agent-runtime@sha256:<digest>, or with a :<tag>."
+  }
+}
+
+variable "workspace_cpu" {
+  description = "RT10: the processor of a container with a workspace: 1024 is one, 2048 two, 4096 four."
+  type        = number
+  default     = 1024
+  validation {
+    condition     = contains([1024, 2048, 4096], var.workspace_cpu)
+    error_message = "workspace_cpu is 1024, 2048 or 4096."
+  }
+}
+
+variable "workspace_memory_mib" {
+  description = "RT10: the memory of a container with a workspace, in MiB, a multiple of 1024. Half of it may hold the copied repositories and what a build makes. 2048 to 4096 with workspace_cpu 1024, 4096 to 8192 with 2048, 8192 to 16384 with 4096."
+  type        = number
+  default     = 4096
+  validation {
+    condition     = var.workspace_memory_mib % 1024 == 0 && var.workspace_memory_mib >= 2 * var.workspace_cpu && var.workspace_memory_mib <= 4 * var.workspace_cpu
+    error_message = "workspace_memory_mib is a multiple of 1024 from 2 to 4 times workspace_cpu."
   }
 }
 
@@ -630,10 +670,69 @@ variable "enable_flow_logs" {
   description = "VPC flow logs (all traffic) to CloudWatch Logs."
 }
 
+variable "dns_threat_detection" {
+  type        = string
+  default     = "off"
+  description = "Route 53 Resolver DNS Firewall Advanced on the agents' VPC: off (default), alert (matches are marked in the DNS query log) or block. AWS bills a fixed hourly fee for each VPC (third-party figures: about $115 a month), so check the Route 53 price page first. Lookups are logged whatever this is set to."
+  validation {
+    condition     = contains(["off", "alert", "block"], var.dns_threat_detection)
+    error_message = "dns_threat_detection must be off, alert or block."
+  }
+}
+
 variable "enable_waf" {
   type        = bool
   default     = true
-  description = "AWS WAF on the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule sets."
+  description = "Optional AWS WAF on the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule sets. Independent of every other option, including enable_cloudflare_tunnel and az_count. The ACL associates only when the ALB exists."
+}
+
+variable "vpc_endpoints_mode" {
+  type        = string
+  default     = "all"
+  description = "Interface VPC endpoints in the factory-managed VPC. all (default): the seven Interface endpoints (ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, sts, ecs). minimal: only the four an agent or add-on task needs to start (ecr.api, ecr.dkr, logs, secretsmanager); platform services reach the other AWS APIs through the egress point. off: the old name for minimal. Agent subnets have no internet route in any mode (E6). The free S3 and DynamoDB Gateway endpoints are always on. Existing-VPC and island placement keep their own endpoint sets and ignore this knob."
+  validation {
+    condition     = contains(["all", "minimal", "off"], var.vpc_endpoints_mode)
+    error_message = "vpc_endpoints_mode must be all or minimal (off is accepted as the old name for minimal)."
+  }
+}
+
+variable "enable_container_insights" {
+  type        = bool
+  default     = true
+  description = "CloudWatch Container Insights on the factory ECS cluster. Default true matches today's installs."
+}
+
+variable "enable_public_alb" {
+  type        = bool
+  default     = true
+  description = "Public Application Load Balancer, its listeners, and the WAF association. Default true. false omits the public ALB. Island placement always keeps its internal ALB."
+}
+
+variable "cloudflared_image" {
+  type        = string
+  # 2025.8.1, by digest (every architecture), so the image cannot change under the tag.
+  default     = "cloudflare/cloudflared@sha256:b77d84e8704db38db22c22661cf7e56468c526e3a6a5fe9c8b7c151452fa1472"
+  description = "Image for the cloudflared sidecar on gatekeeper-ingress. Used only when enable_cloudflare_tunnel is true."
+}
+
+variable "enable_cloudflare_tunnel" {
+  type        = bool
+  default     = false
+  description = "Run cloudflared as a sidecar on gatekeeper-ingress. The sidecar reads the Cloudflare Tunnel token from the Secrets Manager secret named by cloudflare_tunnel_token_secret_arn. The adopter hands the installer the tunnel token; the installer writes it into AWS Secrets Manager and passes the secret ARN here. Never put the token in tfvars or git. Default false. This module does not call the Cloudflare API."
+}
+
+variable "cloudflare_tunnel_token_secret_arn" {
+  type        = string
+  default     = ""
+  description = "Secrets Manager ARN of the Cloudflare Tunnel token. Empty by default. Required when enable_cloudflare_tunnel is true. The installer stores the adopter-supplied tunnel token in AWS Secrets Manager during install and passes this ARN to Terraform; do not put the token in tfvars or git."
+  validation {
+    condition     = var.cloudflare_tunnel_token_secret_arn == "" || can(regex("^arn:aws:secretsmanager:", var.cloudflare_tunnel_token_secret_arn))
+    error_message = "cloudflare_tunnel_token_secret_arn must be empty or an AWS Secrets Manager ARN."
+  }
+  validation {
+    condition     = !var.enable_cloudflare_tunnel || var.cloudflare_tunnel_token_secret_arn != ""
+    error_message = "enable_cloudflare_tunnel = true requires cloudflare_tunnel_token_secret_arn (the installer stores the adopter-supplied tunnel token in AWS Secrets Manager and passes the ARN)."
+  }
 }
 
 # ---- safe cutover onto an existing deployment ------------------------------------------------------------------
@@ -762,7 +861,7 @@ variable "island_vpc_cidr" {
   default     = null
   description = "Existing-VPC mode: CIDR of the island VPC that holds the agents. Must be an IPv4 /16 (subnets are carved as /24s) and must not overlap the existing VPC. vpc_cidr is ignored in this mode."
   validation {
-    condition     = var.island_vpc_cidr == null || (can(cidrhost(var.island_vpc_cidr, 0)) && endswith(var.island_vpc_cidr, "/16"))
+    condition     = var.island_vpc_cidr == null ? true : (can(cidrhost(var.island_vpc_cidr, 0)) && endswith(var.island_vpc_cidr, "/16"))
     error_message = "island_vpc_cidr must be an IPv4 /16."
   }
 }
@@ -840,10 +939,10 @@ variable "existing_egress_route_table_ids" {
 variable "control_plane_outbound_via_gatekeeper" {
   type        = bool
   default     = false
-  description = "Island placement only: the control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Do not combine with control_plane_outbound_https_proxy."
+  description = "The control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Allowed in island placement, and in the factory-managed VPC when vpc_endpoints_mode = minimal. Do not combine with control_plane_outbound_https_proxy."
   validation {
-    condition     = !var.control_plane_outbound_via_gatekeeper || (var.existing_vpc_service_placement == "island" && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
-    error_message = "control_plane_outbound_via_gatekeeper needs island placement, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
+    condition     = !var.control_plane_outbound_via_gatekeeper || ((var.existing_vpc_service_placement == "island" || (var.existing_vpc_id == null && var.vpc_endpoints_mode != "all")) && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
+    error_message = "control_plane_outbound_via_gatekeeper needs island placement or vpc_endpoints_mode = minimal, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
   }
 }
 
@@ -860,9 +959,66 @@ variable "control_plane_tunnel_hosts" {
 variable "control_plane_outbound_https_proxy" {
   type        = string
   default     = ""
-  description = "Island placement only: an outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Ignored outside island placement. Do not put credentials in the URL; this value appears in the task definition."
+  description = "An outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Applied in island placement, and in the factory-managed VPC when vpc_endpoints_mode = minimal. Ignored otherwise. Do not put credentials in the URL; this value appears in the task definition."
   validation {
     condition     = var.control_plane_outbound_https_proxy == "" || can(regex("^https?://[^/@:\\s]+(:[0-9]+)?/?$", var.control_plane_outbound_https_proxy))
     error_message = "control_plane_outbound_https_proxy must be empty or an http:// or https:// URL with a host, optional port and no credentials or path."
+  }
+}
+
+variable "alarm_topic_arn" {
+  type        = string
+  default     = ""
+  description = "SNS topic the alarms notify (R5): a service or the outbound host stopped, server errors at the load balancer, a refused read of a factory secret. The operator makes the topic and its subscriptions; its policy must let cloudwatch.amazonaws.com and events.amazonaws.com publish. Empty: alarms show in CloudWatch and notify nobody."
+  validation {
+    condition     = var.alarm_topic_arn == "" || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$", var.alarm_topic_arn))
+    error_message = "alarm_topic_arn must be an SNS topic ARN or empty."
+  }
+}
+
+variable "egress_host_patch_schedule" {
+  type        = string
+  default     = "cron(0 3 ? * SUN *)"
+  description = "When the outbound host (egress_mode = dual_homed) installs patches, UTC. A patch that needs a reboot stops outbound traffic for a few minutes. Default: Sunday 03:00."
+  validation {
+    condition     = can(regex("^(cron|rate)\\(.+\\)$", var.egress_host_patch_schedule))
+    error_message = "egress_host_patch_schedule must be a cron(...) or rate(...) expression."
+  }
+}
+
+variable "platform_key_secret_arns" {
+  type        = map(string)
+  default     = {}
+  description = "The platform's own key secrets (K7): FACTORY_TOKEN, GATEKEEPER_INGRESS_TOKEN, FACTORY_CALLBACK_SIGNING_KEY, FACTORY_AS_SIGNING_KEY and ECHO_WEBHOOK_SECRET, each with its Secrets Manager ARN. The installer makes them and sets this. Empty (default) looks the existing factory/<env>/ secrets up by name. Never a value."
+  validation {
+    condition     = length(var.platform_key_secret_arns) == 0 || (toset(keys(var.platform_key_secret_arns)) == toset(["FACTORY_TOKEN", "GATEKEEPER_INGRESS_TOKEN", "FACTORY_CALLBACK_SIGNING_KEY", "FACTORY_AS_SIGNING_KEY", "ECHO_WEBHOOK_SECRET"]) && alltrue([for a in values(var.platform_key_secret_arns) : can(regex("^arn:aws:secretsmanager:", a))]))
+    error_message = "platform_key_secret_arns is empty or names exactly the five platform keys, each with a Secrets Manager ARN."
+  }
+}
+
+variable "enforce_declared_actions" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Refuse any action at a connected system that the agent does not declare or no admin has approved (E11). On by default. false records such actions and still sends them."
+}
+
+variable "gatekeeper_private_hosts" {
+  type        = list(string)
+  default     = []
+  description = "Private systems agents may reach through the gatekeeper-egress, each by name (host or host:port). Empty (default): a host that resolves to a private address is refused, whatever an agent's policy says. Policy still decides which agent may use a host listed here. No wildcard and no IP address."
+  validation {
+    condition     = alltrue([for h in var.gatekeeper_private_hosts : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\\.[a-z][a-z0-9-]*(:[0-9]{1,5})?$", h))])
+    error_message = "gatekeeper_private_hosts takes lower-case host names, each with an optional port: no wildcard, scheme, path or IP address."
+  }
+}
+
+variable "cloud_task_limit" {
+  description = "How many Fargate tasks this account can run at once: its Fargate vCPU quota divided by an agent task's vCPU. The factory warns an admin at 80% of it and never holds a job back for it. 0 (default): not known, so the first warning is the cloud's own refusal."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.cloud_task_limit >= 0 && floor(var.cloud_task_limit) == var.cloud_task_limit
+    error_message = "cloud_task_limit is a whole number, 0 or more."
   }
 }
