@@ -19,7 +19,7 @@ import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { signConsentState, verifyConsentState } from './connections.js';
 import { invalidateCredentials } from './credentials.js';
 import { invalidateSecret, readSecret } from './app-setup-providers.js';
-import { invalidateGithubApp } from './github-app-install.js';
+import { invalidateGithubApp, appInstallUrl, appSlugNow } from './github-app-install.js';
 import { githubAppSecretNames, isGithubAppKeyMaterial } from './github-app-names.js';
 import { OWNER, legacyOrgs, readAppRecord, writeAppRecord, type OwnerType } from './github-app-owners.js';
 
@@ -220,7 +220,8 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
     // An app already stored for this agent (and owner): say so instead of sending the admin to create a second one.
     const existing = await readSecret(state, githubAppSecretNames(agentId, owner).slug);
     if (existing && body.replace !== true) {
-      return json(res, 409, { error: 'github_app_exists', slug: existing, ...(owner ? { owner } : {}), installUrl: `${webBase(state)}/apps/${encodeURIComponent(existing)}/installations/new`, message: `This agent already has the GitHub App "${existing}"${owner ? ` for ${owner}` : ''}. Install it from the install link; send replace:true to create a new one.` }), true;
+      const now = await appSlugNow(state, agentId, githubAppSecretNames(agentId, owner), existing);
+      return json(res, 409, { error: 'github_app_exists', slug: now, ...(owner ? { owner } : {}), installUrl: appInstallUrl(state, now), message: `This agent already has the GitHub App "${now}"${owner ? ` for ${owner}` : ''}. Install it from the install link; send replace:true to create a new one.` }), true;
     }
     const org = owner ? (ownerType === 'org' ? owner : undefined) : typeof body.org === 'string' && body.org ? body.org : undefined;
     if (org !== undefined && !ORG.test(org)) return json(res, 400, { error: 'invalid_org' }), true;

@@ -517,6 +517,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
   it('GAP-572: the repo setup routes need agents.wake, and then a person signed in through the add-on', async () => {
     for (const [method, path] of [
       ['GET', '/api/v1/keymaster/agents/castle/github-app/repo-setup'],
+      ['GET', '/api/v1/keymaster/agents/castle/github-app/repo-setup/apps'],
       ['POST', '/api/v1/keymaster/agents/castle/github-app/repo-setup/start'],
       ['POST', '/api/v1/keymaster/github-app/repo-setup/finish'],
     ] as const) {

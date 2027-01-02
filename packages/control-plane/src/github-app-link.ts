@@ -16,7 +16,7 @@ import { writableProvider } from '@beercanlabs/factory-secrets-bind';
 import { requirePrivilege, json, type FactoryState } from './app.js';
 import { invalidateCredentials } from './credentials.js';
 import { invalidateSecret, readSecret } from './app-setup-providers.js';
-import { GITHUB_CALL_TIMEOUT_MS, appJwt, describeCause, githubCause, invalidateGithubApp, thrownCause } from './github-app-install.js';
+import { GITHUB_CALL_TIMEOUT_MS, appJwt, describeCause, githubCause, invalidateGithubApp, thrownCause, appInstallUrl, appSlugNow } from './github-app-install.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { OWNER, legacyOrgs, readAppRecord, writeAppRecord, type OwnerType } from './github-app-owners.js';
 
@@ -117,7 +117,8 @@ export async function handleGitHubAppLink(state: FactoryState, req: http.Incomin
   // As at start: an app already stored for this agent (and owner) is not replaced unless the caller says so.
   const existing = await readSecret(state, names.slug);
   if (existing && body.replace !== true) {
-    return json(res, 409, { error: 'github_app_exists', slug: existing, ...(owner ? { owner } : {}), installUrl: `${webBase(state)}/apps/${encodeURIComponent(existing)}/installations/new`, message: `This agent already has the GitHub App "${existing}"${owner ? ` for ${owner}` : ''}. Send replace:true to link a different one.` }), true;
+    const now = await appSlugNow(state, agentId, githubAppSecretNames(agentId, owner), existing);
+    return json(res, 409, { error: 'github_app_exists', slug: now, ...(owner ? { owner } : {}), installUrl: appInstallUrl(state, now), message: `This agent already has the GitHub App "${now}"${owner ? ` for ${owner}` : ''}. Send replace:true to link a different one.` }), true;
   }
   const writer = writableProvider(state.providers);
   if (!writer) return json(res, 503, { error: 'secret_store_unavailable', message: 'The factory has no writable secret store.' }), true;
