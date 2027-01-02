@@ -105,7 +105,7 @@ export function consentUnavailable(state: FactoryState): string | undefined {
 
 // ---- signed consent state ----------------------------------------------------------------------
 
-type ConsentState = { agentId: string; provider: string; scopes: string[]; actor: string; nonce: string; exp: number; owner?: string; ownerType?: 'org' | 'user'; migrate?: boolean; signIn?: { redirectUri: string; request: unknown } };
+type ConsentState = { agentId: string; provider: string; scopes: string[]; actor: string; nonce: string; exp: number; owner?: string; ownerType?: 'org' | 'user'; migrate?: boolean; replace?: boolean; signIn?: { redirectUri: string; request: unknown } };
 
 function stateKey(state: FactoryState): Buffer | undefined {
   const key = state.connectionStateKey ?? state.callbacks.signingKey;

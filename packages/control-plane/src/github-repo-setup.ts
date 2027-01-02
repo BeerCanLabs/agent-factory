@@ -1,6 +1,6 @@
 /**
- * GAP-572: a person signs in at GitHub once, and one repo gets the GitHub Apps of the agents that work in it. The repo is
- * created first when that is asked. After this the agents use only their own apps.
+ * GAP-572, GAP-579: a person signs in at GitHub once, and one repo gets the GitHub Apps of the agents that work in it. The
+ * repo is created first when that is asked. After this the agents use only their own apps.
  *
  *   GET  /api/v1/keymaster/agents/:agentId/github-app/repo-setup?org=     agents.wake: { ready } or { ready:false, missing }
  *   GET  /api/v1/keymaster/agents/:agentId/github-app/repo-setup/apps?repo=   agents.wake: { repo, apps: [{ agentId, app, installUrl, installed }] }
@@ -8,8 +8,9 @@
  *   POST /api/v1/keymaster/github-app/repo-setup/finish                   agents.wake: { code, state } → what was done
  *
  * The sign-in is the factory's OAuth path (connections.ts) with the approved system `github-sign-in`: its addresses, its
- * client (the agent's own GitHub App), and the one add-on that may use it with that add-on's agents (`forAddon`). GitHub decides what the person may
- * do. The factory runs no agent here.
+ * client (the registration app, github-registration-app.ts), and the one add-on that may use it with that add-on's agents
+ * (`forAddon`). The agent in a path says only whom the caller must be allowed to wake: nothing of its app is used for the
+ * sign-in. GitHub decides what the person may do. The factory runs no agent here.
  */
 import http from 'node:http';
 import type { Principal } from '@beercanlabs/factory-auth';
@@ -17,16 +18,14 @@ import type { OAuthClient, UserOAuthProvider } from '@beercanlabs/factory-keymas
 import { identify, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { addonPage, signedInThrough } from './addons.js';
 import { readSecretCached } from './app-setup-providers.js';
-import { getConnections, readSignIn, startSignIn, takesSignIns, withSignIn } from './connections.js';
+import { readSignIn, startSignIn, takesSignIns, withSignIn } from './connections.js';
 import { GITHUB_CALL_TIMEOUT_MS, appJwt, chosenOrgs, mintInstallationToken, thrownCause, appInstallUrl, appSlugNow } from './github-app-install.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { OWNER, ownerApp } from './github-app-owners.js';
+import { GITHUB_SIGN_IN, REGISTRATION_PERMISSIONS, RETURN_PAGE, registrationApp, signInProvider } from './github-registration-app.js';
+import { MAX_START_BODY, dropFiles, keepFiles, keptFiles, parseFiles, type KeptFiles, type RepoFile } from './github-repo-files.js';
 import { RepoRecord } from './github-repo-record.js';
 
-/** The approved system that describes this sign-in. */
-export const GITHUB_SIGN_IN = 'github-sign-in';
-/** The one page of the add-on GitHub sends the person back to. */
-const RETURN_PAGE = 'ui/setup/github-repo/callback';
 /** The token endpoint's words for a client id or secret it does not know. */
 const CLIENT_REFUSED = new Set(['incorrect_client_credentials', 'invalid_client', 'unauthorized_client', 'http_401', 'http_404']);
 /** GitHub takes longer to create a repo than to answer anything else. */
@@ -44,10 +43,13 @@ const REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.+$)[A-Za-z0-9._-]{1,100}$
 const TOPIC = /^[a-z0-9][a-z0-9-]{0,49}$/;
 const CODE = /^[A-Za-z0-9_-]{1,200}$/;
 
-type Create = { visibility: 'private' | 'internal' | 'public'; description: string; template: string | null; topics: string[] };
-type Ask = { repo: string; create?: Create; apps: string[] };
+/** Branch rules for the default branch, built here from checked values: nothing of the request is passed on as it came. */
+type Ruleset = { name: string; adminBypass: boolean; rules: Array<{ type: string; parameters?: Record<string, unknown> }> };
+type Create = { visibility: 'private' | 'internal' | 'public'; description: string; template: string | null; topics: string[]; ruleset?: Ruleset; filesBy?: string };
+/** `files` says where the files of the request are kept: they are too large for the signed state. */
+type Ask = { repo: string; create?: Create; apps: string[]; files?: KeptFiles };
 type AppResult = { agentId: string; result: 'added' | 'already' | 'not-installed' | 'refused' };
-type Outcome = { repo: string; login?: string; createdNow: boolean; madeEarlier: boolean; admin: boolean; apps: AppResult[]; code?: string; ssoUrl?: string };
+type Outcome = { repo: string; login?: string; createdNow: boolean; madeEarlier: boolean; admin: boolean; apps: AppResult[]; files?: 'added' | 'already' | 'refused'; ruleset?: 'added' | 'already' | 'refused'; code?: string; ssoUrl?: string };
 type Repo = { id: number; created_at?: string; topics?: string[]; permissions?: { admin?: boolean } };
 
 /** Why GitHub's side stopped: a code of the contract, never GitHub's text. */
@@ -89,7 +91,7 @@ async function asPerson(state: FactoryState, token: string, method: string, path
   return r;
 }
 
-type Installation = { id: number; client_id?: string; permissions?: Record<string, string>; suspended_at?: string | null };
+type Installation = { id: number; permissions?: Record<string, string>; suspended_at?: string | null };
 
 /** The agent's app signing in as itself for this organization. Undefined when it has no app for it. */
 async function appAuth(state: FactoryState, agentId: string, org: string): Promise<string | undefined> {
@@ -109,15 +111,12 @@ async function installationOf(state: FactoryState, agentId: string, org: string)
   return { installation: r.body, auth };
 }
 
-/** What the sign-in still lacks for this organization. Empty: ready. */
-async function missingFor(state: FactoryState, client: OAuthClient | undefined, agentId: string, org: string): Promise<string[]> {
-  const installation = (await installationOf(state, agentId, org))?.installation;
-  const missing: string[] = [];
-  // The stored client must be the one of the app that serves this organization.
-  if (!client || (installation?.client_id && installation.client_id !== client.client_id)) missing.push('client_secret');
-  if (!installation || installation.suspended_at) missing.push('org');
-  else if (installation.permissions?.installation_repositories !== 'write' || installation.permissions.administration !== 'write' || !/^(read|write)$/.test(installation.permissions.contents ?? '')) missing.push('permission');
-  return missing;
+/** What the sign-in still lacks for this organization, as far as the factory holds it. GitHub's side is read as the person. */
+async function missingFor(state: FactoryState, def: UserOAuthProvider, org: string): Promise<{ client?: OAuthClient; missing: string[] }> {
+  const registration = await registrationApp(state, def);
+  if (!registration) return { missing: ['registration_app'] };
+  // A private app is installed only on the organization that owns it.
+  return { client: registration.client, missing: registration.app.org.toLowerCase() === org.toLowerCase() ? [] : ['org'] };
 }
 
 // ---- the work, as the person --------------------------------------------------------------------
@@ -125,9 +124,9 @@ async function missingFor(state: FactoryState, client: OAuthClient | undefined, 
 const isAdmin = (r: Repo) => r.permissions?.admin === true;
 
 /** One request being carried out. `out` is what is answered, also when it stops half way. */
-type Work = { state: FactoryState; token: string; ask: Ask; agentId: string; actor: string; out: Outcome };
+type Work = { state: FactoryState; token: string; ask: Ask; files?: RepoFile[]; /** The repo is the one the factory recorded for this request, not only marked like it. */ made?: boolean; agentId: string; actor: string; out: Outcome };
 const as = (w: Work, method: string, path: string, body?: unknown, timeoutMs?: number) => asPerson(w.state, w.token, method, path, body, timeoutMs);
-const row = (w: Omit<Work, 'token' | 'out'>, action: string, more: object = {}) =>
+const row = (w: Omit<Work, 'token' | 'out' | 'files' | 'made'>, action: string, more: object = {}) =>
   void w.state.ledger.append({ timestamp: new Date().toISOString(), agentId: w.agentId, type: 'action', action, actor: w.actor, provider: GITHUB_SIGN_IN, repo: w.ask.repo, apps: w.ask.apps, ...more });
 
 async function setUp(w: Work): Promise<void> {
@@ -135,8 +134,11 @@ async function setUp(w: Work): Promise<void> {
   try {
     const login = (await as(w, 'GET', '/user')).body?.login;
     if (typeof login === 'string') out.login = login;
-    const repo = await findOrCreate(w);
+    const installed = await registrationInstalled(w);
+    const repo = await findOrCreate(w, installed);
     out.admin = isAdmin(repo);
+    // GitHub shows an installation to every admin of a repo it is on, so it is not on this one.
+    if (!installed && !out.createdNow) throw new Refusal('registration_app_not_installed');
     // One after the other: GitHub asks for that on calls that change something.
     for (const app of ask.apps) {
       const result = await addApp(state, w.token, app, ask.repo, repo.id);
@@ -144,12 +146,18 @@ async function setUp(w: Work): Promise<void> {
       if (result === 'refused' && !takesSignIns(state)) throw new Refusal('github_unavailable');
       out.apps.push({ agentId: app, result });
     }
-    // After the apps, because the person's token reaches the repo only through this agent's own app.
     const topics = [...new Set([...(repo.topics ?? []), ...(ask.create?.topics ?? [])])];
     if (topics.length > (repo.topics ?? []).length) {
       const set = await as(w, 'PUT', `/repos/${ask.repo}/topics`, { names: topics }).catch(() => undefined);
       if (set?.status !== 200) throw new Refusal('repo_not_marked');
     }
+    // Topics are the caller's own words and anyone may have set them, so they open no repo to files or rules.
+    if (!w.made && w.files) throw ((out.files = 'refused'), new Refusal('files_refused'));
+    if (!w.made && ask.create?.ruleset) throw ((out.ruleset = 'refused'), new Refusal('ruleset_refused'));
+    // Before the rules, which refuse a commit straight to the default branch.
+    if (w.files && ask.create?.filesBy) await addFiles(w, ask.create.filesBy, w.files);
+    // Last, and only for a repo this request made: now or in an earlier try.
+    if (ask.create?.ruleset) await addRuleset(w, ask.create.ruleset);
   } catch (err) {
     if (!(err instanceof Refusal)) throw err;
     out.code = err.code;
@@ -157,7 +165,31 @@ async function setUp(w: Work): Promise<void> {
   }
 }
 
-async function findOrCreate(w: Work): Promise<Repo> {
+/**
+ * Whether the registration app is on the organization, as the person's token shows it. False when GitHub does not show it:
+ * it is not installed, or this person has no access to anything there. One that cannot do the work is said to be so.
+ */
+async function registrationInstalled(w: Work): Promise<boolean> {
+  const org = w.ask.repo.split('/')[0]!.toLowerCase();
+  for (let page = 1; page <= 10; page++) {
+    const r = await as(w, 'GET', `/user/installations?per_page=100&page=${page}`);
+    const list = r.body?.installations as Array<Installation & { account?: { login?: string }; repository_selection?: string }> | undefined;
+    if (r.status !== 200 || !Array.isArray(list)) throw new Refusal('github_unavailable');
+    const on = list.find((i) => i.account?.login?.toLowerCase() === org);
+    if (on) {
+      if (on.suspended_at) throw new Refusal('registration_app_not_installed');
+      const may = on.permissions ?? {};
+      if (!Object.entries(REGISTRATION_PERMISSIONS).every(([k, v]) => may[k] === 'write' || may[k] === v)) throw new Refusal('registration_app_permission');
+      // A new repo, or one nobody chose, would be out of the token's reach.
+      if (on.repository_selection !== 'all') throw new Refusal('registration_app_not_all_repos');
+      return true;
+    }
+    if (list.length < 100) return false;
+  }
+  return false;
+}
+
+async function findOrCreate(w: Work, installed: boolean): Promise<Repo> {
   const { state, ask, actor, out } = w;
   const { create } = ask;
   const record = create && new RepoRecord(state, ask.repo, create.topics);
@@ -175,12 +207,13 @@ async function findOrCreate(w: Work): Promise<Repo> {
       out.madeEarlier = true;
     }
     if (!isAdmin(repo)) throw new Refusal('not_repo_admin');
+    w.made = record?.is(repo.id);
     return repo;
   }
-  // GitHub says "not found" for a private repo the person may not see. The agent's app may see it.
+  // GitHub says "not found" for a private repo the person may not see. An agent's app that is on it does see it.
   const hidden = await asAgent(w);
   if (hidden) throw new Refusal(!create || ours(hidden) ? 'not_repo_admin' : 'repo_exists');
-  if (!create) throw new Refusal('repo_missing');
+  if (!create) throw new Refusal(installed ? 'repo_missing' : 'registration_app_not_installed');
 
   const attempt = { actor, login: out.login ?? '', at: Date.parse(seen.headers.get('date') ?? '') || Date.now() };
   record!.asking(attempt);
@@ -192,6 +225,8 @@ async function findOrCreate(w: Work): Promise<Repo> {
     if (!(err instanceof Refusal)) throw err;
     if (err.madeNothing) {
       record!.refused(attempt);
+      // To someone who sees nothing in the organization GitHub does not show the app either, so only now it is known.
+      if (!installed && (err.code === 'may_not_create' || err.code === 'template_failed')) throw new Refusal('registration_app_not_installed');
       throw err;
     }
     // GitHub may have created it all the same. If it does not show yet, a later try by this person finds it.
@@ -202,6 +237,7 @@ async function findOrCreate(w: Work): Promise<Repo> {
     out.madeEarlier = !out.createdNow;
   }
   record!.created(repo.id);
+  w.made = true;
   row(w, out.createdNow ? 'GITHUB_REPO_CREATED' : 'GITHUB_REPO_TAKEN_UP');
   return repo;
 }
@@ -220,17 +256,25 @@ async function wasLost(w: Work, record: RepoRecord, repo: Repo): Promise<boolean
   return !author || author === login;
 }
 
-/** The repo as the agent's own app sees it. Undefined when the app is not on it. */
+/** The repo as the app of one of the asked agents sees it. Undefined when none of them is on it. */
 async function asAgent(w: Work): Promise<Repo | undefined> {
-  const minted = await mintInstallationToken(w.state, w.agentId, w.ask.repo.split('/')[0]!);
-  if (!minted.ok) {
-    if (minted.status >= 500) throw new Refusal('github_unavailable');
-    return undefined;
-  }
-  const r = await github(w.state, 'GET', `/repos/${w.ask.repo}`, `Bearer ${minted.token}`);
-  if (r.status === 200) return r.body;
-  if (r.status !== 404 && r.status !== 301) throw new Refusal('github_unavailable');
-  return undefined;
+  const { state, ask } = w;
+  const org = ask.repo.split('/')[0]!;
+  const on = await Promise.all(ask.apps.map(async (agentId) => {
+    const auth = await appAuth(state, agentId, org);
+    const status = auth ? (await github(state, 'GET', `/repos/${ask.repo}/installation`, auth)).status : 404;
+    if (status >= 500 || status === 429) throw new Refusal('github_unavailable');
+    return status === 200;
+  }));
+  const agentId = ask.apps.find((_, i) => on[i]);
+  if (!agentId) return undefined;
+  const minted = await mintInstallationToken(state, agentId, org);
+  const r = minted.ok ? await github(state, 'GET', `/repos/${ask.repo}`, `Bearer ${minted.token}`) : undefined;
+  if (r?.status === 200) return r.body;
+  // A redirect (301) is a repo that has moved: the name is not its own any more.
+  if (r?.status === 301 || r?.status === 404) return undefined;
+  // It is there, and what it is was not read.
+  throw new Refusal('github_unavailable');
 }
 
 async function createRepo(w: Work, c: Create): Promise<Repo> {
@@ -243,6 +287,76 @@ async function createRepo(w: Work, c: Create): Promise<Repo> {
   if (r.status < 400) throw new Refusal('github_unavailable');
   if (r.status === 422 && /already exists/i.test(JSON.stringify(r.body ?? ''))) throw new Refusal('repo_exists');
   throw new Refusal(c.template && r.status !== 403 ? 'template_failed' : 'may_not_create');
+}
+
+/** Tries of one file in a repo GitHub is still filling, or whose app was added a moment ago. */
+const FILE_TRIES = 3;
+const FILE_RETRY_MS = 1_000;
+
+/**
+ * The first files of a repo this request made, as the GitHub App of one of its agents. A file that is there with the same
+ * content is done, which is how a later try goes on. One with other content stays as it is, and then nothing is written.
+ */
+async function addFiles(w: Work, agentId: string, files: RepoFile[]): Promise<void> {
+  const { state, ask, out } = w;
+  const refuse = (why: string): never => {
+    console.warn(`[github-repo-setup] the files of a repo were not added as the GitHub App of ${agentId}: ${why}`);
+    out.files = 'refused';
+    throw new Refusal('files_refused');
+  };
+  const on = out.apps.find((a) => a.agentId === agentId)?.result;
+  if (on !== 'added' && on !== 'already') return refuse('the app is not on the repo');
+  const minted = await mintInstallationToken(state, agentId, ask.repo.split('/')[0]!);
+  if (!minted.ok) {
+    if (minted.status >= 500 && !(minted.githubStatus && minted.githubStatus < 500)) throw new Refusal('github_unavailable');
+    return refuse(minted.error);
+  }
+  const call = async (method: string, { path }: RepoFile, body?: unknown) => {
+    const r = await github(state, method, `/repos/${ask.repo}/contents/${path}`, `Bearer ${minted.token}`, body);
+    if (r.status >= 500 || r.status === 429 || r.headers.has('retry-after') || r.headers.get('x-ratelimit-remaining') === '0') throw new Refusal('github_unavailable');
+    return r;
+  };
+  const isThere = async (file: RepoFile): Promise<boolean> => {
+    const r = await call('GET', file);
+    if (r.status === 404) return false;
+    if (r.status !== 200) return refuse(`GitHub answered ${r.status} when ${file.path} was read`);
+    const same = r.body?.type === 'file' && r.body.encoding === 'base64' && typeof r.body.content === 'string' && Buffer.from(r.body.content, 'base64').equals(Buffer.from(file.content));
+    return same || refuse(`${file.path} is there with other content`);
+  };
+  const left: RepoFile[] = [];
+  for (const file of files) if (!(await isThere(file))) left.push(file);
+  for (const file of left) {
+    for (let n = 1; ; n++) {
+      // Without the sha of a file that is there, GitHub creates and never replaces.
+      const r = await call('PUT', file, { message: `Add ${file.path}`, content: Buffer.from(file.content).toString('base64') });
+      if (r.status === 201) {
+        row(w, 'GITHUB_REPO_FILES_ADDED', { committedBy: agentId, files: [file.path] });
+        break;
+      }
+      if (n === FILE_TRIES || ![404, 409, 422].includes(r.status)) refuse(`GitHub answered ${r.status} when ${file.path} was added`);
+      await new Promise((done) => setTimeout(done, FILE_RETRY_MS));
+      if (await isThere(file)) break;
+    }
+  }
+  out.files = left.length ? 'added' : 'already';
+}
+
+/** The rules for the default branch. One of that name that is there already came from an earlier try and is left as it is. */
+async function addRuleset(w: Work, { name, adminBypass, rules }: Ruleset): Promise<void> {
+  const path = `/repos/${w.ask.repo}/rulesets`;
+  const there = await as(w, 'GET', `${path}?includes_parents=false&per_page=100`);
+  if (there.status === 200 && Array.isArray(there.body) && there.body.some((x) => x?.name === name)) return void (w.out.ruleset = 'already');
+  const r = await as(w, 'POST', path, {
+    name,
+    target: 'branch',
+    enforcement: 'active',
+    // 5 is GitHub's own role "Repository admin".
+    bypass_actors: adminBypass ? [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }] : [],
+    conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } },
+    rules,
+  });
+  w.out.ruleset = r.status === 201 ? 'added' : 'refused';
+  if (r.status !== 201) throw new Refusal(r.status === 403 && /upgrade to github/i.test(String(r.body?.message)) ? 'ruleset_needs_plan' : 'ruleset_refused');
 }
 
 /** Each app on its own: whatever happens to one is that one's result. */
@@ -316,8 +430,49 @@ function appsOnRepo(state: FactoryState, actor: string, repo: string, agents: st
 
 // ---- the request --------------------------------------------------------------------------------
 
+const only = (o: Record<string, unknown>, keys: string[]) => Object.keys(o).every((k) => keys.includes(k));
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const PLAIN_RULES = ['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures'];
+const PULL_REQUEST_FLAGS = ['dismiss_stale_reviews_on_push', 'require_code_owner_review', 'require_last_push_approval', 'required_review_thread_resolution'];
+/** The request travels in the signed state, in an address. */
+const MAX_RULESET = 2_000;
+
+function parseRule(rule: unknown): Ruleset['rules'][number] | undefined {
+  if (!isObject(rule) || !only(rule, ['type', 'parameters'])) return undefined;
+  const { type, parameters: p } = rule;
+  if (typeof type === 'string' && PLAIN_RULES.includes(type)) return p === undefined ? { type } : undefined;
+  if (!isObject(p)) return undefined;
+  if (type === 'pull_request') {
+    const { required_approving_review_count: count, allowed_merge_methods: methods } = p;
+    if (!only(p, [...PULL_REQUEST_FLAGS, 'required_approving_review_count', 'allowed_merge_methods'])) return undefined;
+    if (!PULL_REQUEST_FLAGS.every((f) => typeof p[f] === 'boolean') || !Number.isInteger(count) || (count as number) < 0 || (count as number) > 10) return undefined;
+    if (methods !== undefined && (!Array.isArray(methods) || !methods.length || new Set(methods).size !== methods.length || !methods.every((m) => ['merge', 'squash', 'rebase'].includes(m)))) return undefined;
+    return { type, parameters: p };
+  }
+  if (type === 'required_status_checks') {
+    const { strict_required_status_checks_policy: strict, do_not_enforce_on_create: onCreate, required_status_checks: checks } = p;
+    if (!only(p, ['strict_required_status_checks_policy', 'do_not_enforce_on_create', 'required_status_checks'])) return undefined;
+    if (typeof strict !== 'boolean' || (onCreate !== undefined && typeof onCreate !== 'boolean') || !Array.isArray(checks) || !checks.length || checks.length > 20) return undefined;
+    const fine = checks.every((c) => isObject(c) && only(c, ['context', 'integration_id']) && typeof c.context === 'string' && /^[^\u0000-\u001f\u007f]{1,100}$/.test(c.context) && (c.integration_id === undefined || (Number.isSafeInteger(c.integration_id) && (c.integration_id as number) > 0)));
+    return fine ? { type, parameters: p } : undefined;
+  }
+  return undefined;
+}
+
+/** The checked rules, or what is wrong with them. A kind of rule or a field that is not known here is refused, not dropped. */
+function parseRuleset(v: unknown): Ruleset | string {
+  if (!isObject(v) || !only(v, ['name', 'adminBypass', 'rules'])) return 'create.ruleset is { name, rules, adminBypass? }';
+  const { name, adminBypass = false, rules } = v;
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$/.test(name)) return 'create.ruleset.name is 1 to 100 letters, digits, spaces and . _ -';
+  if (typeof adminBypass !== 'boolean') return 'create.ruleset.adminBypass is true or false';
+  const checked = Array.isArray(rules) ? rules.map(parseRule) : [];
+  if (!checked.length || checked.some((x) => !x) || new Set(checked.map((x) => x!.type)).size !== checked.length) return `create.ruleset.rules lists each kind once, with exactly GitHub's fields: ${[...PLAIN_RULES, 'pull_request', 'required_status_checks'].join(', ')}`;
+  const out = { name, adminBypass, rules: checked as Ruleset['rules'] };
+  return JSON.stringify(out).length > MAX_RULESET ? `create.ruleset is at most ${MAX_RULESET} characters` : out;
+}
+
 /** The checked request, or what is wrong with it. */
-function parseAsk(state: FactoryState, agents: string[], b: Record<string, unknown>): Ask | string {
+function parseAsk(state: FactoryState, agents: string[], b: Record<string, unknown>): (Ask & { sent?: RepoFile[] }) | string {
   if (typeof b.repo !== 'string' || !REPO.test(b.repo)) return 'repo is <organization>/<name>';
   const apps = Array.isArray(b.apps) ? b.apps : [];
   if (!apps.length || new Set(apps).size !== apps.length || !apps.every((a) => agents.includes(a) && state.agents.has(a))) return 'apps lists agents of this add-on, each once';
@@ -328,13 +483,13 @@ function parseAsk(state: FactoryState, agents: string[], b: Record<string, unkno
   if (typeof description !== 'string' || description.length > 350) return 'create.description is at most 350 characters';
   if (template !== null && (typeof template !== 'string' || !REPO.test(template))) return 'create.template is <owner>/<name>, or null';
   if (!Array.isArray(topics) || !topics.length || topics.length > 20 || !topics.every((t) => typeof t === 'string' && TOPIC.test(t))) return 'create.topics is 1 to 20 topics that tell this repo from any other';
-  return { repo: b.repo, apps, create: { visibility, description: description.replace(/[\u0000-\u001f\u007f]+/g, ' '), template, topics: [...new Set(topics as string[])] } };
+  const ruleset = c.ruleset === undefined ? undefined : parseRuleset(c.ruleset);
+  if (typeof ruleset === 'string') return ruleset;
+  const sent = c.files === undefined ? undefined : parseFiles(c.files);
+  if (typeof sent === 'string') return sent;
+  if (sent ? !apps.includes(c.filesBy) : c.filesBy !== undefined) return 'create.filesBy is one of apps, and is sent with create.files only';
+  return { repo: b.repo, apps, ...(sent ? { sent } : {}), create: { ...(ruleset ? { ruleset } : {}), ...(sent ? { filesBy: c.filesBy as string } : {}), visibility, description: description.replace(/[\u0000-\u001f\u007f]+/g, ' '), template, topics: [...new Set(topics as string[])] } };
 }
-
-const signInProvider = (state: FactoryState): (UserOAuthProvider & Required<Pick<UserOAuthProvider, 'forAddon'>>) | undefined => {
-  const def = state.systems?.getConnectionProvider(GITHUB_SIGN_IN);
-  return def?.kind === 'oauth-user' && def.forAddon ? { ...def, forAddon: def.forAddon } : undefined;
-};
 
 /** Only a person themselves, signed in through the one add-on: it holds the rules on who may ask for which repo. */
 function admitted(state: FactoryState, req: http.IncomingMessage, def: UserOAuthProvider | undefined, principal: Principal): boolean {
@@ -361,12 +516,11 @@ export async function handleGitHubRepoSetup(state: FactoryState, req: http.Incom
   if (!principal) return true;
   if (!def || !admitted(state, req, def, principal) || !def.forAddon.agents.includes(agentId)) return forbidden();
   if (!state.agents.has(agentId)) return no(404, 'not_found');
-  const client = await getConnections(state).oauthClient(def.clientSecret);
   try {
     if (isReady) {
       const org = new URL(req.url ?? '/', 'http://factory.local').searchParams.get('org') ?? '';
       if (!OWNER.test(org)) return no(400, 'bad_input', { message: 'org is a GitHub organization' });
-      const missing = await missingFor(state, client, agentId, org);
+      const { missing } = await missingFor(state, def, org);
       return json(res, 200, missing.length ? { ready: false, missing } : { ready: true }), true;
     }
     if (isApps) {
@@ -380,12 +534,20 @@ export async function handleGitHubRepoSetup(state: FactoryState, req: http.Incom
       }
       return json(res, 200, { repo: asked.repo, apps: await apps }), true;
     }
-    const body = await readJson(req).catch((): Record<string, unknown> => ({}));
-    const ask = parseAsk(state, def.forAddon.agents, body);
-    if (typeof ask === 'string') return no(400, 'bad_input', { message: ask });
+    const body = await readJson(req, MAX_START_BODY).catch((): Record<string, unknown> => ({}));
+    const parsed = parseAsk(state, def.forAddon.agents, body);
+    if (typeof parsed === 'string') return no(400, 'bad_input', { message: parsed });
+    const { sent, ...ask }: Ask & { sent?: RepoFile[] } = parsed;
+    // Its app acts for the person, so they must be allowed to wake it as well.
+    if (ask.create?.filesBy && !(await requirePrivilege(req, res, state, 'agents.wake', { agentId: ask.create.filesBy }))) return true;
     if (ask.create?.template && ask.create.visibility === 'internal') return no(400, 'bad_input', { reason: 'template_internal', message: 'GitHub makes a repo from a template only as private or public' });
     if (typeof body.redirectUri !== 'string' || body.redirectUri !== addonPage(state, def.forAddon.name, RETURN_PAGE)) return no(400, 'bad_input', { message: `redirectUri is ${RETURN_PAGE} of this add-on` });
-    const missing = await missingFor(state, client, agentId, ask.repo.split('/')[0]!);
+    const { client, missing } = await missingFor(state, def, ask.repo.split('/')[0]!);
+    if (client && !missing.length && sent) {
+      const files = keepFiles(state, principal.actor, sent);
+      if (!files) return no(503, 'repo_record_not_written');
+      ask.files = files;
+    }
     const started = client && !missing.length ? startSignIn(state, def, client, { agentId, actor: principal.actor }, { redirectUri: body.redirectUri, request: ask }) : undefined;
     if (!started) return no(503, 'not_ready', { missing });
     row({ state, ask, agentId, actor: principal.actor }, 'GITHUB_REPO_SETUP_STARTED');
@@ -410,20 +572,31 @@ async function finish(state: FactoryState, req: http.IncomingMessage, res: http.
   if (typeof body.code !== 'string' || !CODE.test(body.code)) return no(400, 'bad_input', { message: 'code is the one GitHub returned' });
 
   const ask = signIn.signIn.request as Ask;
+  if (ask.create?.filesBy && !(await requirePrivilege(req, res, state, 'agents.wake', { agentId: ask.create.filesBy }))) return true;
   // An admin may have changed the add-on's agents since the start.
   if (![agentId, ...ask.apps].every((a) => def.forAddon.agents.includes(a))) return forbidden();
   if (!takesSignIns(state)) return no(503, 'not_ready');
+  // So may the registration app.
+  const { missing } = await missingFor(state, def, ask.repo.split('/')[0]!);
+  if (missing.length) return no(503, 'not_ready', { missing });
+  // Gone when they were kept too long, or when the same person started many others since. Nothing was used up at GitHub.
+  const files = ask.files && keptFiles(state, ask.files);
+  if (ask.files && !files) return no(400, 'state_invalid');
   const repo = ask.repo.toLowerCase();
   if (working.has(repo)) return no(409, 'busy');
   working.add(repo);
   const out: Outcome = { repo: ask.repo, createdNow: false, madeEarlier: false, admin: false, apps: [] };
   const work = { state, ask, agentId, actor };
-  const done = await withSignIn(state, signIn, body.code, (token) => setUp({ ...work, token, out }), (client, token) => revoke(state, client, token)).finally(() => working.delete(repo));
+  const done = await withSignIn(state, signIn, body.code, (token) => setUp({ ...work, ...(files ? { files } : {}), token, out }), (client, token) => revoke(state, client, token)).finally(() => {
+    working.delete(repo);
+    // The state is used up, so nobody can ask for them again.
+    if (ask.files) dropFiles(state, ask.files);
+  });
   if (!done.ok) {
     if (done.error === 'state_used') return no(400, 'state_invalid');
     if (CLIENT_REFUSED.has(done.error)) {
       out.code = 'client_secret_refused';
-      console.error(`[github-repo-setup] GitHub refused the client id or secret stored for ${GITHUB_SIGN_IN}: an admin stores the current ones of the app of ${agentId}`);
+      console.error(`[github-repo-setup] GitHub refused the client id or secret stored for ${GITHUB_SIGN_IN}: an admin stores a new secret of the registration app, or creates the app again`);
     } else out.code = done.error === 'stopping' || done.error === 'token_endpoint_unreachable' || /^http_(5|429)/.test(done.error) ? 'github_unavailable' : 'code_refused';
   }
   row(work, out.code ? 'GITHUB_REPO_SETUP_REFUSED' : 'GITHUB_REPO_SETUP_FINISHED', { ...(out.code ? { reason: out.code } : {}), ...(out.apps.length ? { apps: out.apps.map((a) => `${a.agentId}:${a.result}`) } : {}) });

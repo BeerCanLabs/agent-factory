@@ -301,10 +301,11 @@ describe('GAP-572 a person\'s token at GitHub does not outlive the control plane
       const path = req.url!.split('?')[0]!;
       const reply = (status: number, b?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(b === undefined ? undefined : JSON.stringify(b));
       if (path === '/login/oauth/access_token') return reply(200, { access_token: 'ghu_of_the_person' });
-      if (path === '/orgs/acme/installation') return reply(200, { id: 1, client_id: 'Iv1.flo', permissions: { administration: 'write', contents: 'read', installation_repositories: 'write' } });
+      if (path === '/orgs/acme/installation') return reply(200, { id: 1, permissions: { contents: 'write' } });
+      if (path === '/user/installations') return reply(200, { installations: [{ id: 2, account: { login: 'acme' }, repository_selection: 'all', permissions: { administration: 'write', contents: 'read', metadata: 'read', installation_repositories: 'write' } }] });
       if (path === '/app/installations/1/access_tokens') return reply(201, { token: 'ghs_of_the_app', expires_at: new Date(Date.now() + 3_600_000).toISOString() });
       if (path === '/user') return reply(200, { login: 'pat-example' });
-      if (path === '/applications/Iv1.flo/token') return revoked.push(JSON.parse(body).access_token), release(), reply(204);
+      if (path === '/applications/Iv1.reg/token') return revoked.push(JSON.parse(body).access_token), release(), reply(204);
       if (path === '/orgs/acme/repos') return creating++, await held, reply(502);
       reply(404, { message: 'Not Found' });
     });
@@ -321,7 +322,7 @@ describe('GAP-572 a person\'s token at GitHub does not outlive the control plane
         preload: `data:text/javascript,${encodeURIComponent(`const real = fetch; globalThis.fetch = (u, i) => real(String(u).replace(/^https:\\/\\/(api\\.)?github\\.com/, '${gh.url}'), i);`)}`,
         env: {
           FACTORY_PRINCIPALS_STORE_URI: '', FACTORY_GRANTS_STORE_URI: '', FACTORY_KEYS_STORE_URI: '', FACTORY_MCP_OAUTH_STORE_URI: '', FACTORY_CONSOLE_BASE_URL: 'https://factory.example', FACTORY_PUBLIC_BASE_URL: 'https://factory.example',
-          FACTORY_CALLBACK_SIGNING_KEY: randomUUID() + randomUUID(), [names.id]: '1', [names.privateKey]: pem, 'shared/github-sign-in/oauth-client': JSON.stringify({ client_id: 'Iv1.flo', client_secret: randomUUID() }),
+          FACTORY_CALLBACK_SIGNING_KEY: randomUUID() + randomUUID(), [names.id]: '1', [names.privateKey]: pem, 'shared/github-sign-in/oauth-client': JSON.stringify({ client_id: 'Iv1.reg', client_secret: randomUUID() }),
           FACTORY_SYSTEMS_IMPORT: JSON.stringify([{
             id: 'github-sign-in', name: 'GitHub sign-in of a person', kind: 'http', upstream: 'https://github.com',
             oauth: { kind: 'oauth-user', authUrl: 'https://github.com/login/oauth/authorize', tokenUrl: 'https://github.com/login/oauth/access_token', forAddon: { name: 'fleet', agents: ['echo-agent'] } },
@@ -337,6 +338,7 @@ describe('GAP-572 a person\'s token at GitHub does not outlive the control plane
         const { plaintext } = await (await ApiKeyStore.open(auth('keys'))).create({ owner: 'user:pat', deviceFamily: 'portal', by: 'user:admin', oauthClientId: 'addon-fleet' });
         for (const [dir, file, content] of [
           ['registry/github-apps', 'echo-agent', { orgs: ['acme'] }],
+          ['registry/github-apps', '_registration', { appId: 2, slug: 'registration', org: 'acme', clientId: 'Iv1.reg', at: '', by: '' }],
           ['addons', 'fleet', { name: 'fleet', path: '/fleet', image: `registry.example/fleet@sha256:${'0'.repeat(64)}`, port: 8080, healthPath: '/healthz', settings: {}, egress: { routes: [] } }],
         ] as const) {
           mkdirSync(join(f.data, dir), { recursive: true });

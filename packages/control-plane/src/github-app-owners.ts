@@ -20,7 +20,7 @@ export type OwnerType = 'org' | 'user';
 export type AppRecord = { orgs: string[]; owners: Record<string, { type: OwnerType; at?: string; by?: string }>; defaultOwner?: string; [k: string]: unknown };
 
 // The record lives beside the registry, as the chosen-orgs file always has (not the Registrar's agent records).
-const appsDir = (s: FactoryState) => (s.registryDir ? join(s.registryDir, 'github-apps') : undefined);
+export const appsDir = (s: FactoryState) => (s.registryDir ? join(s.registryDir, 'github-apps') : undefined);
 const recordFile = (s: FactoryState, agentId: string, report?: (m: string) => void) => {
   const d = appsDir(s);
   if (!d) return undefined;

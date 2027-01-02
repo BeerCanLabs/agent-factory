@@ -19,7 +19,7 @@ import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { signConsentState, verifyConsentState } from './connections.js';
 import { invalidateCredentials } from './credentials.js';
 import { invalidateSecret, readSecret } from './app-setup-providers.js';
-import { invalidateGithubApp, appInstallUrl, appSlugNow } from './github-app-install.js';
+import { invalidateGithubApp, appInstallUrl, readGithubApp } from './github-app-install.js';
 import { githubAppSecretNames, isGithubAppKeyMaterial } from './github-app-names.js';
 import { OWNER, legacyOrgs, readAppRecord, writeAppRecord, type OwnerType } from './github-app-owners.js';
 
@@ -219,8 +219,10 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
     }
     // An app already stored for this agent (and owner): say so instead of sending the admin to create a second one.
     const existing = await readSecret(state, githubAppSecretNames(agentId, owner).slug);
-    if (existing && body.replace !== true) {
-      const now = await appSlugNow(state, agentId, githubAppSecretNames(agentId, owner), existing);
+    // GAP-579: one that was deleted on GitHub serves nothing, so the new one takes its place and the answer says so.
+    const live = existing && body.replace !== true ? await readGithubApp(state, agentId, githubAppSecretNames(agentId, owner)) : undefined;
+    if (existing && body.replace !== true && !live?.deleted) {
+      const now = live?.slug ?? existing;
       return json(res, 409, { error: 'github_app_exists', slug: now, ...(owner ? { owner } : {}), installUrl: appInstallUrl(state, now), message: `This agent already has the GitHub App "${now}"${owner ? ` for ${owner}` : ''}. Install it from the install link; send replace:true to create a new one.` }), true;
     }
     const org = owner ? (ownerType === 'org' ? owner : undefined) : typeof body.org === 'string' && body.org ? body.org : undefined;
@@ -229,8 +231,8 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
     // A user-owned app is created under the signed-in GitHub user's own settings (that user must be the owner).
     const where = org ? `/organizations/${encodeURIComponent(org)}/settings/apps/new` : '/settings/apps/new';
     const action = `${webBase(state)}${where}?state=${encodeURIComponent(signed)}`;
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_APP_SETUP_STARTED', actor: principal.actor, ...(org ? { org } : {}), ...(owner ? { owner, ownerType } : {}), ...(permissions ? { permissions: 'explicit' } : {}), ...(permissions?.administration ? { administration: true } : {}) });
-    json(res, 200, { action, manifest: buildManifest(pub, agentId, agent.name ?? agentId, appNeeds(agent, body), name, permissions), state: signed, ...(owner ? { owner, ownerType } : {}) });
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_APP_SETUP_STARTED', actor: principal.actor, ...(org ? { org } : {}), ...(owner ? { owner, ownerType } : {}), ...(permissions ? { permissions: 'explicit' } : {}), ...(permissions?.administration ? { administration: true } : {}), ...(live?.deleted ? { deletedApp: existing } : {}) });
+    json(res, 200, { action, manifest: buildManifest(pub, agentId, agent.name ?? agentId, appNeeds(agent, body), name, permissions), state: signed, ...(owner ? { owner, ownerType } : {}), ...(live?.deleted ? { deletedApp: existing, message: `The GitHub App "${existing}" of this agent was deleted on GitHub. This creates a new one in its place.` } : {}) });
     return true;
   }
 
