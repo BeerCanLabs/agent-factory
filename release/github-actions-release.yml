@@ -1,7 +1,8 @@
-# Copy to .github/workflows/release.yml (needs an identity with the `workflows` permission; the bot apps lack it).
-# The same two stages as release/buildspec.yml and release/sign-buildspec.yml, run on a version tag. Keep the signing key in
-# the `release` environment, limited to version tags and with a required reviewer, never as a repository secret: only the
-# sign job may read it (DESIGN_AUTHORITY.md §6.21 BR3).
+# Live copy: .github/workflows/release.yml. Keep the two files identical.
+# Two stages on a version tag (DESIGN_AUTHORITY.md §6.21 BR3). The build job authenticates to Google Cloud as
+# vars.GCP_RELEASE_BUILD_SA, pushes images to vars.FACTORY_RELEASE_REGISTRY, and holds no secret. The sign job runs in
+# the protected `release` environment, reads the existing minisign key from Secret Manager as vars.GCP_RELEASE_SIGN_SA,
+# and installs no packages and runs no build. Keep the `release` environment limited to v* tags, with a required reviewer.
 name: release
 on:
   push:
@@ -19,8 +20,21 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
-        with: { role-to-assume: '${{ vars.FACTORY_RELEASE_ROLE }}', aws-region: us-east-1 }
+      - id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_BUILD_SA }}
+          token_format: access_token
+      - id: registry
+        env:
+          REGISTRY: ${{ vars.FACTORY_RELEASE_REGISTRY }}
+        run: echo "host=${REGISTRY%%/*}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ steps.registry.outputs.host }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
       - run: ./release/build.sh "${GITHUB_REF_NAME#v}" "$REGISTRY" out
         env:
           REGISTRY: ${{ vars.FACTORY_RELEASE_REGISTRY }}
@@ -32,6 +46,7 @@ jobs:
     environment: release
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
@@ -39,6 +54,14 @@ jobs:
         with: { node-version: 22 }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: unsigned, path: in }
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_SIGN_SA }}
+      - id: signing-key
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
+        with:
+          secrets: 'FACTORY_RELEASE_SIGNING_KEY:${{ vars.GCP_SIGNING_KEY_SECRET }}'
       - run: |
           set -euo pipefail
           v="${GITHUB_REF_NAME#v}"; channel=stable; case "$v" in *-*) channel=beta ;; esac
@@ -49,4 +72,4 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          FACTORY_RELEASE_SIGNING_KEY: ${{ secrets.FACTORY_RELEASE_SIGNING_KEY }}
+          FACTORY_RELEASE_SIGNING_KEY: ${{ steps.signing-key.outputs.FACTORY_RELEASE_SIGNING_KEY }}
