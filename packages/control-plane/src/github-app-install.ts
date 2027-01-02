@@ -93,6 +93,11 @@ export function thrownCause(err: unknown): string {
 type MintResult = { ok: true; token: string; expiresAt: string } | { ok: false; status: number; error: string; githubStatus?: number };
 /** #501: installation ids per agent, org and app id. Stable while the app stays installed; dropped on any refusal. */
 const installations = new WeakMap<FactoryState, Map<string, number>>();
+/** Each app's name on GitHub now, by the name of its id secret. */
+const liveSlugs = new WeakMap<FactoryState, Map<string, { at: number; slug: Promise<string | undefined> }>>();
+const LIVE_SLUG_MS = 10 * 60_000;
+const LIVE_SLUG_RETRY_MS = 60_000;
+
 /**
  * K3, GAP-269 (#504): one generation per agent. An in-flight mint writes its installation id only when this is still
  * the generation it started with. There is no minted-token cache (#506). This is not a second secret-cache counter.
@@ -116,6 +121,7 @@ export function invalidateGithubApp(state: FactoryState, agentId: string): void 
   const gens = mintGenerations.get(state) ?? new Map<string, number>();
   mintGenerations.set(state, gens);
   gens.set(agentId, (gens.get(agentId) ?? 0) + 1);
+  for (const o of [undefined, ...ownerApps(state, agentId).map((x) => x.owner)]) liveSlugs.get(state)?.delete(githubAppSecretNames(agentId, o).id);
   const prefix = `${agentId}/`;
   const ids = installations.get(state);
   if (!ids) return;
@@ -267,6 +273,27 @@ export async function readGithubApp(state: FactoryState, agentId: string, names:
 /** The app's name for a link: GitHub's answer now, the stored one only when GitHub does not answer. */
 export async function appSlugNow(state: FactoryState, agentId: string, names: ReturnType<typeof githubAppSecretNames>, stored: string): Promise<string> {
   return (await readGithubApp(state, agentId, names))?.slug ?? stored;
+}
+
+/**
+ * Every name an app's own comments and labels can carry: the stored one and the one it has on GitHub now. An app renamed
+ * there signs with its new name, and an agent that does not know that name is woken by its own work. Asked at most every
+ * 10 minutes, or every minute while GitHub does not answer.
+ */
+export async function appSlugsKnown(state: FactoryState, agentId: string, names: ReturnType<typeof githubAppSecretNames>, stored: string): Promise<string[]> {
+  let cache = liveSlugs.get(state);
+  if (!cache) liveSlugs.set(state, (cache = new Map()));
+  let hit = cache.get(names.id);
+  if (!hit || Date.now() - hit.at > LIVE_SLUG_MS) {
+    const fresh = { at: Date.now(), slug: readGithubApp(state, agentId, names).then((a) => a?.slug) };
+    hit = fresh;
+    cache.set(names.id, fresh);
+    void fresh.slug.then((slug) => {
+      if (!slug) fresh.at = Date.now() - LIVE_SLUG_MS + LIVE_SLUG_RETRY_MS;
+    });
+  }
+  const live = await hit.slug;
+  return live && live !== stored ? [stored, live] : [stored];
 }
 
 /** The page where an app is installed, or more repos are added to it. */

@@ -115,7 +115,7 @@ import { getSubscriptionCaps } from './subscription-caps.js';
 import { handleCredentials } from './credentials.js';
 import { githubAppSecretNames, handleGitHubAppSetup } from './github-app-setup.js';
 import { deliveryOwner, ownerApp, ownerApps } from './github-app-owners.js';
-import { handleGitHubAppInstall } from './github-app-install.js';
+import { appSlugsKnown, handleGitHubAppInstall } from './github-app-install.js';
 import { handleGitHubAppLink } from './github-app-link.js';
 import { handleGitHubRepoSetup } from './github-repo-setup.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
@@ -4921,8 +4921,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       }
       // Jury #522 G1: every app the agent holds (original and per owner) is "self", so one app's labels and comments,
       // seen through another app's hook, never wake the agent again (a loop).
-      const otherSlugs = await Promise.all([undefined, ...ownerApps(state, agent.id).map((o) => o.owner)].filter((o) => o !== viaOwner).map((o) => readSecretCached(state, githubAppSecretNames(agent.id, o).slug)));
-      const selves = [slug, ...otherSlugs.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))].map((x) => `${x}[bot]`);
+      const others = [undefined, ...ownerApps(state, agent.id).map((o) => o.owner)].filter((o) => o !== viaOwner);
+      const selves = (await Promise.all([viaOwner, ...others].map(async (o) => {
+        const names = githubAppSecretNames(agent.id, o);
+        const stored = o === viaOwner ? slug : await readSecretCached(state, names.slug);
+        return stored?.trim() ? appSlugsKnown(state, agent.id, names, stored.trim()) : [];
+      }))).flat().map((x) => `${x}[bot]`);
       const payload = input;
       const mapped = asOps ? opsEventFor(githubEvent, input) : conductorEventFor(githubEvent, input, selves);
       if ('ignored' in mapped) {

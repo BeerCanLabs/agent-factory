@@ -17,7 +17,7 @@ import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { githubAppSecretNames } from './github-app-setup.js';
-import { chosenOrgs } from './github-app-install.js';
+import { chosenOrgs, invalidateGithubApp } from './github-app-install.js';
 import { isPublicSecretName } from './app-setup-providers.js';
 
 const ADMIN = 'admin-token';
@@ -34,6 +34,8 @@ describe('GitHub Apps per owner', { concurrency: false }, () => {
   let runId = '';
   const stored = new Map<string, string>();
   const ghCalls: string[] = [];
+  /** The name GitHub gives the apps now, when they were renamed there. */
+  let renamed: string | undefined;
   const dir = mkdtempSync(join(tmpdir(), 'gh-app-owners-'));
   let nextApp: Record<string, unknown> = { id: 7001, slug: 'flow-getdraft', webhook_secret: OWNER_SECRET, owner: { login: 'getdraft', type: 'Organization' } };
 
@@ -48,6 +50,7 @@ describe('GitHub Apps per owner', { concurrency: false }, () => {
       if (req.method === 'GET' && req.url === '/orgs/beercanlabs/installation') { res.writeHead(200); return res.end(JSON.stringify({ id: 1 })); }
       if (req.method === 'GET' && req.url === '/orgs/getdraft/installation') { res.writeHead(200); return res.end(JSON.stringify({ id: 2 })); }
       if (req.method === 'GET' && req.url === '/users/dsackr/installation') { res.writeHead(200); return res.end(JSON.stringify({ id: 3 })); }
+      if (req.method === 'GET' && req.url === '/app' && renamed) { res.writeHead(200); return res.end(JSON.stringify({ slug: renamed })); }
       const tok = req.url?.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
       if (req.method === 'POST' && tok) {
         const iss = JSON.parse(Buffer.from(String(req.headers.authorization).split('.')[1], 'base64url').toString()).iss;
@@ -209,6 +212,24 @@ describe('GitHub Apps per owner', { concurrency: false }, () => {
     // The original app delivers for an owner with no app of its own (#523 R2 ignores it for an owner that has one).
     const stranger = await hook('issues', '55555555-aaaa-bbbb-cccc-000000000014', labeled('flow-other[bot]', 14, 'unmigrated/repo'), LEGACY_SECRET);
     assert.equal(stranger.status, 202, 'another bot is not self');
+  });
+
+  it('an app renamed on GitHub is still the agent\'s self, by its old and its new name, and GitHub is not asked for each event', async () => {
+    renamed = 'flow-renamed';
+    try {
+      invalidateGithubApp(state, 'flow');
+      const before = ghCalls.filter((c) => c === 'GET /app').length;
+      const now = await hook('issues', '55555555-aaaa-bbbb-cccc-000000000021', labeled('flow-renamed[bot]', 21), OWNER_SECRET);
+      assert.equal(now.body.ignored, true, 'the name it has now');
+      const asked = ghCalls.filter((c) => c === 'GET /app').length - before;
+      assert.ok(asked >= 1);
+      const old = await hook('issues', '55555555-aaaa-bbbb-cccc-000000000022', labeled('flow-getdraft[bot]', 22), OWNER_SECRET);
+      assert.equal(old.body.ignored, true, 'the stored name still counts');
+      assert.equal(ghCalls.filter((c) => c === 'GET /app').length - before, asked, 'asked once per app, not per event');
+      assert.equal((await hook('issues', '55555555-aaaa-bbbb-cccc-000000000023', labeled('dale', 23), OWNER_SECRET)).status, 202);
+    } finally {
+      renamed = undefined;
+    }
   });
 
   it('jury #522 B1: with the original app on BeerCanLabs plus getdraft and dsackr apps, a call with no org still gets BeerCanLabs', async () => {
