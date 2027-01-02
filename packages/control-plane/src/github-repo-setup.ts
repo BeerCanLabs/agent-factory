@@ -343,10 +343,11 @@ function admitted(state: FactoryState, req: http.IncomingMessage, def: UserOAuth
 
 /** Handles the four routes. Returns false when the path is not one of them. */
 export async function handleGitHubRepoSetup(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
-  const on = path.match(/^\/api\/v1\/keymaster\/agents\/([a-z0-9-]+)\/github-app\/repo-setup(\/start|\/apps)?$/);
+  const on = path.match(/^\/api\/v1\/keymaster\/agents\/([a-z0-9-]+)\/github-app\/repo-setup(\/start)?$/);
+  const onApps = path.match(/^\/api\/v1\/keymaster\/agents\/([a-z0-9-]+)\/github-app\/repo-setup\/apps$/);
   const isReady = Boolean(on && !on[2] && req.method === 'GET');
-  const isStart = Boolean(on?.[2] === '/start' && req.method === 'POST');
-  const isApps = Boolean(on?.[2] === '/apps' && req.method === 'GET');
+  const isStart = Boolean(on?.[2] && req.method === 'POST');
+  const isApps = Boolean(onApps && req.method === 'GET');
   const isFinish = path === '/api/v1/keymaster/github-app/repo-setup/finish' && req.method === 'POST';
   if (!isReady && !isStart && !isApps && !isFinish) return false;
   res.setHeader('Cache-Control', 'no-store');
@@ -355,7 +356,7 @@ export async function handleGitHubRepoSetup(state: FactoryState, req: http.Incom
   const forbidden = () => no(403, 'forbidden', { message: `Only a person signed in through the add-on that the system ${GITHUB_SIGN_IN} names may do this` });
   if (isFinish) return finish(state, req, res, no, def, forbidden);
 
-  const agentId = on![1]!;
+  const agentId = (on ?? onApps)![1]!;
   const principal = await requirePrivilege(req, res, state, 'agents.wake', { agentId });
   if (!principal) return true;
   if (!def || !admitted(state, req, def, principal) || !def.forAddon.agents.includes(agentId)) return forbidden();
