@@ -117,7 +117,7 @@ class FakeGitHub {
       const iss = JSON.parse(Buffer.from(p!, 'base64url').toString()).iss as string;
       const app = this.apps.get(iss);
       if (!app) return no;
-      const shown = { id: app.installation, client_id: iss === '1' ? 'Iv1.flo' : `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected' };
+      const shown = { id: app.installation, client_id: iss === '1' ? 'Iv1.flo' : `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected', html_url: `https://github.com/organizations/acme/settings/installations/${app.installation}` };
       if (c.method === 'POST' && path === '/app/installations/101/access_tokens') return { status: 201, body: { token: 'ghs_flo', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
       if (path === '/app') return this.slugs.has(iss) ? { status: 200, body: { slug: this.slugs.get(iss), permissions: app.permissions, events: [] } } : no;
       if (path === '/orgs/acme/installation') return { status: 200, body: shown };
@@ -359,14 +359,16 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const before = rows('GITHUB_REPO_SETUP_STARTED').length + state.ledger.query({}).length;
     const r = await apps('acme/apps-one');
     assert.deepEqual([r.status, r.headers.get('cache-control')], [200, 'no-store']);
-    assert.deepEqual(r.body, { repo: 'acme/apps-one', apps: FLEET.map((id, i) => ({ agentId: id, app: `${id}-app`, installUrl: `https://github.com/apps/${id}-app/installations/new`, installed: i === 0 })) });
+    // The app that is on the repo keeps its install page. One that is only on the organization is added on its installation's page.
+    const link = (id: string, i: number) => (i === 0 ? `https://github.com/apps/${id}-app/installations/new` : `https://github.com/organizations/acme/settings/installations/${101 + i}`);
+    assert.deepEqual(r.body, { repo: 'acme/apps-one', apps: FLEET.map((id, i) => ({ agentId: id, app: `${id}-app`, installUrl: link(id, i), installed: i === 0 })) });
     const onRepo = () => gh.calls.filter((c) => c.path !== '/app');
     assert.equal(gh.calls.every((c) => c.method === 'GET'), true);
-    assert.equal(onRepo().every((c) => c.path === '/repos/acme/apps-one/installation'), true);
+    assert.equal(onRepo().every((c) => c.path === '/repos/acme/apps-one/installation' || c.path === '/orgs/acme/installation'), true);
     assert.equal(state.ledger.query({}).length, before, 'nothing is written');
     gh.repos.get('acme/apps-one')!.apps.add(102);
     assert.deepEqual(flags((await apps('acme/apps-one')).body), [true, false, false], 'kept for a few seconds');
-    assert.equal(onRepo().length, 3);
+    assert.equal(onRepo().length, 5, 'one read of the repo for each app, and one of the organization for each app that is not on it');
     assert.deepEqual(flags((await apps('acme/not-there')).body), [false, false, false]);
     assert.deepEqual(flags((await apps('elsewhere/x')).body), [false, false, false], 'an organization the apps are not chosen for');
     gh.on = (c) => (c.path === '/repos/acme/apps-down/installation' ? { status: 502 } : undefined);
@@ -392,8 +394,12 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
   it('links a renamed app by the name it has on GitHub now', async () => {
     gh.slugs.set('1', 'flo-renamed');
     const [flo, archie] = (await apps('acme/renamed-app')).body.apps;
-    assert.deepEqual([flo.app, flo.installUrl], ['flo-renamed', 'https://github.com/apps/flo-renamed/installations/new']);
-    assert.equal(archie.installUrl, 'https://github.com/apps/archie-app/installations/new', 'the stored name when GitHub does not answer');
+    assert.deepEqual([flo.app, flo.installUrl], ['flo-renamed', 'https://github.com/organizations/acme/settings/installations/101']);
+    assert.equal(archie.installUrl, 'https://github.com/organizations/acme/settings/installations/102');
+    gh.on = (c) => (c.path === '/orgs/acme/installation' ? { status: 502 } : undefined);
+    const [first, later] = (await apps('acme/renamed-app-2')).body.apps;
+    assert.equal(first.installUrl, 'https://github.com/apps/flo-renamed/installations/new');
+    assert.deepEqual([later.installUrl, later.installed], ['https://github.com/apps/archie-app/installations/new', false], 'the install page when GitHub does not name the installation');
   });
 
   it('the apps on a repo are refused as start is, for a bad repo name, and when asked too often', async () => {

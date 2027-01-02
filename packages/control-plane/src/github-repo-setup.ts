@@ -272,11 +272,22 @@ async function revoke(state: FactoryState, client: OAuthClient, token: string): 
 
 // ---- which apps are on one repo -----------------------------------------------------------------
 
+/**
+ * Where a repo is added to an app that is on the organization already: its installation's page, as GitHub names it. A repo's
+ * admin adds the repo there. Undefined when the app is not on the organization, or GitHub did not say.
+ */
+async function installationPage(state: FactoryState, org: string, auth: string): Promise<string | undefined> {
+  const r = await github(state, 'GET', `/orgs/${encodeURIComponent(org)}/installation`, auth).catch(() => undefined);
+  const url: unknown = r?.status === 200 ? r.body?.html_url : undefined;
+  const web = (state.githubWebBase ?? 'https://github.com').replace(/\/$/, '');
+  return typeof url === 'string' && url.startsWith(`${web}/organizations/`) ? url : undefined;
+}
+
 /** Read with the app's own key, about this repo only. Null: GitHub, or the store of the key, did not answer. */
 async function appOnRepo(state: FactoryState, agentId: string, repo: string): Promise<AppOnRepo> {
   const org = repo.split('/')[0]!;
   let app: string | null = null;
-  const answer = (installed: boolean | null): AppOnRepo => ({ agentId, app, ...(app ? { installUrl: appInstallUrl(state, app) } : {}), installed });
+  const answer = (installed: boolean | null, page?: string): AppOnRepo => ({ agentId, app, ...(app ? { installUrl: page ?? appInstallUrl(state, app) } : {}), installed });
   try {
     const names = githubAppSecretNames(agentId, ownerApp(state, agentId, org)?.owner);
     app = (await readSecretCached(state, names.slug)) || null;
@@ -286,7 +297,7 @@ async function appOnRepo(state: FactoryState, agentId: string, repo: string): Pr
     if (!auth) return answer(null);
     if (app) app = await appSlugNow(state, agentId, names, app);
     const r = await github(state, 'GET', `/repos/${repo}/installation`, auth);
-    if (r.status === 404) return answer(false);
+    if (r.status === 404) return answer(false, await installationPage(state, org, auth));
     // A redirect (301) is a repo that has moved: nothing is known of this name, which is no longer the repo's.
     return answer(r.status === 200 ? !r.body?.suspended_at : null);
   } catch (err) {
