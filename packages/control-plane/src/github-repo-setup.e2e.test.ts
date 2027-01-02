@@ -51,6 +51,8 @@ class FakeGitHub {
   codes = new Map<string, { login: string; challenge: string }>();
   tokens = new Map<string, string>();
   revoked: string[] = [];
+  /** App id to the name the app has on GitHub now. Without one, GET /app is not answered. */
+  slugs = new Map<string, string>();
   secrets: string[] = [];
   calls: Call[] = [];
   nextId = 9000;
@@ -62,6 +64,7 @@ class FakeGitHub {
   reset() {
     this.repos.clear();
     this.apps.clear();
+    this.slugs.clear();
     FLEET.forEach((_, i) => this.apps.set(String(i + 1), { installation: 101 + i, permissions: { administration: 'write', contents: 'write', installation_repositories: 'write' } }));
     Object.assign(this, { codes: new Map(), tokens: new Map(), revoked: [], calls: [], newRepoInApp: true, on: () => undefined });
   }
@@ -116,6 +119,7 @@ class FakeGitHub {
       if (!app) return no;
       const shown = { id: app.installation, client_id: iss === '1' ? 'Iv1.flo' : `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected' };
       if (c.method === 'POST' && path === '/app/installations/101/access_tokens') return { status: 201, body: { token: 'ghs_flo', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+      if (path === '/app') return this.slugs.has(iss) ? { status: 200, body: { slug: this.slugs.get(iss), permissions: app.permissions, events: [] } } : no;
       if (path === '/orgs/acme/installation') return { status: 200, body: shown };
       if (repoPath?.[2] === '/installation') return repo?.apps.has(app.installation) ? { status: 200, body: shown } : no;
       return no;
@@ -355,18 +359,41 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const before = rows('GITHUB_REPO_SETUP_STARTED').length + state.ledger.query({}).length;
     const r = await apps('acme/apps-one');
     assert.deepEqual([r.status, r.headers.get('cache-control')], [200, 'no-store']);
-    assert.deepEqual(r.body, { repo: 'acme/apps-one', apps: FLEET.map((id, i) => ({ agentId: id, app: `${id}-app`, installed: i === 0 })) });
-    assert.equal(gh.calls.every((c) => c.method === 'GET' && c.path === '/repos/acme/apps-one/installation'), true);
+    assert.deepEqual(r.body, { repo: 'acme/apps-one', apps: FLEET.map((id, i) => ({ agentId: id, app: `${id}-app`, installUrl: `https://github.com/apps/${id}-app/installations/new`, installed: i === 0 })) });
+    const onRepo = () => gh.calls.filter((c) => c.path !== '/app');
+    assert.equal(gh.calls.every((c) => c.method === 'GET'), true);
+    assert.equal(onRepo().every((c) => c.path === '/repos/acme/apps-one/installation'), true);
     assert.equal(state.ledger.query({}).length, before, 'nothing is written');
     gh.repos.get('acme/apps-one')!.apps.add(102);
     assert.deepEqual(flags((await apps('acme/apps-one')).body), [true, false, false], 'kept for a few seconds');
-    assert.equal(gh.calls.length, 3);
+    assert.equal(onRepo().length, 3);
     assert.deepEqual(flags((await apps('acme/not-there')).body), [false, false, false]);
     assert.deepEqual(flags((await apps('elsewhere/x')).body), [false, false, false], 'an organization the apps are not chosen for');
     gh.on = (c) => (c.path === '/repos/acme/apps-down/installation' ? { status: 502 } : undefined);
     assert.deepEqual(flags((await apps('acme/apps-down')).body), [null, null, null]);
     gh.on = () => 'drop';
     assert.deepEqual(flags((await apps('acme/apps-gone')).body), [null, null, null]);
+  });
+
+  it('knows nothing of a repo that has moved, or when the key of an app cannot be read', async () => {
+    gh.on = (c) => (c.path === '/repos/acme/old-name/installation' ? { status: 301, headers: { location: `${gh.base}/repositories/1` } } : undefined);
+    assert.deepEqual(flags((await apps('acme/old-name')).body), [null, null, null]);
+    const name = githubAppSecretNames('flo').privateKey;
+    const real = state.providers;
+    state.providers = real.map((p) => ({ ...p, get: (n: string) => (n === name ? Promise.reject(new Error('store is down')) : p.get(n)) }));
+    state.secretCache?.delete(name);
+    try {
+      assert.deepEqual(flags((await apps('acme/no-key')).body), [null, false, false]);
+    } finally {
+      state.providers = real;
+    }
+  });
+
+  it('links a renamed app by the name it has on GitHub now', async () => {
+    gh.slugs.set('1', 'flo-renamed');
+    const [flo, archie] = (await apps('acme/renamed-app')).body.apps;
+    assert.deepEqual([flo.app, flo.installUrl], ['flo-renamed', 'https://github.com/apps/flo-renamed/installations/new']);
+    assert.equal(archie.installUrl, 'https://github.com/apps/archie-app/installations/new', 'the stored name when GitHub does not answer');
   });
 
   it('the apps on a repo are refused as start is, for a bad repo name, and when asked too often', async () => {
@@ -381,8 +408,9 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
       assert.deepEqual([bad.status, bad.body.error], [400, 'bad_input'], repo);
     }
     assert.equal(gh.calls.length, 0);
-    for (let i = 0; i < 60; i++) assert.equal((await apps('acme/often', 'sam')).status, 200);
-    const over = await apps('acme/often', 'sam');
+    for (let i = 0; i < 60; i++) assert.equal((await apps(`acme/often-${i}`, 'sam')).status, 200);
+    assert.equal((await apps('acme/often-59', 'sam')).status, 200, 'a kept answer does not count');
+    const over = await apps('acme/often-60', 'sam');
     assert.deepEqual([over.status, over.body.error], [429, 'rate_limited']);
     assert.ok(Number(over.headers.get('retry-after')) > 0);
     assert.equal((await apps('acme/often')).status, 200, 'another person is not held up');

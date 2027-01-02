@@ -3,7 +3,7 @@
  * created first when that is asked. After this the agents use only their own apps.
  *
  *   GET  /api/v1/keymaster/agents/:agentId/github-app/repo-setup?org=     agents.wake: { ready } or { ready:false, missing }
- *   GET  /api/v1/keymaster/agents/:agentId/github-app/repo-setup/apps?repo=   agents.wake: { repo, apps: [{ agentId, app, installed }] }
+ *   GET  /api/v1/keymaster/agents/:agentId/github-app/repo-setup/apps?repo=   agents.wake: { repo, apps: [{ agentId, app, installUrl, installed }] }
  *   POST /api/v1/keymaster/agents/:agentId/github-app/repo-setup/start    agents.wake: → { authorizeUrl, state }
  *   POST /api/v1/keymaster/github-app/repo-setup/finish                   agents.wake: { code, state } → what was done
  *
@@ -18,7 +18,7 @@ import { identify, json, readJson, requirePrivilege, type FactoryState } from '.
 import { addonPage, signedInThrough } from './addons.js';
 import { readSecretCached } from './app-setup-providers.js';
 import { getConnections, readSignIn, startSignIn, takesSignIns, withSignIn } from './connections.js';
-import { GITHUB_CALL_TIMEOUT_MS, appJwt, chosenOrgs, mintInstallationToken, thrownCause } from './github-app-install.js';
+import { GITHUB_CALL_TIMEOUT_MS, appJwt, chosenOrgs, mintInstallationToken, thrownCause, appInstallUrl, appSlugNow } from './github-app-install.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { OWNER, ownerApp } from './github-app-owners.js';
 import { RepoRecord } from './github-repo-record.js';
@@ -37,7 +37,7 @@ const working = new Set<string>();
 const APPS_CACHE_MS = 4_000;
 /** Reads of the apps on a repo that one person may ask for in a minute. */
 const APPS_PER_MINUTE = 60; // A page that waits for five repos asks this often.
-type AppOnRepo = { agentId: string; app: string | null; installed: boolean | null };
+type AppOnRepo = { agentId: string; app: string | null; installUrl?: string; installed: boolean | null };
 const appReads = new WeakMap<FactoryState, { repos: Map<string, { at: number; apps: Promise<AppOnRepo[]> }>; asks: Map<string, number[]> }>();
 
 const REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
@@ -276,18 +276,22 @@ async function revoke(state: FactoryState, client: OAuthClient, token: string): 
 async function appOnRepo(state: FactoryState, agentId: string, repo: string): Promise<AppOnRepo> {
   const org = repo.split('/')[0]!;
   let app: string | null = null;
+  const answer = (installed: boolean | null): AppOnRepo => ({ agentId, app, ...(app ? { installUrl: appInstallUrl(state, app) } : {}), installed });
   try {
-    const owner = ownerApp(state, agentId, org)?.owner;
-    app = (await readSecretCached(state, githubAppSecretNames(agentId, owner).slug)) || null;
+    const names = githubAppSecretNames(agentId, ownerApp(state, agentId, org)?.owner);
+    app = (await readSecretCached(state, names.slug)) || null;
+    if (!chosenOrgs(state, agentId).some((o) => o.toLowerCase() === org.toLowerCase())) return answer(false);
     const auth = await appAuth(state, agentId, org);
-    if (!auth) return { agentId, app, installed: false };
+    // The app is set up for the organization, so a key that was not read says nothing about the repo.
+    if (!auth) return answer(null);
+    if (app) app = await appSlugNow(state, agentId, names, app);
     const r = await github(state, 'GET', `/repos/${repo}/installation`, auth);
-    // A redirect is a repo that has moved: the app is not on this name.
-    if (r.status === 404 || r.status === 301) return { agentId, app, installed: false };
-    return { agentId, app, installed: r.status === 200 ? !r.body?.suspended_at : null };
+    if (r.status === 404) return answer(false);
+    // A redirect (301) is a repo that has moved: nothing is known of this name, which is no longer the repo's.
+    return answer(r.status === 200 ? !r.body?.suspended_at : null);
   } catch (err) {
     if (!(err instanceof Refusal)) console.warn(`[github-repo-setup] the GitHub App of ${agentId} was not looked up (${thrownCause(err)})`);
-    return { agentId, app, installed: null };
+    return answer(null);
   }
 }
 
@@ -296,15 +300,18 @@ function appsOnRepo(state: FactoryState, actor: string, repo: string, agents: st
   const now = Date.now();
   const reads = appReads.get(state) ?? { repos: new Map(), asks: new Map<string, number[]>() };
   appReads.set(state, reads);
+  for (const [k, v] of reads.repos) if (v.at <= now - APPS_CACHE_MS) reads.repos.delete(k);
+  const key = `${repo.toLowerCase()} ${agents.join(',')}`;
+  // An answer that is kept costs GitHub nothing, so it does not count against the person.
+  const kept = reads.repos.get(key);
+  if (kept) return kept.apps;
   const asks = (reads.asks.get(actor) ?? []).filter((at) => at > now - 60_000);
   reads.asks.set(actor, asks);
   if (asks.length >= APPS_PER_MINUTE) return Math.ceil((asks[0]! + 60_000 - now) / 1000);
   asks.push(now);
-  for (const [k, v] of reads.repos) if (v.at <= now - APPS_CACHE_MS) reads.repos.delete(k);
-  const key = `${repo.toLowerCase()} ${agents.join(',')}`;
-  const known = reads.repos.get(key) ?? { at: now, apps: Promise.all(agents.map((a) => appOnRepo(state, a, repo))) };
-  reads.repos.set(key, known);
-  return known.apps;
+  const apps = Promise.all(agents.map((a) => appOnRepo(state, a, repo)));
+  reads.repos.set(key, { at: now, apps });
+  return apps;
 }
 
 // ---- the request --------------------------------------------------------------------------------

@@ -26,6 +26,8 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
   let runId = '';
   let minted = 0;
   const jwts: string[] = [];
+  /** The name the app has on GitHub now. */
+  let liveSlug = 'archie-app';
   const stored = new Map<string, string>();
   const dir = mkdtempSync(join(tmpdir(), 'gh-app-install-'));
 
@@ -43,7 +45,7 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
         // GET /app takes the app JWT, never an installation key.
         if (String(req.headers.authorization).startsWith('Bearer ghs_')) { res.writeHead(401); return res.end('{}'); }
         res.writeHead(200);
-        return res.end(JSON.stringify({ id: 4242, slug: 'archie-app', permissions: { contents: 'write', pull_requests: 'write', metadata: 'read', bogus: 7 }, events: ['pull_request', 3] }));
+        return res.end(JSON.stringify({ id: 4242, slug: liveSlug, permissions: { contents: 'write', pull_requests: 'write', metadata: 'read', bogus: 7 }, events: ['pull_request', 3] }));
       }
       if (req.method === 'GET' && req.url?.startsWith('/installation/repositories')) {
         // Only an installation key (never the app JWT) may list repos.
@@ -150,6 +152,20 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
     assert.equal(none.status, 403);
     const missing = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/nobody/github-app/installations`, { headers: { authorization: `Bearer ${ADMIN}` } });
     assert.equal(missing.status, 404);
+  });
+
+  it('links a renamed app by the name GitHub gives now, not the stored one', async () => {
+    liveSlug = 'archie-renamed';
+    const url = 'https://github.example/apps/archie-renamed/installations/new';
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/archie/github-app/installations`, { headers: { authorization: `Bearer ${ADMIN}` } });
+      const body = (await r.json()) as any;
+      assert.deepEqual(body.owners.map((o: any) => [o.app, o.installUrl]), [['archie-renamed', url], ['archie-renamed', url]]);
+      const chosen = await post('/api/v1/keymaster/agents/archie/github-app/installations', ADMIN, { orgs: ['sandbox-org'] });
+      assert.equal(chosen.body.orgs[0].installUrl, url);
+    } finally {
+      liveSlug = 'archie-app';
+    }
   });
 
   it('is exclusive to the gatekeeper-egress and needs a live run of that agent', async () => {

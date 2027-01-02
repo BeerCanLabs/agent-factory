@@ -1311,7 +1311,8 @@ const GitHubRepoSetupAppsResponseSchema: JsonSchemaObject = jsonSchema.object({
   apps: jsonSchema.array(jsonSchema.object({
     agentId: jsonSchema.string(),
     app: { ...jsonSchema.string({ description: 'The GitHub App\'s slug, or null' }), type: ['string', 'null'] } as JsonSchemaObject,
-    installed: { ...jsonSchema.boolean({ description: 'Whether the app is on this repo. Null: GitHub did not answer' }), type: ['boolean', 'null'] } as JsonSchemaObject,
+    installUrl: jsonSchema.string({ description: 'Where the app is installed or repos are added, by its name on GitHub now' }),
+    installed: { ...jsonSchema.boolean({ description: 'Whether the app is on this repo. Null: not known (GitHub or the key store did not answer, or the repo moved)' }), type: ['boolean', 'null'] } as JsonSchemaObject,
   }, { required: ['agentId', 'app', 'installed'] })),
 }, { required: ['repo', 'apps'] });
 
