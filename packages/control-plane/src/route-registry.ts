@@ -1280,6 +1280,14 @@ const GitHubRepoSetupStartBodySchema: JsonSchemaObject = jsonSchema.object({
     description: jsonSchema.string({ description: 'At most 350 characters' }),
     template: { ...jsonSchema.string({ description: 'A template repo as owner/name, or null. Not with internal' }), type: ['string', 'null'] } as JsonSchemaObject,
     topics: jsonSchema.array(jsonSchema.string(), { description: '1 to 20 topics. A repo that is there already and has them all counts as made by an earlier try' }),
+    ruleset: jsonSchema.object({
+      name: jsonSchema.string({ description: '1 to 100 letters, digits, spaces and . _ -' }),
+      adminBypass: jsonSchema.boolean({ description: 'Repo admins may go around the rules. Default false' }),
+      rules: jsonSchema.array(jsonSchema.object({
+        type: jsonSchema.string({ enum: ['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures', 'pull_request', 'required_status_checks'] }),
+        parameters: jsonSchema.object({}, { description: 'GitHub\'s own fields, for pull_request and required_status_checks only. An unknown field is refused' }),
+      }, { required: ['type'] }), { description: 'Each kind at most once' }),
+    }, { required: ['name', 'rules'], description: 'Rules for the default branch of the repo that is created. At most 2000 characters' }),
   }, { required: ['visibility', 'topics'], description: 'The repo to create. Left out when the repo is there already' }),
   apps: jsonSchema.array(jsonSchema.string(), { description: 'The agents whose GitHub Apps are added: only agents the system github-sign-in lists for the add-on' }),
   redirectUri: jsonSchema.string({ description: 'The page of the add-on GitHub sends the person back to: /<add-on>/ui/setup/github-repo/callback' }),
@@ -1297,13 +1305,36 @@ const GitHubRepoSetupFinishResponseSchema: JsonSchemaObject = jsonSchema.object(
   madeEarlier: jsonSchema.boolean({ description: 'An earlier try created it' }),
   admin: jsonSchema.boolean({ description: 'GitHub said the person is an admin of the repo' }),
   apps: jsonSchema.array(jsonSchema.object({ agentId: jsonSchema.string(), result: jsonSchema.string({ enum: ['added', 'already', 'not-installed', 'refused'] }) })),
+  ruleset: jsonSchema.string({ enum: ['added', 'already', 'refused'], description: 'Left out when none was asked for, or it was not reached' }),
   code: jsonSchema.string({ description: 'Why it stopped. Left out when it is done' }),
   ssoUrl: jsonSchema.string({ description: 'With sso_required: GitHub\'s page for the organization\'s single sign-on' }),
 });
 
+// GAP-579: github-registration-app.ts.
+const GitHubRegistrationAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
+  org: jsonSchema.string({ description: 'The GitHub organization that owns the app' }),
+  redirectUri: jsonSchema.string({ description: 'The page of the add-on GitHub sends the admin back to with the code: under /<add-on>/ui/' }),
+  name: jsonSchema.string({ description: 'GitHub App display name, 1 to 34 characters' }),
+  replace: jsonSchema.boolean({ description: 'Create a new app although one is stored' }),
+}, { required: ['org', 'redirectUri'] });
+
+const GitHubRegistrationAppStartResponseSchema: JsonSchemaObject = jsonSchema.object({
+  action: jsonSchema.string({ description: 'GitHub\'s address the browser posts the manifest to' }),
+  manifest: jsonSchema.object({}, { description: 'The form field manifest, as JSON' }),
+  state: jsonSchema.string({ description: 'The signed state: works once, for ten minutes, for the admin who started' }),
+});
+
+const GitHubRegistrationAppSchema: JsonSchemaObject = jsonSchema.object({
+  configured: jsonSchema.boolean(),
+  slug: jsonSchema.string(),
+  org: jsonSchema.string(),
+  installUrl: jsonSchema.string({ description: 'Where an organization owner installs it, on all repositories' }),
+  missingPermissions: jsonSchema.array(jsonSchema.string(), { description: 'Only after a conversion: what GitHub left out and an owner adds in the app\'s settings' }),
+}, { required: ['configured'] });
+
 const GitHubRepoSetupReadyResponseSchema: JsonSchemaObject = jsonSchema.object({
   ready: jsonSchema.boolean(),
-  missing: jsonSchema.array(jsonSchema.string({ enum: ['client_secret', 'permission', 'org'] })),
+  missing: jsonSchema.array(jsonSchema.string({ enum: ['registration_app', 'org'] })),
 }, { required: ['ready'] });
 
 const GitHubRepoSetupAppsResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -6104,10 +6135,47 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "get_github_registration_app",
+    method: "GET",
+    pattern: "/api/v1/keymaster/github-registration-app",
+    summary: "Whether the factory has the registration app people set up product repos through",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.provider.read",
+    responseSchema: GitHubRegistrationAppSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "start_github_registration_app",
+    method: "POST",
+    pattern: "/api/v1/keymaster/github-registration-app/start",
+    summary: "Start creating the registration app from a prefilled GitHub manifest",
+    description: "The app belongs to no agent, has no webhook and may have only repository administration (write), contents and metadata (read) and the organization's installation repositories (write). 409 registration_app_exists without replace.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.provider.set",
+    requestBodySchema: GitHubRegistrationAppStartBodySchema,
+    responseSchema: GitHubRegistrationAppStartResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "convert_github_registration_app",
+    method: "POST",
+    pattern: "/api/v1/keymaster/github-registration-app/conversions",
+    summary: "Finish it with the code GitHub returned",
+    description: "By the admin who started. Stores the client id and client secret only; the app's private key is thrown away. An app of another owner, or with more permissions, is refused and not stored.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.provider.set",
+    requestBodySchema: GitHubAppConversionBodySchema,
+    responseSchema: GitHubRegistrationAppSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "get_github_repo_setup_readiness",
     method: "GET",
     pattern: "/api/v1/keymaster/agents/:id/github-app/repo-setup",
-    summary: "Whether a person can sign in at GitHub through this agent's app to set up a repo",
+    summary: "Whether a person can sign in at GitHub through the registration app to set up a repo",
     description: "Query org. Only for a person signed in through the add-on that the approved system github-sign-in names.",
     staff: "keymaster",
     mcpExposure: "console-or-cli-only",

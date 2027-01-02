@@ -1,6 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -177,6 +178,51 @@ describe('GitHub App manifest setup (E5.1a)', { concurrency: false }, () => {
     assert.equal(d.error, 'github_app_exists');
     assert.equal(d.installUrl, 'https://github.example/apps/archie-app/installations/new');
     assert.equal((await start(ADMIN, { replace: true })).status, 200);
+  });
+
+  it('GAP-579: an app deleted on GitHub is replaced without being asked to, and the answer says so', async () => {
+    const real = state.githubApiBase;
+    const pem = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
+    let app: { status: number; body: unknown } = { status: 200, body: { slug: 'archie-app', permissions: {}, events: [] } };
+    const api = http.createServer((req, res) => {
+      const a = req.url === '/app' ? app : { status: 500, body: {} };
+      res.writeHead(a.status, { 'content-type': 'application/json' }).end(JSON.stringify(a.body));
+    });
+    await new Promise<void>((r) => api.listen(0, '127.0.0.1', r));
+    const n = githubAppSecretNames('archie');
+    const was = new Map(stored);
+    try {
+      state.githubApiBase = `http://127.0.0.1:${(api.address() as any).port}`;
+      state.secretCache?.clear();
+      stored.set(n.id, '4242').set(n.slug, 'archie-app').set(n.privateKey, pem);
+      assert.equal((await start(ADMIN)).status, 409, 'it is there');
+      // A key GitHub does not take, and an outage, do not say that the app is gone.
+      for (const status of [401, 403, 500]) {
+        app = { status, body: { message: 'no' } };
+        const r = await start(ADMIN);
+        assert.deepEqual([r.status, ((await r.json()) as any).error], [409, 'github_app_exists'], String(status));
+      }
+      app = { status: 404, body: { message: 'Not Found' } };
+      assert.equal((await start(ADMIN)).status, 409, 'a 404 that is not about the app');
+      app = { status: 404, body: { message: 'Integration not found' } };
+      const r = await start(ADMIN);
+      const b = await r.json() as any;
+      assert.deepEqual([r.status, b.deletedApp, Boolean(b.manifest && b.state)], [200, 'archie-app', true]);
+      assert.match(b.message, /was deleted on GitHub/);
+      assert.equal(stored.get(n.id), '4242', 'the old one is replaced only when GitHub has made the new one');
+      await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/archie/github-app/installations`, { method: 'POST', headers: { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' }, body: JSON.stringify({ orgs: ['acme'] }) });
+      const list = await (await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/archie/github-app/installations`, { headers: { authorization: `Bearer ${ADMIN}` } })).json() as any;
+      assert.deepEqual(list.owners, [{ org: 'acme', app: 'archie-app', installed: false, deleted: true, error: 'app_deleted' }]);
+      state.githubApiBase = real;
+      assert.equal((await cb(`code=anew&state=${encodeURIComponent(b.state)}`)).status, 200);
+      assert.equal(stored.get(n.privateKey), PEM);
+    } finally {
+      state.githubApiBase = real;
+      api.close();
+      stored.clear();
+      for (const [k, v] of was) stored.set(k, v);
+      state.secretCache?.clear();
+    }
   });
 
   it('reports a failed conversion without storing', async () => {

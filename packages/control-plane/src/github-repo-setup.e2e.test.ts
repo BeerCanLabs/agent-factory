@@ -1,4 +1,4 @@
-// GAP-572: a person signs in at GitHub once, through one add-on, and one repo is created as them or opened to the agents'
+// GAP-572, GAP-579: a person signs in at GitHub once, through one add-on and the registration app, and one repo is created as them or opened to the agents'
 // GitHub Apps. Real control plane over HTTP, the factory's own OAuth path, a real sign-in token of the add-on's client, and
 // a stand-in GitHub that keeps repos, apps, codes and tokens, and checks PKCE, the client secret and who may do what.
 import { describe, it, before, after, beforeEach } from 'node:test';
@@ -28,7 +28,7 @@ const CALLBACK = `${FACTORY}/fleet/ui/setup/github-repo/callback`;
 const FLEET = ['flo', 'archie', 'cody'];
 const SIGNING = 'github-repo-setup-signing-key-0123456789'; // secret-scan:allow (test fixture)
 const KEY = createHmac('sha256', SIGNING).update('factory:keymaster:connection-state:v1').digest();
-const CLIENT_SECRET = 'cs-0123456789-flo-client-secret'; // secret-scan:allow (test fixture)
+const CLIENT_SECRET = 'cs-0123456789-reg-client-secret'; // secret-scan:allow (test fixture)
 const CLIENT_NAME = 'shared/github-sign-in/oauth-client';
 /** The approved system, as an admin defines it. */
 const SYSTEM = {
@@ -38,9 +38,12 @@ const SYSTEM = {
 const { privateKey: PEM, publicKey: PUB } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const CREATE = { visibility: 'private', description: 'A widget shop', template: null as string | null, topics: ['fleet-created', 'fleet-made-m1'] };
 
-type FakeRepo = { id: number; full_name: string; private: boolean; topics: string[]; admins: string[]; apps: Set<number>; created_at: string; authors: Array<string | null>; hiddenFrom?: string[] };
+type FakeRepo = { id: number; full_name: string; private: boolean; topics: string[]; admins: string[]; apps: Set<number>; created_at: string; authors: Array<string | null>; hiddenFrom?: string[]; rulesets: any[] };
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 type Call = { method: string; path: string; auth: string; body: any };
+
+const REGISTRATION = { appId: 77, slug: 'registration-app', org: 'acme', clientId: 'Iv1.reg', at: '2027-01-01T00:00:00Z', by: 'user:boss' };
+const registered = () => ({ id: 177, account: { login: 'Acme' }, repository_selection: 'all', suspended_at: null as string | null, permissions: { administration: 'write', contents: 'read', metadata: 'read', installation_repositories: 'write' } as Record<string, string> });
 
 class FakeGitHub {
   server!: http.Server;
@@ -56,7 +59,9 @@ class FakeGitHub {
   secrets: string[] = [];
   calls: Call[] = [];
   nextId = 9000;
-  /** Whether GitHub puts a repo the person makes into the setup agent's app at once. */
+  /** The registration app's installation on the organization. Undefined: it is not there. */
+  registration: ReturnType<typeof registered> | undefined = registered();
+  /** Whether flo's app is on all repos, so that a new one is in it at once. */
   newRepoInApp = true;
   /** Answers a call instead of the fake; 'drop' closes the connection after the fake did its work. */
   on: (c: Call) => Reply | 'drop' | undefined | Promise<Reply | 'drop' | undefined> = () => undefined;
@@ -65,12 +70,12 @@ class FakeGitHub {
     this.repos.clear();
     this.apps.clear();
     this.slugs.clear();
-    FLEET.forEach((_, i) => this.apps.set(String(i + 1), { installation: 101 + i, permissions: { administration: 'write', contents: 'write', installation_repositories: 'write' } }));
-    Object.assign(this, { codes: new Map(), tokens: new Map(), revoked: [], calls: [], newRepoInApp: true, on: () => undefined });
+    FLEET.forEach((_, i) => this.apps.set(String(i + 1), { installation: 101 + i, permissions: { contents: 'write' } }));
+    Object.assign(this, { codes: new Map(), tokens: new Map(), revoked: [], calls: [], newRepoInApp: true, registration: registered(), on: () => undefined });
   }
 
   add(full_name: string, over: Partial<FakeRepo> = {}): FakeRepo {
-    const r: FakeRepo = { id: this.nextId++, full_name, private: true, topics: [], admins: ['pat-example'], apps: new Set([101]), created_at: `${new Date().toISOString().slice(0, 19)}Z`, authors: ['pat-example'], ...over };
+    const r: FakeRepo = { id: this.nextId++, full_name, private: true, topics: [], admins: ['pat-example'], apps: new Set([101]), created_at: `${new Date().toISOString().slice(0, 19)}Z`, authors: ['pat-example'], rulesets: [], ...over };
     this.repos.set(full_name.toLowerCase(), r);
     return r;
   }
@@ -94,7 +99,7 @@ class FakeGitHub {
       const g = this.codes.get(c.body.code);
       this.codes.delete(c.body.code);
       this.secrets.push(c.body.code_verifier);
-      if (c.body.client_secret !== CLIENT_SECRET || c.body.client_id !== 'Iv1.flo') return { status: 200, body: { error: 'incorrect_client_credentials' } };
+      if (c.body.client_secret !== CLIENT_SECRET || c.body.client_id !== 'Iv1.reg') return { status: 200, body: { error: 'incorrect_client_credentials' } };
       if (!g || c.body.redirect_uri !== CALLBACK || createHash('sha256').update(c.body.code_verifier).digest('base64url') !== g.challenge) return { status: 200, body: { error: 'bad_verification_code', error_description: `code ${c.body.code} is wrong` } };
       const token = `ghu_${randomBytes(12).toString('hex')}`;
       const refresh = `ghr_${randomBytes(12).toString('hex')}`;
@@ -102,8 +107,8 @@ class FakeGitHub {
       this.secrets.push(token, refresh);
       return { status: 200, body: { access_token: token, refresh_token: refresh, expires_in: 28800, token_type: 'bearer', scope: '' } };
     }
-    if (c.method === 'DELETE' && path === '/applications/Iv1.flo/token') {
-      if (c.auth !== `Basic ${Buffer.from(`Iv1.flo:${CLIENT_SECRET}`).toString('base64')}`) return { status: 401 };
+    if (c.method === 'DELETE' && path === '/applications/Iv1.reg/token') {
+      if (c.auth !== `Basic ${Buffer.from(`Iv1.reg:${CLIENT_SECRET}`).toString('base64')}`) return { status: 401 };
       if (!this.tokens.delete(c.body.access_token)) return { status: 422 };
       this.revoked.push(c.body.access_token);
       return { status: 204 };
@@ -117,18 +122,19 @@ class FakeGitHub {
       const iss = JSON.parse(Buffer.from(p!, 'base64url').toString()).iss as string;
       const app = this.apps.get(iss);
       if (!app) return no;
-      const shown = { id: app.installation, client_id: iss === '1' ? 'Iv1.flo' : `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected' };
+      const shown = { id: app.installation, client_id: `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected' };
       if (c.method === 'POST' && path === '/app/installations/101/access_tokens') return { status: 201, body: { token: 'ghs_flo', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
       if (path === '/app') return this.slugs.has(iss) ? { status: 200, body: { slug: this.slugs.get(iss), permissions: app.permissions, events: [] } } : no;
       if (path === '/orgs/acme/installation') return { status: 200, body: shown };
       if (repoPath?.[2] === '/installation') return repo?.apps.has(app.installation) ? { status: 200, body: shown } : no;
       return no;
     }
-    // The setup agent's own app reads what it is on, and has no say in who is an admin.
+    // An agent's own app reads what it is on, and has no say in who is an admin.
     if (bearer === 'ghs_flo') return repo?.apps.has(101) ? { status: 200, body: this.show(repo) } : no;
     const login = this.tokens.get(bearer);
     if (!login) return { status: 401, body: { message: 'Bad credentials' } };
     if (path === '/user') return { status: 200, body: { login } };
+    if (path === '/user/installations') return { status: 200, body: { total_count: 1, installations: [{ ...registered(), id: 5, account: { login: 'elsewhere' } }, ...(this.registration ? [this.registration] : [])] } };
     const put = path.match(/^\/user\/installations\/(\d+)\/repositories\/(\d+)$/);
     if (c.method === 'PUT' && put) {
       const r = [...this.repos.values()].find((x) => x.id === Number(put[2]));
@@ -139,13 +145,15 @@ class FakeGitHub {
     }
     if (c.method === 'POST' && (path === '/orgs/acme/repos' || repoPath?.[2] === '/generate')) {
       const name = `acme/${c.body.name}`;
+      if (!this.registration) return { status: 403, body: { message: 'Resource not accessible by integration' } };
       if (this.repos.has(name.toLowerCase())) return { status: 422, body: { message: 'Repository creation failed.', errors: [{ message: 'name already exists on this account' }] } };
       const r = this.add(name, { private: c.body.private, admins: [login], authors: [login], apps: new Set(this.newRepoInApp ? [101] : []) });
       return { status: 201, body: this.show(r, login) };
     }
-    // A user token reaches only what the app is on.
-    if (!repo || !repo.apps.has(101)) return no;
+    // A user token reaches only what the registration app is on, and what is public.
+    if (!repo || (repo.private && !this.registration)) return no;
     if (c.method === 'PUT' && repoPath?.[2] === '/topics') return repo.admins.includes(login) ? ((repo.topics = c.body.names), { status: 200, body: { names: repo.topics } }) : { status: 403 };
+    if (repoPath?.[2] === '/rulesets' && repo.admins.includes(login)) return c.method === 'POST' ? (repo.rulesets.push(c.body), { status: 201, body: { id: 1, ...c.body } }) : { status: 200, body: repo.rulesets };
     if (repo.private && repo.hiddenFrom?.includes(login)) return no;
     if (repoPath?.[2] === '/commits') return repo.authors.length ? { status: 200, body: repo.authors.slice(0, 2).map((a) => ({ author: a && { login: a } })) } : { status: 409, body: { message: 'Git Repository is empty.' } };
     return repoPath && !repoPath[2] ? { status: 200, body: this.show(repo, login) } : no;
@@ -265,7 +273,8 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
       mkdirSync(join(dir, 'registry', 'github-apps'), { recursive: true });
       writeFileSync(join(dir, 'registry', 'github-apps', `${id}.json`), JSON.stringify({ orgs: ['acme'] }));
     });
-    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.flo', client_secret: CLIENT_SECRET }));
+    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.reg', client_secret: CLIENT_SECRET }));
+    writeFileSync(join(dir, 'registry', 'github-apps', '_registration.json'), JSON.stringify(REGISTRATION));
   });
 
   async function signIn(who: string, clientId: string): Promise<string> {
@@ -316,18 +325,133 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
   it('is ready, or says what is missing', async () => {
     const r = await ready();
     assert.deepEqual([r.status, r.body, r.headers.get('cache-control')], [200, { ready: true }, 'no-store']);
-    gh.apps.get('1')!.permissions = { administration: 'write', installation_repositories: 'write' };
-    assert.deepEqual((await ready()).body, { ready: false, missing: ['permission'] }, 'it reads the commit of a repo whose answer was lost');
-    gh.apps.get('1')!.permissions = { administration: 'write' };
-    assert.deepEqual((await ready()).body, { ready: false, missing: ['permission'] });
-    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.app2', client_secret: CLIENT_SECRET }));
-    assert.deepEqual((await ready()).body, { ready: false, missing: ['client_secret', 'permission'] }, 'the client of another app is not this one');
-    stored.delete(CLIENT_NAME);
-    assert.deepEqual((await ready('elsewhere')).body, { ready: false, missing: ['client_secret', 'org'] });
+    assert.equal(gh.calls.length, 0, 'there is no key to ask GitHub with');
+    assert.deepEqual((await ready('ACME')).body, { ready: true });
+    assert.deepEqual((await ready('elsewhere')).body, { ready: false, missing: ['org'] }, 'the app is of one organization');
+    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.app1', client_secret: CLIENT_SECRET }));
+    assert.deepEqual((await ready()).body, { ready: false, missing: ['registration_app'] }, 'the client of an agent\'s app is not this one');
     const s = await start();
-    assert.deepEqual([s.status, s.body], [503, { error: 'not_ready', missing: ['client_secret', 'permission'] }]);
-    failing('GET', '/orgs/acme/installation', { status: 502 });
-    assert.deepEqual([(await ready()).status, (await ready()).body], [503, { error: 'github_unavailable' }]);
+    assert.deepEqual([s.status, s.body], [503, { error: 'not_ready', missing: ['registration_app'] }]);
+    stored.delete(CLIENT_NAME);
+    assert.deepEqual((await ready()).body, { ready: false, missing: ['registration_app'] });
+    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.reg', client_secret: 'rotated-secret-0123' }));
+    assert.deepEqual((await ready()).body, { ready: true }, 'a new secret of the same app');
+    rmSync(join(dir, 'registry', 'github-apps', '_registration.json'));
+    assert.deepEqual((await ready()).body, { ready: false, missing: ['registration_app'] });
+  });
+
+  it('a registration app that was replaced after the start is asked for again, and the state stays usable', async () => {
+    const s = (await start()).body;
+    const code = gh.approve(s.authorizeUrl);
+    const was = stored.get(CLIENT_NAME)!;
+    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.other', client_secret: CLIENT_SECRET }));
+    const no = await finish(code, s.state);
+    assert.deepEqual([no.status, no.body, gh.codes.has(code)], [503, { error: 'not_ready', missing: ['registration_app'] }, true]);
+    stored.set(CLIENT_NAME, was);
+    assert.equal((await finish(code, s.state)).body.createdNow, true);
+  });
+
+  it('no agent needs an app of its own for the sign-in, and no app\'s key is used for it', async () => {
+    gh.newRepoInApp = false;
+    for (const v of Object.values(githubAppSecretNames('flo'))) stored.delete(v);
+    gh.apps.delete('1');
+    assert.deepEqual((await ready()).body, { ready: true });
+    const b = await go();
+    assert.deepEqual([b.createdNow, results(b), 'code' in b], [true, ['not-installed', 'added', 'added'], false]);
+  });
+
+  it('a repo that is there and has no agent yet gets them all with the one sign-in', async () => {
+    const repo = gh.add('acme/widget-shop', { apps: new Set() });
+    const b = await go(existing);
+    assert.deepEqual([b.admin, results(b), [...repo.apps].sort(), 'code' in b], [true, ['added', 'added', 'added'], [101, 102, 103], false]);
+  });
+
+  it('says what is wrong with the registration app at GitHub, read with the person\'s token, before anything is changed', async () => {
+    const cases: Array<[string, () => unknown]> = [
+      ['registration_app_not_installed', () => (gh.registration!.suspended_at = '2027-01-01T00:00:00Z')],
+      ['registration_app_not_all_repos', () => (gh.registration!.repository_selection = 'selected')],
+      ['registration_app_permission', () => delete gh.registration!.permissions.installation_repositories],
+      ['registration_app_permission', () => (gh.registration!.permissions.administration = 'read')],
+    ];
+    for (const [code, change] of cases) {
+      gh.reset();
+      gh.add('acme/old-shop');
+      change();
+      for (const b of [await go(), await go({ repo: 'acme/old-shop', ...existing })]) assert.deepEqual([b.code, b.createdNow, b.apps], [code, false, []]);
+      assert.deepEqual(gh.writes(), []);
+    }
+    // Not there at all. GitHub shows the same to someone who sees nothing in the organization, so a create call is tried.
+    gh.reset();
+    gh.registration = undefined;
+    assert.equal((await go({ repo: 'acme/old-shop', ...existing })).code, 'registration_app_not_installed');
+    gh.add('acme/open-shop', { private: false });
+    assert.equal((await go({ repo: 'acme/open-shop', ...existing })).code, 'registration_app_not_installed');
+    assert.deepEqual(gh.writes(), []);
+    assert.equal((await go()).code, 'registration_app_not_installed');
+    failing('GET', '/user/installations?per_page=100&page=1', { status: 404 });
+    assert.equal((await go()).code, 'github_unavailable');
+    gh.reset();
+    gh.on = (c) => (c.path.startsWith('/user/installations?') ? { status: 200, body: { installations: [] } } : undefined);
+    assert.equal((await go()).createdNow, true, 'the first repo of someone GitHub shows no installation to');
+  });
+
+  const RULES = {
+    name: 'fleet-default-branch', adminBypass: true,
+    rules: [
+      { type: 'deletion' }, { type: 'non_fast_forward' },
+      { type: 'pull_request', parameters: { required_approving_review_count: 1, dismiss_stale_reviews_on_push: true, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } },
+      { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: 'ci / test' }] } },
+    ],
+  };
+  const ruled = { create: { ...CREATE, ruleset: RULES } };
+
+  it('protects the default branch of a repo it created with the rules that were asked for, once', async () => {
+    const b = await go(ruled);
+    assert.deepEqual([b.createdNow, b.ruleset, 'code' in b], [true, 'added', false]);
+    const repo = gh.repos.get('acme/widget-shop')!;
+    assert.deepEqual(repo.rulesets, [{
+      name: RULES.name, target: 'branch', enforcement: 'active', bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }],
+      conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: RULES.rules,
+    }]);
+    assert.deepEqual(gh.writes().slice(-2), ['PUT /repos/acme/widget-shop/topics', 'POST /repos/acme/widget-shop/rulesets'], 'after everything else');
+    const again = await go(ruled);
+    assert.deepEqual([again.madeEarlier, again.ruleset, repo.rulesets.length], [true, 'already', 1]);
+    repo.rulesets = [];
+    assert.equal('ruleset' in (await go()), false, 'only when asked');
+    assert.equal(repo.rulesets.length, 0);
+    fresh();
+    await go({ create: { ...CREATE, ruleset: { ...RULES, adminBypass: undefined } } });
+    assert.deepEqual(gh.repos.get('acme/widget-shop')!.rulesets[0].bypass_actors, [], 'nobody goes around them unless asked');
+  });
+
+  it('never calls a repo protected when GitHub refused the rules, and adds them in a later try', async () => {
+    for (const [reply, code] of [
+      [{ status: 403, body: { message: 'Upgrade to GitHub Pro or make this repository public to enable this feature.' } }, 'ruleset_needs_plan'],
+      [{ status: 422, body: { message: 'Validation Failed' } }, 'ruleset_refused'],
+    ] as const) {
+      fresh();
+      gh.on = (c) => (c.method === 'POST' && c.path.endsWith('/rulesets') ? reply : undefined);
+      const b = await go(ruled);
+      assert.deepEqual([b.code, b.ruleset, b.createdNow, results(b)], [code, 'refused', true, ['already', 'added', 'added']]);
+      gh.on = () => undefined;
+      assert.deepEqual([(await go(ruled)).ruleset, gh.repos.get('acme/widget-shop')!.rulesets.length], ['added', 1]);
+    }
+  });
+
+  it('refuses rules it does not know exactly', async () => {
+    const [, , pr, checks] = RULES.rules as any[];
+    const param = (rule: any, over: object) => [{ ...rule, parameters: { ...rule.parameters, ...over } }];
+    for (const over of [
+      { name: '' }, { name: '../x' }, { adminBypass: 'yes' }, { bypass_actors: [] }, { enforcement: 'disabled' }, { rules: [] }, { rules: 'deletion' }, { rules: [null] },
+      { rules: [{ type: 'deletion' }, { type: 'deletion' }] }, { rules: [{ type: 'deletion', parameters: {} }] }, { rules: [{ type: 'workflows', parameters: {} }] }, { rules: [{ type: 'deletion', x: 1 }] }, { rules: [{ type: 'pull_request' }] },
+      { rules: param(pr, { required_approving_review_count: 11 }) }, { rules: param(pr, { required_approving_review_count: '1' }) }, { rules: param(pr, { require_code_owner_review: undefined }) }, { rules: param(pr, { required_reviewers: [] }) }, { rules: param(pr, { allowed_merge_methods: ['push'] }) },
+      { rules: param(checks, { required_status_checks: [] }) }, { rules: param(checks, { required_status_checks: [{ context: 'a\nb' }] }) }, { rules: param(checks, { required_status_checks: [{ context: 'a', integration_id: -1 }] }) }, { rules: param(checks, { required_status_checks: [{ context: 'a', app: 1 }] }) },
+      { rules: param(checks, { required_status_checks: Array.from({ length: 20 }, (_, i) => ({ context: `${i}`.padEnd(100, 'x') })) }) },
+    ]) {
+      const bad = await start({ create: { ...CREATE, ruleset: { ...RULES, ...over } } });
+      assert.deepEqual([bad.status, bad.body.error], [400, 'bad_input'], JSON.stringify(over));
+    }
+    assert.equal((await start({ create: { ...CREATE, ruleset: null } })).status, 400);
   });
 
   it('only for a person themselves, through the one add-on, with the privilege to wake the agent', async () => {
@@ -445,7 +569,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const u = new URL(r.body.authorizeUrl);
     assert.equal(u.origin + u.pathname, 'https://github.com/login/oauth/authorize');
     assert.deepEqual([...u.searchParams.keys()].sort(), ['client_id', 'code_challenge', 'code_challenge_method', 'redirect_uri', 'state']);
-    assert.deepEqual([u.searchParams.get('client_id'), u.searchParams.get('redirect_uri'), u.searchParams.get('state')], ['Iv1.flo', CALLBACK, r.body.state]);
+    assert.deepEqual([u.searchParams.get('client_id'), u.searchParams.get('redirect_uri'), u.searchParams.get('state')], ['Iv1.reg', CALLBACK, r.body.state]);
     for (const over of [
       { redirectUri: `${FACTORY}/other/x` }, { redirectUri: `${FACTORY}/fleet/ui/other` }, { redirectUri: 'https://evil.example/fleet/x' }, { redirectUri: `${CALLBACK}?x=1` }, { redirectUri: `${FACTORY}/fleet/../other/x` }, { redirectUri: `${FACTORY}/fleet/%2e%2e/other` }, { redirectUri: undefined },
       { apps: ['flo', 'nobody'] }, { apps: ['flo', 'donna'] }, { apps: [] }, { apps: ['flo', 'flo'] }, { apps: 'flo' }, { apps: [['flo']] },
@@ -469,7 +593,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     const changes = gh.calls.filter((c) => c.method !== 'GET' && !c.path.startsWith('/app/')).map((c) => `${c.method} ${c.path}`);
     assert.deepEqual(changes, [
       'POST /login/oauth/access_token', 'POST /orgs/acme/repos', `PUT /user/installations/102/repositories/${repo.id}`, `PUT /user/installations/103/repositories/${repo.id}`,
-      'PUT /repos/acme/widget-shop/topics', 'DELETE /applications/Iv1.flo/token',
+      'PUT /repos/acme/widget-shop/topics', 'DELETE /applications/Iv1.reg/token',
     ]);
     assert.deepEqual(gh.calls.find((c) => c.path === '/orgs/acme/repos')!.body, { name: 'widget-shop', description: 'A widget shop', private: true, visibility: 'private', auto_init: true });
     assert.deepEqual(rows('GITHUB_REPO_CREATED').map((e) => [e.agentId, e.actor, e.repo, e.apps]), [['flo', 'user:pat', 'acme/widget-shop', FLEET]]);
@@ -509,8 +633,8 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.equal((await go(existing)).code, 'repo_missing');
     assert.deepEqual(gh.writes(), []);
     gh.on = () => undefined;
-    gh.repos.get('acme/widget-shop')!.apps.clear();
-    assert.equal((await go()).code, 'repo_exists', 'GitHub says so when neither the person nor the app sees it');
+    Object.assign(gh.repos.get('acme/widget-shop')!, { apps: new Set(), hiddenFrom: ['pat-example'] });
+    assert.equal((await go()).code, 'repo_exists', 'GitHub says so when neither the person nor an app sees it');
     assert.equal(rows('GITHUB_REPO_CREATED').length, 0, 'no row for a repo that was not created');
   });
 
@@ -531,7 +655,7 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
       failing('POST', '/login/oauth/access_token', { status });
       assert.equal((await go()).code, 'github_unavailable');
     }
-    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.flo', client_secret: 'cs-of-last-year' }));
+    stored.set(CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.reg', client_secret: 'cs-of-last-year' }));
     gh.on = () => undefined;
     assert.equal((await go()).code, 'client_secret_refused');
     assert.ok(logged.some((l) => l.includes('GitHub refused the client id or secret')));
@@ -687,6 +811,8 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
     assert.equal((await go()).code, 'repo_exists');
     repo.topics = CREATE.topics;
     assert.equal((await go()).code, 'not_repo_admin');
+    failing('GET', '/repos/acme/widget-shop/installation', { status: 502 });
+    assert.equal((await go(existing)).code, 'github_unavailable', 'not known, so not said to be missing');
     failing('POST', '/access_tokens', { status: 500 });
     assert.equal((await go()).code, 'github_unavailable', 'not known, so not said to be missing');
     assert.deepEqual(gh.writes(), []);

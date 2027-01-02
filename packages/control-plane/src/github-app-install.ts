@@ -242,9 +242,10 @@ async function mintWithin(state: FactoryState, agentId: string, org: string, ms:
 
 /**
  * The app as GitHub has it now (GET /app, signed with the app's key). An app can be renamed there, and a link with its old
- * name is a 404. Undefined when there is no key or GitHub does not answer.
+ * name is a 404. `deleted`: GitHub says that it knows no app of this id any more (GAP-579). Undefined
+ * when there is no key or GitHub does not answer.
  */
-export async function readGithubApp(state: FactoryState, agentId: string, names: ReturnType<typeof githubAppSecretNames>): Promise<{ slug?: string; permissions: Record<string, string>; events: string[] } | undefined> {
+export async function readGithubApp(state: FactoryState, agentId: string, names: ReturnType<typeof githubAppSecretNames>): Promise<{ slug?: string; deleted?: true; permissions: Record<string, string>; events: string[] } | undefined> {
   const [appId, pem] = await Promise.all([readSecretCached(state, names.id), readSecretCached(state, names.privateKey)]);
   if (!appId || !pem) return undefined;
   let jwt: string | undefined;
@@ -255,8 +256,10 @@ export async function readGithubApp(state: FactoryState, agentId: string, names:
       signal: AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS),
     });
     if (!r.ok) {
-      console.warn(`[keymaster] github-app ${agentId}: GitHub GET /app ${describeCause(await githubCause(state, r, [pem, jwt]))}`);
-      return undefined;
+      const cause = await githubCause(state, r, [pem, jwt]);
+      console.warn(`[keymaster] github-app ${agentId}: GitHub GET /app ${describeCause(cause)}`);
+      // Any other 404, such as a proxy's, says nothing about the app.
+      return r.status === 404 && /\b(integration|app) not found\b/i.test(cause.githubMessage ?? '') ? { deleted: true, permissions: {}, events: [] } : undefined;
     }
     const body = (await r.json()) as { slug?: unknown; permissions?: unknown; events?: unknown };
     const permissions: Record<string, string> = {};
@@ -330,6 +333,8 @@ export async function handleGitHubAppInstall(state: FactoryState, req: http.Inco
       const own = ownerApp(state, agentId, org);
       const stored = (own ? await readSecret(state, githubAppSecretNames(agentId, own.owner).slug) : undefined) ?? legacySlug;
       const app = await appInfo(own ? githubAppSecretNames(agentId, own.owner) : githubAppSecretNames(agentId));
+      // GAP-579: an app deleted on GitHub has no page to install it from. Starting a new one replaces it.
+      if (app?.deleted) return { org, ...(stored ? { app: stored } : {}), installed: false, deleted: true, error: 'app_deleted' };
       const slug = app?.slug ?? stored;
       const installUrl = slug ? appInstallUrl(state, slug) : undefined;
       const base = { org, ...(slug ? { app: slug, installUrl } : {}), ...(app ? { permissions: app.permissions, events: app.events } : {}) };
