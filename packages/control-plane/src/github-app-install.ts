@@ -94,9 +94,11 @@ type MintResult = { ok: true; token: string; expiresAt: string } | { ok: false; 
 /** #501: installation ids per agent, org and app id. Stable while the app stays installed; dropped on any refusal. */
 const installations = new WeakMap<FactoryState, Map<string, number>>();
 /** Each app's name on GitHub now, by the name of its id secret. */
-const liveSlugs = new WeakMap<FactoryState, Map<string, { at: number; slug: Promise<string | undefined> }>>();
+const liveSlugs = new WeakMap<FactoryState, Map<string, { at: number; asking: Promise<void>; slug?: string }>>();
 const LIVE_SLUG_MS = 10 * 60_000;
 const LIVE_SLUG_RETRY_MS = 60_000;
+/** GitHub counts a webhook as failed after 10 seconds, so its delivery waits no longer than this for a name. */
+const LIVE_SLUG_WAIT_MS = 2_000;
 
 /**
  * K3, GAP-269 (#504): one generation per agent. An in-flight mint writes its installation id only when this is still
@@ -285,14 +287,21 @@ export async function appSlugsKnown(state: FactoryState, agentId: string, names:
   if (!cache) liveSlugs.set(state, (cache = new Map()));
   let hit = cache.get(names.id);
   if (!hit || Date.now() - hit.at > LIVE_SLUG_MS) {
-    const fresh = { at: Date.now(), slug: readGithubApp(state, agentId, names).then((a) => a?.slug) };
+    // The last name known stays until GitHub gives another: a failed read must not make the agent forget itself.
+    const fresh: { at: number; asking: Promise<void>; slug?: string } = { at: Date.now(), asking: Promise.resolve(), ...(hit?.slug ? { slug: hit.slug } : {}) };
+    fresh.asking = readGithubApp(state, agentId, names).catch(() => undefined).then((app) => {
+      if (app?.slug) fresh.slug = app.slug;
+      else fresh.at = Date.now() - LIVE_SLUG_MS + LIVE_SLUG_RETRY_MS;
+    });
     hit = fresh;
     cache.set(names.id, fresh);
-    void fresh.slug.then((slug) => {
-      if (!slug) fresh.at = Date.now() - LIVE_SLUG_MS + LIVE_SLUG_RETRY_MS;
-    });
   }
-  const live = await hit.slug;
+  if (!hit.slug) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([hit.asking, new Promise<void>((done) => { timer = setTimeout(done, LIVE_SLUG_WAIT_MS); })]);
+    clearTimeout(timer);
+  }
+  const live = hit.slug;
   return live && live !== stored ? [stored, live] : [stored];
 }
 
