@@ -126,7 +126,7 @@ describe('the registration app (GAP-579)', { concurrency: false }, () => {
     const r = await create();
     assert.deepEqual([r.status, r.body], [200, { ...READY, missingPermissions: [] }]);
     assert.deepEqual(conversions, ['POST /app-manifests/code1/conversions']);
-    assert.deepEqual([...stored], [[CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.reg', client_secret: 'cs-of-the-registration-app' })]]);
+    assert.deepEqual([...stored], [[CLIENT_NAME, JSON.stringify({ client_id: 'Iv1.reg', client_secret: 'cs-of-the-registration-app' })]]); // secret-scan:allow (test fixture)
     assert.deepEqual((await status()).body, READY);
     const files = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? files(join(d, f)) : [join(d, f)]));
     const all = [...files(dir).map((f) => readFileSync(f, 'utf8')), ...logged, ...answers, ...stored.values(), ...state.secretValues].join('\n');
@@ -149,7 +149,7 @@ describe('the registration app (GAP-579)', { concurrency: false }, () => {
     await create();
     assert.equal((await api('POST', 'providers/github-sign-in/client', { client_id: 'Iv1.flo', client_secret: 'cs-of-an-agent-app' })).status, 200);
     assert.deepEqual((await status()).body, { configured: false });
-    await api('POST', 'providers/github-sign-in/client', { client_id: 'Iv1.reg', client_secret: 'a-new-secret-of-the-app' });
+    await api('POST', 'providers/github-sign-in/client', { client_id: 'Iv1.reg', client_secret: 'a-new-secret-of-the-app' }); // secret-scan:allow (test fixture)
     assert.deepEqual((await status()).body, READY);
   });
 

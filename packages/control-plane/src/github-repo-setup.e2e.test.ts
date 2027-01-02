@@ -5,7 +5,7 @@ import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash, createHmac, createVerify, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileLedger } from '@beercanlabs/factory-ledger';
@@ -38,7 +38,7 @@ const SYSTEM = {
 const { privateKey: PEM, publicKey: PUB } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const CREATE = { visibility: 'private', description: 'A widget shop', template: null as string | null, topics: ['fleet-created', 'fleet-made-m1'] };
 
-type FakeRepo = { id: number; full_name: string; private: boolean; topics: string[]; admins: string[]; apps: Set<number>; created_at: string; authors: Array<string | null>; hiddenFrom?: string[]; rulesets: any[] };
+type FakeRepo = { id: number; full_name: string; private: boolean; topics: string[]; admins: string[]; apps: Set<number>; created_at: string; authors: Array<string | null>; hiddenFrom?: string[]; rulesets: any[]; files: Map<string, string>; committed: string[] };
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 type Call = { method: string; path: string; auth: string; body: any };
 
@@ -75,7 +75,7 @@ class FakeGitHub {
   }
 
   add(full_name: string, over: Partial<FakeRepo> = {}): FakeRepo {
-    const r: FakeRepo = { id: this.nextId++, full_name, private: true, topics: [], admins: ['pat-example'], apps: new Set([101]), created_at: `${new Date().toISOString().slice(0, 19)}Z`, authors: ['pat-example'], rulesets: [], ...over };
+    const r: FakeRepo = { id: this.nextId++, full_name, private: true, topics: [], admins: ['pat-example'], apps: new Set([101]), created_at: `${new Date().toISOString().slice(0, 19)}Z`, authors: ['pat-example'], rulesets: [], files: new Map(), committed: [], ...over };
     this.repos.set(full_name.toLowerCase(), r);
     return r;
   }
@@ -124,10 +124,23 @@ class FakeGitHub {
       if (!app) return no;
       const shown = { id: app.installation, client_id: `Iv1.app${iss}`, permissions: app.permissions, repository_selection: 'selected' };
       if (c.method === 'POST' && path === '/app/installations/101/access_tokens') return { status: 201, body: { token: 'ghs_flo', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+      if (c.method === 'POST' && path === '/app/installations/102/access_tokens') return { status: 201, body: { token: 'ghs_archie', expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
       if (path === '/app') return this.slugs.has(iss) ? { status: 200, body: { slug: this.slugs.get(iss), permissions: app.permissions, events: [] } } : no;
       if (path === '/orgs/acme/installation') return { status: 200, body: shown };
       if (repoPath?.[2] === '/installation') return repo?.apps.has(app.installation) ? { status: 200, body: shown } : no;
       return no;
+    }
+    // The app of archie writes files, as GitHub lets it: nothing is replaced without its sha, and rules are kept.
+    const file = repoPath?.[2]?.match(/^\/contents\/(.+)$/)?.[1];
+    if (bearer === 'ghs_archie' && repo && file) {
+      if (!repo.apps.has(102)) return no;
+      const there = repo.files.get(file);
+      if (c.method === 'GET') return there === undefined ? no : { status: 200, body: { type: 'file', encoding: 'base64', content: Buffer.from(there).toString('base64').replace(/(.{60})/g, '$1\n') } };
+      if (repo.rulesets.length) return { status: 409, body: { message: 'Repository rule violations found' } };
+      if (there !== undefined) return { status: 422, body: { message: '"sha" wasn\'t supplied.' } };
+      repo.files.set(file, Buffer.from(c.body.content, 'base64').toString());
+      repo.committed.push(file);
+      return { status: 201, body: {} };
     }
     // An agent's own app reads what it is on, and has no say in who is an admin.
     if (bearer === 'ghs_flo') return repo?.apps.has(101) ? { status: 200, body: this.show(repo) } : no;
@@ -436,6 +449,99 @@ describe('a repo set up with one sign-in of a person at GitHub (GAP-572)', { con
       gh.on = () => undefined;
       assert.deepEqual([(await go(ruled)).ruleset, gh.repos.get('acme/widget-shop')!.rulesets.length], ['added', 1]);
     }
+  });
+
+  const FILES = [{ path: 'sdlc.yaml', content: 'name: widget-shop\n# é\n' }, { path: '.github/workflows/ci.yml', content: `on: push\n${'#'.repeat(5000)}\n` }];
+  const filed = { create: { ...CREATE, ruleset: RULES, files: FILES, filesBy: 'archie' } };
+  const shop = () => gh.repos.get('acme/widget-shop')!;
+  const waiting = () => readdirSync(join(dir, 'github-repos', 'files'));
+
+  it('commits the first files as the named agent\'s app, after the apps and before the rules', async () => {
+    const b = await go(filed);
+    assert.deepEqual([b.createdNow, b.files, b.ruleset, 'code' in b], [true, 'added', 'added', false]);
+    assert.deepEqual([...shop().files], FILES.map((f) => [f.path, f.content]));
+    const order = gh.calls.filter((c) => c.method !== 'GET').map((c) => c.path.replace(/^\/repos\/acme\/widget-shop/, ''));
+    assert.deepEqual(order.slice(-4), ['/contents/sdlc.yaml', '/contents/.github/workflows/ci.yml', '/rulesets', '/applications/Iv1.reg/token']);
+    assert.ok(order.findIndex((x) => x.startsWith('/user/installations/103/')) < order.indexOf('/contents/sdlc.yaml'));
+    assert.deepEqual(gh.calls.filter((c) => c.path.includes('/contents/')).every((c) => c.auth === 'Bearer ghs_archie'), true, 'never with the person\'s token');
+    assert.equal(rows('GITHUB_REPO_FILES_ADDED').length, 1);
+    assert.deepEqual(waiting(), [], 'nothing of them stays in the factory');
+    const again = await go(filed);
+    assert.deepEqual([again.madeEarlier, again.files, again.ruleset, shop().committed.length], [true, 'already', 'already', 2]);
+    assert.equal('files' in (await go()), false, 'only when asked');
+  });
+
+  it('never overwrites a file, writes none of the others then, and adds no rules', async () => {
+    gh.on = (c) => (c.path === '/orgs/acme/repos' ? undefined : c.method === 'PUT' && c.path.endsWith('/topics') && !shop().files.size ? (shop().files.set('sdlc.yaml', 'theirs'), undefined) : undefined);
+    const b = await go(filed);
+    assert.deepEqual([b.code, b.files, 'ruleset' in b, results(b)], ['files_refused', 'refused', false, ['already', 'added', 'added']]);
+    assert.deepEqual([[...shop().files], shop().rulesets], [[['sdlc.yaml', 'theirs']], []]);
+    gh.on = () => undefined;
+    shop().files.clear();
+    const later = await go(filed);
+    assert.deepEqual([later.madeEarlier, later.files, later.ruleset, 'code' in later], [true, 'added', 'added', false]);
+  });
+
+  it('goes on after files that were half done, refused, or not answered', async () => {
+    for (const [reply, code, files] of [[{ status: 403, body: { message: 'Resource not accessible by integration' } }, 'files_refused', 'refused'], [{ status: 502 }, 'github_unavailable', undefined], [{ status: 403, headers: { 'retry-after': '60' } }, 'github_unavailable', undefined]] as const) {
+      fresh();
+      gh.on = (c) => (c.method === 'PUT' && c.path.endsWith('/ci.yml') ? reply : undefined);
+      const b = await go(filed);
+      assert.deepEqual([b.code, b.files, 'ruleset' in b, shop().committed], [code, files, false, ['sdlc.yaml']]);
+      gh.on = () => undefined;
+      assert.deepEqual([(await go(filed)).files, shop().committed, shop().rulesets.length], ['added', ['sdlc.yaml', '.github/workflows/ci.yml'], 1]);
+    }
+    // GitHub is still filling the repo: one that appears meanwhile with the same content is done.
+    fresh();
+    let n = 0;
+    gh.on = (c) => (c.method === 'PUT' && c.path.endsWith('/sdlc.yaml') && n++ === 0 ? (shop().files.set('sdlc.yaml', FILES[0]!.content), { status: 409 }) : undefined);
+    assert.deepEqual([(await go(filed)).files, shop().committed], ['added', ['.github/workflows/ci.yml']]);
+    fresh();
+    gh.apps.delete('2');
+    gh.on = () => undefined;
+    assert.deepEqual([(await go(filed)).code, shop().rulesets], ['files_refused', []], 'the app is not on the organization');
+  });
+
+  it('writes no file to a repo it did not make', async () => {
+    gh.add('acme/widget-shop', { topics: ['theirs'] });
+    assert.equal((await go(filed)).code, 'repo_exists');
+    assert.equal(gh.calls.some((c) => c.path.includes('/contents/')), false);
+  });
+
+  it('refuses any other file', async () => {
+    const big = 'x'.repeat(64 * 1024);
+    const many = Array.from({ length: 10 }, (_, i) => ({ path: `.github/workflows/w${i}.yml`, content: big }));
+    assert.equal((await start({ create: { ...CREATE, files: many, filesBy: 'archie' } })).status, 200, 'ten full files');
+    for (const over of [
+      ...['README.md', '/sdlc.yaml', './sdlc.yaml', 'x/sdlc.yaml', 'sdlc.yaml\n', '.github/workflows/../x.yml', '.github/workflows/a/b.yml', '.github/workflows/.yml', '.github/workflows/a.yaml', '.github/workflows/a b.yml', '.github/workflows/a?ref=x.yml', 5].map((path) => ({ files: [{ path, content: 'x' }] })),
+      ...['', 5, 'a\u0000', '\ud800', `${big}x`, 'é'.repeat(40_000)].map((content) => ({ files: [{ path: 'sdlc.yaml', content }] })),
+      { files: [] }, { files: 'sdlc.yaml' }, { files: [null] }, { files: [{ ...FILES[0], sha: 'x' }] }, { files: [FILES[0], FILES[0]] }, { files: [...many, FILES[0]] },
+      { files: [{ path: '.github/workflows/A.yml', content: 'x' }, { path: '.github/workflows/a.yml', content: 'x' }] },
+      { filesBy: undefined }, { filesBy: 'donna' }, { filesBy: 'nobody' }, { files: undefined },
+    ]) {
+      const bad = await start({ create: { ...CREATE, files: FILES, filesBy: 'archie', ...over } });
+      assert.deepEqual([bad.status, bad.body.error], [400, 'bad_input'], JSON.stringify(over).slice(0, 200));
+    }
+    assert.equal((await start({ apps: ['flo'], create: { ...CREATE, files: FILES, filesBy: 'archie' } })).status, 400, 'not one of the apps asked for');
+  });
+
+  it('files that were changed or are gone are not used, and a person keeps twenty starts at most', async () => {
+    const s = (await start(filed)).body;
+    const code = gh.approve(s.authorizeUrl);
+    assert.ok(s.authorizeUrl.length < 4000, 'they are not in the address');
+    const file = join(dir, 'github-repos', 'files', waiting()[0]!);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    const was = readFileSync(file, 'utf8');
+    for (const change of [() => writeFileSync(file, was.replace('widget', 'other')), () => rmSync(file)]) {
+      change();
+      assert.deepEqual([(await finish(code, s.state)).body, gh.codes.has(code)], [{ error: 'state_invalid' }, true]);
+    }
+    for (let i = 0; i < 22; i++) await start(filed);
+    assert.equal(waiting().length, 20);
+    const old = (Date.now() - 12 * 60_000) / 1000;
+    for (const f of waiting()) utimesSync(join(dir, 'github-repos', 'files', f), old, old);
+    await start(filed, 'sam');
+    assert.equal(waiting().length, 1, 'old ones are removed');
   });
 
   it('refuses rules it does not know exactly', async () => {

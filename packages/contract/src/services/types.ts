@@ -107,6 +107,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/github-app-names.ts',
       'packages/control-plane/src/github-repo-setup.ts',
       'packages/control-plane/src/github-repo-record.ts',
+      'packages/control-plane/src/github-repo-files.ts',
       'packages/control-plane/src/github-registration-app.ts',
       'packages/control-plane/src/discord-app-setup.ts',
       'packages/control-plane/src/app-setup-providers.ts',

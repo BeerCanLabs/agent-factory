@@ -1280,6 +1280,11 @@ const GitHubRepoSetupStartBodySchema: JsonSchemaObject = jsonSchema.object({
     description: jsonSchema.string({ description: 'At most 350 characters' }),
     template: { ...jsonSchema.string({ description: 'A template repo as owner/name, or null. Not with internal' }), type: ['string', 'null'] } as JsonSchemaObject,
     topics: jsonSchema.array(jsonSchema.string(), { description: '1 to 20 topics. A repo that is there already and has them all counts as made by an earlier try' }),
+    files: jsonSchema.array(jsonSchema.object({
+      path: jsonSchema.string({ description: 'sdlc.yaml, or .github/workflows/<name>.yml with letters, digits, _ and - in the name' }),
+      content: jsonSchema.string({ description: 'Text, at most 64 KiB' }),
+    }, { required: ['path', 'content'] }), { description: '1 to 10 files for the default branch of the repo that is created, committed before its rules. A file there with other content is never overwritten' }),
+    filesBy: jsonSchema.string({ description: 'With files: the agent, one of apps, whose GitHub App commits them' }),
     ruleset: jsonSchema.object({
       name: jsonSchema.string({ description: '1 to 100 letters, digits, spaces and . _ -' }),
       adminBypass: jsonSchema.boolean({ description: 'Repo admins may go around the rules. Default false' }),
@@ -1305,6 +1310,7 @@ const GitHubRepoSetupFinishResponseSchema: JsonSchemaObject = jsonSchema.object(
   madeEarlier: jsonSchema.boolean({ description: 'An earlier try created it' }),
   admin: jsonSchema.boolean({ description: 'GitHub said the person is an admin of the repo' }),
   apps: jsonSchema.array(jsonSchema.object({ agentId: jsonSchema.string(), result: jsonSchema.string({ enum: ['added', 'already', 'not-installed', 'refused'] }) })),
+  files: jsonSchema.string({ enum: ['added', 'already', 'refused'], description: 'Left out when none were asked for, or it was not reached. With refused the rules are not added' }),
   ruleset: jsonSchema.string({ enum: ['added', 'already', 'refused'], description: 'Left out when none was asked for, or it was not reached' }),
   code: jsonSchema.string({ description: 'Why it stopped. Left out when it is done' }),
   ssoUrl: jsonSchema.string({ description: 'With sso_required: GitHub\'s page for the organization\'s single sign-on' }),
