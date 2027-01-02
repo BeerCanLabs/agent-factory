@@ -37,10 +37,10 @@
     "@beercanlabs/factory-registrar": "0.1.0",
     "@beercanlabs/factory-secrets-bind": "0.1.0",
     "@beercanlabs/factory-telemetry": "0.1.0",
-    "@noble/curves": "^2.4.0",
+    "@noble/curves": "^2.5.2",
     "@noble/hashes": "^2.4.0",
-    "@opentelemetry/api": "^1.9.1",
-    "discord.js": "^14.27.0",
+    "@opentelemetry/api": "^1.10.0",
+    "discord.js": "^14.29.0",
     "ws": "^8.21.3"
   },
   "devDependencies": {

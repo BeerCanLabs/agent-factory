@@ -18,7 +18,7 @@
   "dependencies": {
     "@beercanlabs/factory-auth": "0.1.0",
     "@beercanlabs/factory-ledger": "0.1.0",
-    "@scure/base": "^2.4.0"
+    "@scure/base": "^2.5.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
